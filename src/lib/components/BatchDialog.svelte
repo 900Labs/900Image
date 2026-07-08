@@ -1,6 +1,11 @@
 <script lang="ts">
   import { defaultBatchOptions, processImageFile, type BatchOptions, type BatchResult } from '../utils/batch';
-  import { LIMITS } from '../utils/limits';
+  import {
+    LIMITS,
+    SUPPORTED_IMAGE_EXTENSIONS,
+    SUPPORTED_IMAGE_MIME_TYPES,
+    isSupportedImageFile,
+  } from '../utils/limits';
   import { toast } from '../stores/toast.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -10,6 +15,7 @@
   let processing = $state(false);
   let results = $state<BatchResult[]>([]);
   let progress = $state(0);
+  const fileAccept = [...SUPPORTED_IMAGE_MIME_TYPES, ...SUPPORTED_IMAGE_EXTENSIONS].join(',');
 
   function handleFileSelect(e: Event) {
     const input = e.target as HTMLInputElement;
@@ -60,12 +66,17 @@
   }
 
   function setFiles(nextFiles: File[]) {
-    if (nextFiles.length > LIMITS.maxBatchFiles) {
-      files = nextFiles.slice(0, LIMITS.maxBatchFiles);
+    const supportedFiles = nextFiles.filter(isSupportedImageFile);
+    const skippedUnsupported = nextFiles.length - supportedFiles.length;
+    if (skippedUnsupported > 0) {
+      toast.error(`${skippedUnsupported} unsupported file${skippedUnsupported === 1 ? '' : 's'} skipped.`);
+    }
+    if (supportedFiles.length > LIMITS.maxBatchFiles) {
+      files = supportedFiles.slice(0, LIMITS.maxBatchFiles);
       toast.error(`Batch limit is ${LIMITS.maxBatchFiles} files. Extra files were skipped.`);
       return;
     }
-    files = nextFiles;
+    files = supportedFiles;
   }
 </script>
 
@@ -98,7 +109,7 @@
           ondrop={handleDrop}
           ondragover={(e) => e.preventDefault()}
         >
-          <input type="file" accept="image/*" multiple class="hidden" onchange={handleFileSelect} id="batch-file-input" />
+          <input type="file" accept={fileAccept} multiple class="hidden" onchange={handleFileSelect} id="batch-file-input" />
           <label for="batch-file-input" class="cursor-pointer hover:text-gray-300">
             Click to select files or drag & drop here
           </label>

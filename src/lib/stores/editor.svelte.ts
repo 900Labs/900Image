@@ -255,9 +255,43 @@ class EditorStore {
   setLayerOpacity(id: string, opacity: number): void {
     const layer = this.layers.find((l) => l.id === id);
     if (layer) {
-      if (layer.opacity === opacity) return;
+      const nextOpacity = this.normalizeOpacity(opacity);
+      if (layer.opacity === nextOpacity) return;
       this.pushHistory();
-      layer.opacity = opacity;
+      layer.opacity = nextOpacity;
+      this.layers = [...this.layers];
+      this.triggerRender();
+    }
+  }
+
+  previewLayerOpacity(id: string, opacity: number): void {
+    const layer = this.layers.find((l) => l.id === id);
+    if (layer) {
+      const nextOpacity = this.normalizeOpacity(opacity);
+      if (layer.opacity === nextOpacity) return;
+      layer.opacity = nextOpacity;
+      this.layers = [...this.layers];
+      this.triggerRender();
+    }
+  }
+
+  commitLayerOpacity(id: string, opacity: number, previousOpacity?: number): void {
+    const layer = this.layers.find((l) => l.id === id);
+    if (layer) {
+      const nextOpacity = this.normalizeOpacity(opacity);
+      const beforeOpacity = previousOpacity === undefined
+        ? layer.opacity
+        : this.normalizeOpacity(previousOpacity);
+      if (beforeOpacity === nextOpacity) {
+        layer.opacity = nextOpacity;
+        this.layers = [...this.layers];
+        this.triggerRender();
+        return;
+      }
+      layer.opacity = beforeOpacity;
+      this.pushHistory();
+      layer.opacity = nextOpacity;
+      this.layers = [...this.layers];
       this.triggerRender();
     }
   }
@@ -330,6 +364,14 @@ class EditorStore {
 
   toggleSnapToGrid(): void {
     this.snapToGrid = !this.snapToGrid;
+  }
+
+  snapPointToGrid(point: Point): Point {
+    if (!this.snapToGrid || this.gridSize <= 1) return point;
+    return {
+      x: Math.round(point.x / this.gridSize) * this.gridSize,
+      y: Math.round(point.y / this.gridSize) * this.gridSize,
+    };
   }
 
   fitToScreen(): void {
@@ -1104,6 +1146,11 @@ class EditorStore {
   private clearRedo(): void {
     this.redoStack = [];
     this.redoBytes = 0;
+  }
+
+  private normalizeOpacity(opacity: number): number {
+    if (!Number.isFinite(opacity)) return 1;
+    return Math.min(1, Math.max(0, opacity));
   }
 }
 

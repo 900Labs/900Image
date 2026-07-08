@@ -26,6 +26,17 @@ If you discover a security vulnerability in 900Image, please report it responsib
 - **Images never leave the browser** — all image data stays in memory/localStorage/IndexedDB
 - **Project files are untrusted input** — imported `.json` projects are schema-validated, must embed PNG layer data, and cannot reference external image URLs.
 - **Resource limits are enforced** — oversized images, PSDs, projects, canvases, layer counts, and batches are rejected before expensive browser allocations.
+- **Content Security Policy** — `index.html` includes a production-safe CSP meta tag that permits same-origin app assets, local `data:`/`blob:` image previews, and service workers while blocking object/embed content.
 
 If you find that any network request is being made that shouldn't be, please report
 it as a security issue.
+
+## Deployment Headers
+
+When deploying on a host that supports HTTP response headers, prefer this CSP header over relying only on the HTML meta tag:
+
+```text
+Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src 'none'; frame-ancestors 'none'
+```
+
+Keep `data:` and `blob:` in `img-src` because the editor renders imported images, thumbnails, and exports locally in the browser.

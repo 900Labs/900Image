@@ -48,7 +48,7 @@ Part of the [900 Labs](https://www.900labs.com) open-source initiative — build
 - **Export** — PNG, JPEG, WebP with quality control and optional resize-on-export
 - **Batch Processing** — Apply resize, format conversion, and adjustments to multiple images at once
 - **Print** — Paper size selection (A4, Letter, Legal, etc.), orientation, fit mode, margins, live preview
-- **PSD Import** — Import Photoshop files with layers, opacity, blend modes, and masks preserved (via ag-psd)
+- **PSD Import** — Import Photoshop files with layers, opacity, supported blend modes, and masks preserved where the PSD data maps to browser canvas features (via ag-psd)
 
 ### Project Management
 - **Save/Load** — Serialize projects to JSON files with layers, masks, and adjustment-layer metadata
@@ -59,17 +59,18 @@ Part of the [900 Labs](https://www.900labs.com) open-source initiative — build
 - **Undo/Redo** — Memory-budgeted history with up to 50 steps
 - **Navigator** — Minimap overview with click-to-jump
 - **Zoom controls** — Zoom in/out, actual size, fit to screen
-- **Grid** — Toggle grid overlay with configurable size and snap-to-grid
+- **Grid** — Toggle grid overlay with configurable size and snap-to-grid for pointer-based crop, selection, move, drawing, shape, and text placement tools
 - **Status bar** — Cursor coordinates, canvas dimensions, layer count, zoom level
 - **Image info** — Dimensions, file size estimate, layer count
 - **Toast notifications** — Non-blocking success/error messages
 - **Keyboard shortcuts** — Full tool and action shortcuts
-- **Internationalization** — 7 languages: English, Spanish, French, Portuguese, Arabic (RTL), Hindi, Swahili
+- **Internationalization in progress** — Language switcher and core translation dictionaries for English, Spanish, French, Portuguese, Arabic (RTL), Hindi, and Swahili; some advanced editor panels still use English labels
 
 ### Privacy & Offline
 - **Progressive Web App** — Works fully offline after first load
 - **100% client-side** — No server, no telemetry, no analytics. Images never leave your browser.
 - **Offline-safe project files** — Project JSON imports reject external image URLs before loading layer images.
+- **Constrained editor imports** — Toolbar, drag/drop, and batch image imports are limited to supported raster formats and files that pass type, size, and file-signature checks.
 
 ## Tech Stack
 

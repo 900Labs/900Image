@@ -5,6 +5,7 @@
 
   let editingId: string | null = $state(null);
   let editName = $state('');
+  let opacityPreviewStart: { id: string; opacity: number } | null = null;
 
   function startEdit(layer: Layer) {
     editingId = layer.id;
@@ -41,11 +42,30 @@
     }
   }
 
-  function onOpacityChange(e: Event) {
+  function beginOpacityPreview() {
+    if (!editor.activeLayerId || !editor.activeLayer) return;
+    if (opacityPreviewStart?.id === editor.activeLayerId) return;
+    opacityPreviewStart = {
+      id: editor.activeLayerId,
+      opacity: editor.activeLayer.opacity,
+    };
+  }
+
+  function onOpacityInput(e: Event) {
     const value = parseFloat((e.target as HTMLInputElement).value) / 100;
     if (editor.activeLayerId) {
-      editor.setLayerOpacity(editor.activeLayerId, value);
+      beginOpacityPreview();
+      editor.previewLayerOpacity(editor.activeLayerId, value);
     }
+  }
+
+  function commitOpacity(e: Event) {
+    const value = parseFloat((e.target as HTMLInputElement).value) / 100;
+    const id = opacityPreviewStart?.id ?? editor.activeLayerId;
+    if (id) {
+      editor.commitLayerOpacity(id, value, opacityPreviewStart?.opacity);
+    }
+    opacityPreviewStart = null;
   }
 </script>
 
@@ -184,7 +204,12 @@
           max="100"
           value={editor.activeLayer.opacity * 100}
           class="w-full"
-          oninput={onOpacityChange}
+          onpointerdown={beginOpacityPreview}
+          oninput={onOpacityInput}
+          onchange={commitOpacity}
+          onpointerup={commitOpacity}
+          onpointercancel={commitOpacity}
+          onblur={commitOpacity}
         />
       </div>
       <div>

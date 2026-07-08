@@ -98,16 +98,26 @@
   }
 
   let autosaveTimer: ReturnType<typeof setInterval> | null = null;
+  let autosaveCheckId = 0;
 
   async function checkAutosave() {
+    const checkId = ++autosaveCheckId;
     const project = await editor.checkAutosave();
-    if (project && project.layers && project.layers.length > 0) {
+    if (checkId !== autosaveCheckId) return;
+    if (project) {
       autosaveProject = project;
     }
   }
 
+  function stopAutosave() {
+    if (autosaveTimer) {
+      clearInterval(autosaveTimer);
+      autosaveTimer = null;
+    }
+  }
+
   function startAutosave() {
-    if (autosaveTimer) clearInterval(autosaveTimer);
+    stopAutosave();
     autosaveTimer = setInterval(() => {
       editor.autosave()
         .then((ok) => {
@@ -149,8 +159,13 @@
   }
 
   $effect(() => {
-    checkAutosave();
+    checkAutosave()
+      .catch((error) => toast.error(`Autosave check failed: ${getErrorMessage(error)}`));
     startAutosave();
+    return () => {
+      autosaveCheckId++;
+      stopAutosave();
+    };
   });
 </script>
 

@@ -14,6 +14,8 @@ function resetEditor(): void {
     redoBytes: number;
     canUndo: boolean;
     canRedo: boolean;
+    snapToGrid: boolean;
+    gridSize: number;
   };
 
   internal.layers = [];
@@ -27,6 +29,8 @@ function resetEditor(): void {
   internal.redoBytes = 0;
   internal.canUndo = false;
   internal.canRedo = false;
+  internal.snapToGrid = false;
+  internal.gridSize = 32;
 }
 
 describe('editor history', () => {
@@ -76,5 +80,36 @@ describe('editor history', () => {
 
     editor.addBlankLayer();
     expect(editor.canRedo).toBe(false);
+  });
+
+  it('commits opacity previews as a single undo step', () => {
+    editor.newCanvas(10, 10);
+    editor.addBlankLayer();
+    const id = editor.activeLayerId!;
+    const internal = editor as unknown as { history: unknown[] };
+    const historyBeforePreview = internal.history.length;
+
+    editor.previewLayerOpacity(id, 0.8);
+    editor.previewLayerOpacity(id, 0.2);
+    expect(editor.activeLayer?.opacity).toBe(0.2);
+    expect(internal.history.length).toBe(historyBeforePreview);
+
+    editor.commitLayerOpacity(id, 0.2, 1);
+    expect(internal.history.length).toBe(historyBeforePreview + 1);
+
+    editor.undo();
+    expect(editor.activeLayer?.opacity).toBe(1);
+
+    editor.redo();
+    expect(editor.activeLayer?.opacity).toBe(0.2);
+  });
+
+  it('snaps points only when snap-to-grid is enabled', () => {
+    expect(editor.snapPointToGrid({ x: 17, y: 47 })).toEqual({ x: 17, y: 47 });
+
+    editor.toggleSnapToGrid();
+    editor.setGridSize(16);
+
+    expect(editor.snapPointToGrid({ x: 17, y: 47 })).toEqual({ x: 16, y: 48 });
   });
 });

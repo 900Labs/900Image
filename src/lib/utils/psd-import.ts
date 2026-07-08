@@ -1,6 +1,7 @@
-import type { Layer } from '../types';
+import type { BlendMode, Layer } from '../types';
+import { BLEND_MODES } from '../types';
 import { createLayer, updateThumbnail } from '../canvas/layer';
-import { UserFacingError, validateCanvasSize, validateLayerCount, validatePsdFile } from './limits';
+import { LIMITS, UserFacingError, validateCanvasSize, validateLayerCount, validatePsdFile } from './limits';
 
 export interface PsdImportResult {
   width: number;
@@ -24,13 +25,17 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
   validateCanvasSize(width, height, 'PSD canvas');
   const layers: Layer[] = [];
 
-  function processPsdLayers(psdLayers: typeof psd.children, parentName: string = ''): void {
+  function processPsdLayers(psdLayers: typeof psd.children, parentName: string = '', depth = 0): void {
     if (!psdLayers) return;
+    if (depth > LIMITS.maxPsdGroupDepth) {
+      throw new UserFacingError(`PSD group nesting is too deep. Maximum depth is ${LIMITS.maxPsdGroupDepth}.`);
+    }
     for (const psdLayer of psdLayers) {
-      const name = parentName ? `${parentName}/${psdLayer.name}` : psdLayer.name;
+      const layerName = psdLayer.name || 'Layer';
+      const name = parentName ? `${parentName}/${layerName}` : layerName;
 
       if (psdLayer.children && psdLayer.children.length > 0) {
-        processPsdLayers(psdLayer.children, name);
+        processPsdLayers(psdLayer.children, name, depth + 1);
         continue;
       }
 
@@ -42,7 +47,7 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
       layer.ctx.drawImage(psdLayer.canvas, 0, 0);
       layer.opacity = (psdLayer.opacity ?? 255) / 255;
       layer.visible = psdLayer.hidden !== true;
-      layer.blendMode = (psdLayer.blendMode as Layer['blendMode']) || 'normal';
+      layer.blendMode = readPsdBlendMode(psdLayer.blendMode);
 
       if (psdLayer.mask && psdLayer.mask.canvas) {
         validateCanvasSize(psdLayer.mask.canvas.width, psdLayer.mask.canvas.height, `PSD mask "${name}"`);
@@ -97,4 +102,11 @@ async function validatePsdHeader(file: File): Promise<void> {
   const height = view.getUint32(14, false);
   const width = view.getUint32(18, false);
   validateCanvasSize(width, height, 'PSD canvas');
+}
+
+export function readPsdBlendMode(value: unknown): BlendMode {
+  if (typeof value === 'string' && (BLEND_MODES as readonly string[]).includes(value)) {
+    return value as BlendMode;
+  }
+  return 'normal';
 }
