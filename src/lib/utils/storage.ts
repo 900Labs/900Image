@@ -1,4 +1,4 @@
-import type { ProjectFile } from './project';
+import { validateProjectFile, type ProjectFile } from './project';
 
 const DB_NAME = '900image';
 const DB_VERSION = 1;
@@ -43,10 +43,17 @@ export async function loadAutosave(): Promise<ProjectFile | null> {
     const db = await openDB();
     const tx = db.transaction(STORE_NAME, 'readonly');
     const req = tx.objectStore(STORE_NAME).get(AUTOSAVE_KEY);
-    return await new Promise<ProjectFile | null>((resolve, reject) => {
+    const rawProject = await new Promise<unknown>((resolve, reject) => {
       req.onsuccess = () => resolve(req.result ?? null);
       req.onerror = () => reject(req.error);
     });
+    if (!rawProject) return null;
+    try {
+      return validateProjectFile(rawProject);
+    } catch {
+      await clearAutosave();
+      return null;
+    }
   } catch {
     return null;
   }

@@ -1,7 +1,15 @@
-import { validateCanvasSize, validateImageFile } from './limits';
+import {
+  UserFacingError,
+  SUPPORTED_IMAGE_MIME_TYPES,
+  validateCanvasSize,
+  validateImageFile,
+} from './limits';
+
+type SupportedImageMimeType = (typeof SUPPORTED_IMAGE_MIME_TYPES)[number];
 
 export async function loadImageFromFile(file: File): Promise<HTMLImageElement> {
   validateImageFile(file);
+  await validateImageFileSignature(file);
 
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
@@ -24,6 +32,51 @@ export async function loadImageFromFile(file: File): Promise<HTMLImageElement> {
 
     img.src = url;
   });
+}
+
+export async function validateImageFileSignature(file: File): Promise<SupportedImageMimeType> {
+  validateImageFile(file);
+
+  const header = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  const detectedType = detectSupportedImageMimeType(header);
+  if (!detectedType) {
+    throw new UserFacingError('Image file contents do not match a supported format.');
+  }
+
+  return detectedType;
+}
+
+export function detectSupportedImageMimeType(bytes: Uint8Array): SupportedImageMimeType | null {
+  if (bytes.length >= 8 && matches(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.length >= 12 &&
+    matches(bytes, [0x52, 0x49, 0x46, 0x46]) &&
+    matches(bytes.subarray(8), [0x57, 0x45, 0x42, 0x50])
+  ) {
+    return 'image/webp';
+  }
+  if (
+    bytes.length >= 6 &&
+    matches(bytes, [0x47, 0x49, 0x46, 0x38]) &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    return 'image/gif';
+  }
+  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    return 'image/bmp';
+  }
+  return null;
+}
+
+function matches(bytes: Uint8Array, signature: number[]): boolean {
+  if (bytes.length < signature.length) return false;
+  return signature.every((byte, index) => bytes[index] === byte);
 }
 
 export function getEXIFOrientation(file: File): Promise<number> {

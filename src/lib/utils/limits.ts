@@ -3,6 +3,7 @@ export const LIMITS = {
   maxCanvasPixels: 16_000_000,
   maxImageFileBytes: 50 * 1024 * 1024,
   maxPsdFileBytes: 100 * 1024 * 1024,
+  maxPsdGroupDepth: 20,
   maxProjectFileBytes: 80 * 1024 * 1024,
   maxBatchFiles: 50,
   maxLayers: 40,
@@ -10,6 +11,19 @@ export const LIMITS = {
   maxHistorySteps: 50,
   maxHistoryBytes: 256 * 1024 * 1024,
 } as const;
+
+export const SUPPORTED_IMAGE_MIME_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/bmp',
+  'image/x-ms-bmp',
+] as const;
+
+export const SUPPORTED_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'] as const;
+
+const SUPPORTED_IMAGE_MIME_SET = new Set<string>(SUPPORTED_IMAGE_MIME_TYPES);
 
 export class UserFacingError extends Error {
   constructor(message: string) {
@@ -80,11 +94,19 @@ export function validateFileSize(file: File, maxBytes: number, label: string): v
 
 export function validateImageFile(file: File): void {
   validateFileSize(file, LIMITS.maxImageFileBytes, 'Image file');
-  if (file.type && !file.type.startsWith('image/')) {
+  if (!isSupportedImageFile(file)) {
     throw new UserFacingError('Unsupported image file type.');
   }
 }
 
 export function validatePsdFile(file: File): void {
   validateFileSize(file, LIMITS.maxPsdFileBytes, 'PSD file');
+}
+
+export function isSupportedImageFile(file: File): boolean {
+  const type = file.type.toLowerCase();
+  if (SUPPORTED_IMAGE_MIME_SET.has(type)) return true;
+  if (type.startsWith('image/')) return false;
+  const name = file.name.toLowerCase();
+  return SUPPORTED_IMAGE_EXTENSIONS.some((ext) => name.endsWith(ext));
 }

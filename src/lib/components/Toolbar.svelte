@@ -2,7 +2,13 @@
   import { editor } from '../stores/editor.svelte';
   import type { ToolType } from '../types';
   import { toast } from '../stores/toast.svelte';
-  import { getErrorMessage } from '../utils/limits';
+  import {
+    LIMITS,
+    SUPPORTED_IMAGE_EXTENSIONS,
+    SUPPORTED_IMAGE_MIME_TYPES,
+    getErrorMessage,
+    isSupportedImageFile,
+  } from '../utils/limits';
 
   let fileInput: HTMLInputElement;
 
@@ -35,6 +41,13 @@
     { id: 'line', label: 'Line (L)', icon: '╱' },
   ];
 
+  const fileAccept = [
+    ...SUPPORTED_IMAGE_MIME_TYPES,
+    ...SUPPORTED_IMAGE_EXTENSIONS,
+    'image/vnd.adobe.photoshop',
+    '.psd',
+  ].join(',');
+
   function openFile() {
     fileInput.click();
   }
@@ -42,9 +55,7 @@
   async function handleFileChange(e: Event) {
     const input = e.target as HTMLInputElement;
     if (input.files && input.files.length > 0) {
-      for (const file of Array.from(input.files)) {
-        await loadDroppedFile(file);
-      }
+      await loadFiles(Array.from(input.files));
     }
     input.value = '';
   }
@@ -52,17 +63,36 @@
   async function handleDrop(e: DragEvent) {
     e.preventDefault();
     if (e.dataTransfer?.files) {
-      for (const file of Array.from(e.dataTransfer.files)) {
-        await loadDroppedFile(file);
+      await loadFiles(Array.from(e.dataTransfer.files));
+    }
+  }
+
+  async function loadFiles(files: File[]) {
+    const importableFiles = files.filter(isImportableFile);
+    const unsupportedCount = files.length - importableFiles.length;
+    if (unsupportedCount > 0) {
+      toast.error(`${unsupportedCount} unsupported file${unsupportedCount === 1 ? '' : 's'} skipped.`);
+    }
+
+    const selectedFiles = importableFiles.slice(0, LIMITS.maxBatchFiles);
+    if (importableFiles.length > LIMITS.maxBatchFiles) {
+      toast.error(`Import limit is ${LIMITS.maxBatchFiles} files. ${importableFiles.length - LIMITS.maxBatchFiles} extra file(s) were skipped.`);
+    }
+
+    for (const file of selectedFiles) {
+      if (editor.layers.length >= LIMITS.maxLayers) {
+        toast.error(`Layer limit is ${LIMITS.maxLayers}. Remaining files were skipped.`);
+        break;
       }
+      await loadDroppedFile(file);
     }
   }
 
   async function loadDroppedFile(file: File) {
     try {
-      if (file.name.toLowerCase().endsWith('.psd') || file.type === 'image/vnd.adobe.photoshop') {
+      if (isPsdFile(file)) {
         await editor.loadPsd(file);
-      } else if (isImageFile(file)) {
+      } else if (isRasterImageFile(file)) {
         await editor.addImageLayer(file);
       } else {
         throw new Error('Unsupported file type.');
@@ -73,8 +103,16 @@
     }
   }
 
-  function isImageFile(file: File): boolean {
-    return file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
+  function isPsdFile(file: File): boolean {
+    return file.type.toLowerCase() === 'image/vnd.adobe.photoshop' || file.name.toLowerCase().endsWith('.psd');
+  }
+
+  function isRasterImageFile(file: File): boolean {
+    return isSupportedImageFile(file);
+  }
+
+  function isImportableFile(file: File): boolean {
+    return isPsdFile(file) || isRasterImageFile(file);
   }
 </script>
 
@@ -169,7 +207,7 @@
 
   <div class="flex-1"></div>
 
-  <input bind:this={fileInput} type="file" accept="image/*,.psd" multiple class="hidden" onchange={handleFileChange} />
+  <input bind:this={fileInput} type="file" accept={fileAccept} multiple class="hidden" onchange={handleFileChange} />
 
   <button class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors" onclick={openFile}>Open</button>
   <button class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors" onclick={() => onnewcanvas?.()}>New</button>

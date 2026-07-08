@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { defaultBatchOptions, type BatchOptions, type BatchFormat } from '../utils/batch';
+import { defaultBatchOptions, processImageFile, type BatchOptions, type BatchFormat } from '../utils/batch';
 
 describe('batch processing', () => {
   it('defaultBatchOptions has sensible defaults', () => {
@@ -37,5 +37,14 @@ describe('batch processing', () => {
     expect(success.success).toBe(true);
     expect(failure.success).toBe(false);
     expect(failure.error).toBeDefined();
+  });
+
+  it('rejects spoofed image contents before batch decoding', async () => {
+    const file = new File([new Uint8Array([0x3c, 0x73, 0x76, 0x67])], 'spoof.png', { type: 'image/png' });
+
+    const result = await processImageFile(file, defaultBatchOptions);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/supported format/);
   });
 });

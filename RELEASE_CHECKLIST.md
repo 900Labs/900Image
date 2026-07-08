@@ -24,6 +24,7 @@ Run `npm audit --omit=dev` only when you are comfortable sending dependency meta
 - Verify autosave restore and discard.
 - Verify PNG, JPEG, WebP export and print paths.
 - Verify offline reload after the first successful PWA load.
+- Verify the production deployment serves the documented CSP header, or at minimum preserves the CSP meta tag from `index.html`.
 - Smoke test current Chrome, Firefox, Safari, and Edge.
 - Smoke test iOS Safari and Android Chrome with touch drawing and pinch zoom.
 

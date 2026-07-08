@@ -163,6 +163,11 @@
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   }
 
+  function getCanvasPos(screenPos: Point, snap = true): Point {
+    const canvasPos = editor.viewport.screenToCanvas(screenPos.x, screenPos.y);
+    return snap ? editor.snapPointToGrid(canvasPos) : canvasPos;
+  }
+
   function onPointerDown(e: PointerEvent) {
     canvasEl.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, getPointerPos(e));
@@ -180,7 +185,8 @@
 
     shiftKeyState = e.shiftKey;
     const pos = getPointerPos(e);
-    const canvasPos = editor.viewport.screenToCanvas(pos.x, pos.y);
+    const rawCanvasPos = getCanvasPos(pos, false);
+    const canvasPos = getCanvasPos(pos);
 
     if (e.button === 1 || e.altKey || (e.button === 0 && editor.tool === 'move' && !editor.activeLayer) || e.pointerType === 'touch' && editor.tool === 'move') {
       isPanning = true;
@@ -225,7 +231,7 @@
     if (editor.tool === 'move' && editor.activeLayer) {
       editor.beginStroke();
       isDragging = true;
-      dragStart = { x: canvasPos.x - editor.activeLayer.x, y: canvasPos.y - editor.activeLayer.y };
+      dragStart = { x: rawCanvasPos.x - editor.activeLayer.x, y: rawCanvasPos.y - editor.activeLayer.y };
       return;
     }
 
@@ -293,7 +299,8 @@
 
     shiftKeyState = e.shiftKey;
     const pos = getPointerPos(e);
-    const canvasPos = editor.viewport.screenToCanvas(pos.x, pos.y);
+    const rawCanvasPos = getCanvasPos(pos, false);
+    const canvasPos = getCanvasPos(pos);
     cursorPos = canvasPos;
 
     if (isPanning) {
@@ -324,8 +331,12 @@
     }
 
     if (isDragging && editor.tool === 'move' && editor.activeLayer) {
-      editor.activeLayer.x = Math.round(canvasPos.x - dragStart.x);
-      editor.activeLayer.y = Math.round(canvasPos.y - dragStart.y);
+      const nextLayerPos = editor.snapPointToGrid({
+        x: rawCanvasPos.x - dragStart.x,
+        y: rawCanvasPos.y - dragStart.y,
+      });
+      editor.activeLayer.x = Math.round(nextLayerPos.x);
+      editor.activeLayer.y = Math.round(nextLayerPos.y);
       editor.triggerRender();
       return;
     }

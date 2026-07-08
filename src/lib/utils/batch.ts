@@ -1,4 +1,5 @@
 import { UserFacingError, getErrorMessage, validateCanvasSize, validateImageFile } from './limits';
+import { loadImageFromFile } from './image';
 
 export type BatchFormat = 'png' | 'jpeg' | 'webp';
 
@@ -110,22 +111,6 @@ export async function processImageFile(file: File, options: BatchOptions): Promi
   } catch (err) {
     return { filename: file.name, blob: new Blob([]), success: false, error: getErrorMessage(err) };
   }
-}
-
-function loadImageFromFile(file: File): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(img);
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new UserFacingError('Unable to load image file.'));
-    };
-    img.src = url;
-  });
 }
 
 function canvasToBlob(canvas: HTMLCanvasElement, mime: string, quality?: number): Promise<Blob> {

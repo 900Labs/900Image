@@ -13,11 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Project save/load now preserves masks and adjustment-layer metadata
 - User-facing error handling for image/PSD import, project load/save, export, print, batch processing, and autosave failures
 - Global runtime error fallback with a reload action
-- Regression tests for project validation and undo/redo history; current suite is 99 tests across 12 files
+- Regression tests for project validation, import validation, PSD blend-mode normalization, and undo/redo history
 
 ### Fixed
 - Undo/redo now restores the most recent undone edit and preserves layer IDs during history restoration
 - Layer setting changes and layer moves now participate in undo history
+- Layer opacity slider previews no longer create an undo history entry for every input tick; each committed drag/change is one undo step
+- Adjustment slider live previews are throttled to animation frames while preserving final apply behavior
+- Autosave recovery prompts now require a validated project payload, and the autosave interval is cleaned up with the app lifecycle
+- Toolbar image import is capped by batch and layer limits and restricted to explicit supported file types
+- Snap-to-grid now affects pointer-based crop, selection, move, drawing, shape, and text placement tools
+- PSD import now rejects deeply nested groups and falls back to normal blend mode for unsupported PSD-specific blend modes
 - Shape commits and destructive adjustment commits now snapshot the pre-edit state correctly
 - Export downloads now use blobs instead of data URLs to reduce memory pressure
 - PWA manifest no longer references missing PNG icon files

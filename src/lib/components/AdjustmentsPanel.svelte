@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { editor } from '../stores/editor.svelte';
   import type { AdjustmentValues } from '../types';
 
@@ -9,11 +10,13 @@
   });
 
   let showAdvanced = $state(false);
+  let liveAdjustRaf = 0;
+  let pendingLiveValues: AdjustmentValues | null = null;
 
   function update(key: keyof AdjustmentValues, value: number) {
     vals[key] = value;
     editor.adjustments = { ...vals };
-    editor.applyAdjustmentsLive(vals);
+    scheduleLiveAdjustments(vals);
   }
 
   function onSlider(key: keyof AdjustmentValues) {
@@ -21,6 +24,7 @@
   }
 
   function reset() {
+    cancelLiveAdjustments();
     vals = { brightness: 0, contrast: 0, saturation: 0, hue: 0, temperature: 0, vibrance: 0, exposure: 0, highlights: 0, shadows: 0 };
     editor.resetAdjustments();
   }
@@ -28,10 +32,39 @@
   function commit() {
     const hasChanges = Object.values(vals).some((v) => v !== 0);
     if (hasChanges) {
+      flushLiveAdjustments();
       editor.commitAdjustments();
     }
     vals = { brightness: 0, contrast: 0, saturation: 0, hue: 0, temperature: 0, vibrance: 0, exposure: 0, highlights: 0, shadows: 0 };
   }
+
+  function scheduleLiveAdjustments(nextValues: AdjustmentValues) {
+    pendingLiveValues = { ...nextValues };
+    if (liveAdjustRaf) return;
+    liveAdjustRaf = requestAnimationFrame(() => {
+      const values = pendingLiveValues;
+      pendingLiveValues = null;
+      liveAdjustRaf = 0;
+      if (values) editor.applyAdjustmentsLive(values);
+    });
+  }
+
+  function flushLiveAdjustments() {
+    if (!pendingLiveValues) return;
+    const values = pendingLiveValues;
+    cancelLiveAdjustments();
+    editor.applyAdjustmentsLive(values);
+  }
+
+  function cancelLiveAdjustments() {
+    if (liveAdjustRaf) {
+      cancelAnimationFrame(liveAdjustRaf);
+      liveAdjustRaf = 0;
+    }
+    pendingLiveValues = null;
+  }
+
+  onDestroy(cancelLiveAdjustments);
 
   const basicSliders: { key: keyof AdjustmentValues; label: string; min: number; max: number }[] = [
     { key: 'brightness', label: 'Brightness', min: -100, max: 100 },
