@@ -1,0 +1,103 @@
+export type BlendMode =
+  | 'normal'
+  | 'multiply'
+  | 'screen'
+  | 'overlay'
+  | 'darken'
+  | 'lighten'
+  | 'color-dodge'
+  | 'color-burn'
+  | 'hard-light'
+  | 'soft-light'
+  | 'difference'
+  | 'exclusion';
+
+export interface Layer {
+  id: string;
+  name: string;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  opacity: number;
+  visible: boolean;
+  blendMode: BlendMode;
+  thumbnail: string;
+  revision: number;
+  mask: HTMLCanvasElement | null;
+  maskCtx: CanvasRenderingContext2D | null;
+  maskEnabled: boolean;
+  isAdjustment: boolean;
+  adjustmentValues: AdjustmentValues | null;
+}
+
+export interface AdjustmentValues {
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  hue: number;
+  temperature: number;
+  vibrance: number;
+  exposure: number;
+  highlights: number;
+  shadows: number;
+}
+
+export type ToolType = 'move' | 'crop' | 'brush' | 'text' | 'eraser' | 'fill' | 'eyedropper' | 'select' | 'rectangle' | 'ellipse' | 'line' | 'clone' | 'wand';
+
+export type ShapeMode = 'fill' | 'stroke';
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface EditorState {
+  layers: Layer[];
+  activeLayerId: string | null;
+  width: number;
+  height: number;
+  tool: ToolType;
+  zoom: number;
+  panX: number;
+  panY: number;
+}
+
+export const BLEND_MODES: BlendMode[] = [
+  'normal',
+  'multiply',
+  'screen',
+  'overlay',
+  'darken',
+  'lighten',
+  'color-dodge',
+  'color-burn',
+  'hard-light',
+  'soft-light',
+  'difference',
+  'exclusion',
+];
+
+export const BLEND_MODE_LABELS: Record<BlendMode, string> = {
+  'normal': 'Normal',
+  'multiply': 'Multiply',
+  'screen': 'Screen',
+  'overlay': 'Overlay',
+  'darken': 'Darken',
+  'lighten': 'Lighten',
+  'color-dodge': 'Color Dodge',
+  'color-burn': 'Color Burn',
+  'hard-light': 'Hard Light',
+  'soft-light': 'Soft Light',
+  'difference': 'Difference',
+  'exclusion': 'Exclusion',
+};

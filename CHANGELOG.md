@@ -1,0 +1,90 @@
+# Changelog
+
+All notable changes to 900Image are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added — Release Hardening
+- Central resource limits for canvas dimensions, total pixels, image files, PSD files, project files, layer count, batch size, and history memory
+- Strict project-file validation that rejects malformed JSON, external image URLs, invalid blend modes, oversized layer data, and mismatched embedded PNG dimensions
+- Project save/load now preserves masks and adjustment-layer metadata
+- User-facing error handling for image/PSD import, project load/save, export, print, batch processing, and autosave failures
+- Global runtime error fallback with a reload action
+- Regression tests for project validation and undo/redo history; current suite is 99 tests across 12 files
+
+### Fixed
+- Undo/redo now restores the most recent undone edit and preserves layer IDs during history restoration
+- Layer setting changes and layer moves now participate in undo history
+- Shape commits and destructive adjustment commits now snapshot the pre-edit state correctly
+- Export downloads now use blobs instead of data URLs to reduce memory pressure
+- PWA manifest no longer references missing PNG icon files
+- PSD parser now lazy-loads so the initial editor bundle stays small
+
+## [0.8.0] - 2025-01-15
+
+### Added — Phase 6: Advanced Features
+- Free rotate by arbitrary angle (canvas or active layer) with live preview
+- Clone stamp tool (Alt+click to set source, paint to clone)
+- Magic wand selection (flood fill by color similarity with tolerance)
+- Layer masks (paint black/white to hide/reveal, mask thumbnail, toggle)
+- Adjustment layers (non-destructive, affects layers below, re-editable)
+- PSD import (layers, opacity, blend modes, masks via ag-psd)
+- Batch processing (resize, format conversion, adjustments on multiple images)
+- Print support (paper sizes, orientation, fit mode, margins, live preview)
+
+### Added — Phase 5: Polish & Hardening
+- Toast notifications (non-blocking success/error messages)
+- Internationalization (7 languages: English, Spanish, French, Portuguese, Arabic RTL, Hindi, Swahili)
+- Vitest test suite (92 tests across 10 files)
+- Accessibility fixes (all svelte-check a11y warnings resolved)
+- GitHub Actions CI workflow
+
+### Added — Phase 4: Project Persistence & UX
+- Project save/load (JSON serialization)
+- IndexedDB autosave with session recovery
+- Navigator minimap with click-to-jump
+- Zoom controls (in/out, actual size, fit to screen)
+- Grid overlay with configurable size and snap-to-grid
+- Image info dialog (dimensions, file size, layer count)
+
+### Added — Phase 3: Shapes & Drawing
+- Rectangle tool (stroke/fill, stroke width, corner radius)
+- Ellipse tool (Shift to constrain to circle)
+- Line tool (Shift to constrain to 0/45/90 degrees)
+
+### Added — Phase 2: Filter & Adjustment Expansion
+- Hue, temperature, vibrance, exposure, highlights, shadows adjustments
+- Collapsible advanced adjustments panel
+
+### Added — Phase 1: Core Tool Gaps
+- Eraser tool (shares brush infrastructure)
+- Fill (paint bucket) tool with tolerance slider
+- Eyedropper tool
+- Rectangle selection tool with marching ants
+- Copy/cut/paste (internal clipboard + external paste)
+- Flip horizontal/vertical
+- Layer merge down and flatten all
+
+### Fixed
+- Brush, eraser, and clone stamp now properly push history for undo
+- Adjustment layers now correctly affect layers below (not above)
+- Batch dialog drop now appends files instead of replacing
+- All self-closing HTML tags corrected for non-void elements
+- Non-reactive `$state` warnings in CanvasArea and Navigator
+- TypeScript composite project configuration (tsconfig.node.json)
+
+## [0.1.0] - 2024-12-01
+
+### Added — Initial MVP
+- Layers: add, delete, duplicate, reorder, visibility, opacity, 12 blend modes, rename
+- Tools: move, crop, brush, text
+- Adjustments: brightness, contrast, saturation
+- Filters: grayscale, sepia, invert, box blur, sharpen
+- Transform: resize canvas, rotate 90° CW/CCW
+- Export: PNG, JPEG, WebP with quality control
+- Undo/redo: snapshot-based, 50 steps
+- PWA: offline caching, installable
+- Keyboard shortcuts for tools and actions

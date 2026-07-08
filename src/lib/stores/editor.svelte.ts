@@ -1,0 +1,1110 @@
+import type { Layer, ToolType, AdjustmentValues, Rect, ShapeMode, Point } from '../types';
+import { createLayer, duplicateLayer, updateThumbnail, addMask, removeMask, toggleMask } from '../canvas/layer';
+import { renderComposite, flattenToCanvas } from '../canvas/renderer';
+import { Viewport } from '../canvas/viewport';
+import { applyAdjustments } from '../filters/adjustments';
+import { floodFill, hexToRgba } from '../canvas/floodfill';
+import { magicWandSelect } from '../canvas/magic-wand';
+import { loadImageFromFile, getEXIFOrientation, applyEXIFOrientation } from '../utils/image';
+import { importPsdFromFile } from '../utils/psd-import';
+import { exportProject, importProject, downloadProject, loadProjectFile, type ProjectFile } from '../utils/project';
+import { saveAutosave, loadAutosave, clearAutosave } from '../utils/storage';
+import { LIMITS, estimatePixelBytes, validateCanvasSize, validateLayerCount } from '../utils/limits';
+
+interface LayerSnapshot {
+  id: string;
+  name: string;
+  data: ImageData;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  opacity: number;
+  visible: boolean;
+  blendMode: Layer['blendMode'];
+  maskData: ImageData | null;
+  maskEnabled: boolean;
+  isAdjustment: boolean;
+  adjustmentValues: AdjustmentValues | null;
+}
+
+interface HistorySnapshot {
+  layers: LayerSnapshot[];
+  activeLayerId: string | null;
+  canvasWidth: number;
+  canvasHeight: number;
+}
+
+interface LayerWithOriginal extends Layer {
+  _originalImageData?: ImageData | null;
+}
+
+class EditorStore {
+  layers = $state<Layer[]>([]);
+  activeLayerId = $state<string | null>(null);
+  width = $state(0);
+  height = $state(0);
+  tool = $state<ToolType>('move');
+  zoom = $state(1);
+  brushColor = $state('#ffffff');
+  brushSize = $state(10);
+  textColor = $state('#ffffff');
+  textFont = $state('Arial');
+  textSize = $state(48);
+  textBold = $state(false);
+  textItalic = $state(false);
+  fillTolerance = $state(32);
+  selectionRect = $state<Rect | null>(null);
+  clipboard: ImageData | null = null;
+  clipboardPos = { x: 0, y: 0 };
+  shapeMode = $state<ShapeMode>('stroke');
+  shapeStrokeWidth = $state(3);
+  shapeCornerRadius = $state(0);
+  showGrid = $state(false);
+  gridSize = $state(32);
+  snapToGrid = $state(false);
+  cloneSource = $state<Point | null>(null);
+  cloneOpacity = $state(100);
+  wandTolerance = $state(32);
+  adjustments = $state<AdjustmentValues>({ brightness: 0, contrast: 0, saturation: 0, hue: 0, temperature: 0, vibrance: 0, exposure: 0, highlights: 0, shadows: 0 });
+  needsRender = $state(0);
+
+  viewport = new Viewport();
+
+  private history: HistorySnapshot[] = [];
+  private historyIndex = -1;
+  private historyBytes = 0;
+  private redoStack: HistorySnapshot[] = [];
+  private redoBytes = 0;
+  canUndo = $state(false);
+  canRedo = $state(false);
+
+  get activeLayer(): Layer | null {
+    return this.layers.find((l) => l.id === this.activeLayerId) ?? null;
+  }
+
+  get hasImage(): boolean {
+    return this.width > 0 && this.height > 0;
+  }
+
+  triggerRender(): void {
+    this.needsRender++;
+  }
+
+  beginStroke(): void {
+    this.pushHistory();
+  }
+
+  setViewportSize(w: number, h: number): void {
+    this.viewport.setViewportSize(w, h);
+    if (this.hasImage) this.viewport.fitToScreen();
+    this.zoom = this.viewport.zoom;
+  }
+
+  newCanvas(width: number, height: number): void {
+    validateCanvasSize(width, height, 'New canvas');
+    this.pushHistory();
+    this.width = width;
+    this.height = height;
+    this.layers = [];
+    this.activeLayerId = null;
+    this.viewport.setCanvasSize(width, height);
+    this.viewport.fitToScreen();
+    this.zoom = this.viewport.zoom;
+    this.adjustments = { brightness: 0, contrast: 0, saturation: 0, hue: 0, temperature: 0, vibrance: 0, exposure: 0, highlights: 0, shadows: 0 };
+    this.triggerRender();
+  }
+
+  async addImageLayer(file: File): Promise<void> {
+    const img = await loadImageFromFile(file);
+    const orientation = await getEXIFOrientation(file);
+
+    let sourceCanvas: HTMLCanvasElement;
+    if (orientation !== 1) {
+      sourceCanvas = applyEXIFOrientation(img, orientation);
+    } else {
+      sourceCanvas = document.createElement('canvas');
+      sourceCanvas.width = img.width;
+      sourceCanvas.height = img.height;
+      sourceCanvas.getContext('2d')!.drawImage(img, 0, 0);
+    }
+    validateCanvasSize(sourceCanvas.width, sourceCanvas.height, 'Image layer');
+    validateLayerCount(this.layers.length + 1);
+
+    if (!this.hasImage) {
+      this.width = sourceCanvas.width;
+      this.height = sourceCanvas.height;
+      this.viewport.setCanvasSize(this.width, this.height);
+      this.viewport.fitToScreen();
+      this.zoom = this.viewport.zoom;
+    }
+
+    this.pushHistory();
+    const layer = createLayer(sourceCanvas.width, sourceCanvas.height, file.name.replace(/\.[^/.]+$/, ''));
+    layer.ctx.drawImage(sourceCanvas, 0, 0);
+    updateThumbnail(layer);
+    this.layers = [...this.layers, layer];
+    this.activeLayerId = layer.id;
+    this.triggerRender();
+  }
+
+  async loadPsd(file: File): Promise<void> {
+    const result = await importPsdFromFile(file);
+    validateCanvasSize(result.width, result.height, 'PSD canvas');
+    validateLayerCount(result.layers.length);
+    this.pushHistory();
+    this.layers = result.layers;
+    this.width = result.width;
+    this.height = result.height;
+    this.activeLayerId = result.layers.length > 0 ? result.layers[result.layers.length - 1].id : null;
+    this.viewport.setCanvasSize(this.width, this.height);
+    this.viewport.fitToScreen();
+    this.zoom = this.viewport.zoom;
+    this.triggerRender();
+  }
+
+  addBlankLayer(): void {
+    if (!this.hasImage) return;
+    validateLayerCount(this.layers.length + 1);
+    this.pushHistory();
+    const layer = createLayer(this.width, this.height, `Layer ${this.layers.length + 1}`);
+    this.layers = [...this.layers, layer];
+    this.activeLayerId = layer.id;
+    this.triggerRender();
+  }
+
+  addAdjustmentLayer(): void {
+    if (!this.hasImage) return;
+    validateLayerCount(this.layers.length + 1);
+    this.pushHistory();
+    const layer = createLayer(this.width, this.height, 'Adjustment');
+    layer.isAdjustment = true;
+    layer.adjustmentValues = { brightness: 0, contrast: 0, saturation: 0, hue: 0, temperature: 0, vibrance: 0, exposure: 0, highlights: 0, shadows: 0 };
+    const idx = this.activeLayerId ? this.layers.findIndex((l) => l.id === this.activeLayerId) : this.layers.length - 1;
+    this.layers = [...this.layers.slice(0, idx + 1), layer, ...this.layers.slice(idx + 1)];
+    this.activeLayerId = layer.id;
+    this.triggerRender();
+  }
+
+  setAdjustmentLayerValues(id: string, values: AdjustmentValues): void {
+    const layer = this.layers.find((l) => l.id === id);
+    if (!layer || !layer.isAdjustment) return;
+    this.pushHistory();
+    layer.adjustmentValues = { ...values };
+    this.layers = [...this.layers];
+    this.triggerRender();
+  }
+
+  deleteLayer(id: string): void {
+    this.pushHistory();
+    this.layers = this.layers.filter((l) => l.id !== id);
+    if (this.activeLayerId === id) {
+      this.activeLayerId = this.layers.length > 0 ? this.layers[this.layers.length - 1].id : null;
+    }
+    this.triggerRender();
+  }
+
+  duplicateActiveLayer(): void {
+    if (!this.activeLayer) return;
+    this.pushHistory();
+    const copy = duplicateLayer(this.activeLayer);
+    const idx = this.layers.findIndex((l) => l.id === this.activeLayerId);
+    this.layers = [...this.layers.slice(0, idx + 1), copy, ...this.layers.slice(idx + 1)];
+    this.activeLayerId = copy.id;
+    this.triggerRender();
+  }
+
+  addLayerMask(): void {
+    if (!this.activeLayer) return;
+    this.pushHistory();
+    addMask(this.activeLayer);
+    this.layers = [...this.layers];
+    this.triggerRender();
+  }
+
+  removeLayerMask(): void {
+    if (!this.activeLayer) return;
+    this.pushHistory();
+    removeMask(this.activeLayer);
+    this.layers = [...this.layers];
+    this.triggerRender();
+  }
+
+  toggleLayerMask(): void {
+    if (!this.activeLayer) return;
+    this.pushHistory();
+    toggleMask(this.activeLayer);
+    this.layers = [...this.layers];
+    this.triggerRender();
+  }
+
+  moveLayer(from: number, to: number): void {
+    if (from === to || from < 0 || to < 0 || from >= this.layers.length || to >= this.layers.length) return;
+    this.pushHistory();
+    const arr = [...this.layers];
+    const [item] = arr.splice(from, 1);
+    arr.splice(to, 0, item);
+    this.layers = arr;
+    this.triggerRender();
+  }
+
+  setActiveLayer(id: string): void {
+    this.activeLayerId = id;
+  }
+
+  setLayerOpacity(id: string, opacity: number): void {
+    const layer = this.layers.find((l) => l.id === id);
+    if (layer) {
+      if (layer.opacity === opacity) return;
+      this.pushHistory();
+      layer.opacity = opacity;
+      this.triggerRender();
+    }
+  }
+
+  toggleLayerVisibility(id: string): void {
+    const layer = this.layers.find((l) => l.id === id);
+    if (layer) {
+      this.pushHistory();
+      layer.visible = !layer.visible;
+      this.triggerRender();
+    }
+  }
+
+  renameLayer(id: string, name: string): void {
+    const layer = this.layers.find((l) => l.id === id);
+    if (layer && layer.name !== name) {
+      this.pushHistory();
+      layer.name = name;
+    }
+  }
+
+  setLayerBlendMode(id: string, blendMode: Layer['blendMode']): void {
+    const layer = this.layers.find((l) => l.id === id);
+    if (layer) {
+      if (layer.blendMode === blendMode) return;
+      this.pushHistory();
+      layer.blendMode = blendMode;
+      this.triggerRender();
+    }
+  }
+
+  setTool(tool: ToolType): void {
+    this.tool = tool;
+    if (tool !== 'select') this.selectionRect = null;
+  }
+
+  setFillTolerance(tolerance: number): void {
+    this.fillTolerance = tolerance;
+  }
+
+  setSelectionRect(rect: Rect | null): void {
+    this.selectionRect = rect;
+  }
+
+  setBrushColor(color: string): void {
+    this.brushColor = color;
+  }
+
+  setShapeMode(mode: ShapeMode): void {
+    this.shapeMode = mode;
+  }
+
+  setShapeStrokeWidth(width: number): void {
+    this.shapeStrokeWidth = width;
+  }
+
+  setShapeCornerRadius(radius: number): void {
+    this.shapeCornerRadius = radius;
+  }
+
+  toggleGrid(): void {
+    this.showGrid = !this.showGrid;
+    this.triggerRender();
+  }
+
+  setGridSize(size: number): void {
+    this.gridSize = size;
+    this.triggerRender();
+  }
+
+  toggleSnapToGrid(): void {
+    this.snapToGrid = !this.snapToGrid;
+  }
+
+  fitToScreen(): void {
+    this.viewport.fitToScreen();
+    this.zoom = this.viewport.zoom;
+    this.triggerRender();
+  }
+
+  actualSize(): void {
+    this.viewport.setZoom(1, this.viewport.viewportWidth / 2, this.viewport.viewportHeight / 2);
+    this.zoom = this.viewport.zoom;
+    this.triggerRender();
+  }
+
+  zoomIn(): void {
+    this.viewport.setZoom(this.viewport.zoom * 1.25, this.viewport.viewportWidth / 2, this.viewport.viewportHeight / 2);
+    this.zoom = this.viewport.zoom;
+    this.triggerRender();
+  }
+
+  zoomOut(): void {
+    this.viewport.setZoom(this.viewport.zoom / 1.25, this.viewport.viewportWidth / 2, this.viewport.viewportHeight / 2);
+    this.zoom = this.viewport.zoom;
+    this.triggerRender();
+  }
+
+  setBrushSize(size: number): void {
+    this.brushSize = size;
+  }
+
+  setTextColor(color: string): void {
+    this.textColor = color;
+  }
+
+  setTextFont(font: string): void {
+    this.textFont = font;
+  }
+
+  setTextSize(size: number): void {
+    this.textSize = size;
+  }
+
+  setTextBold(bold: boolean): void {
+    this.textBold = bold;
+  }
+
+  setTextItalic(italic: boolean): void {
+    this.textItalic = italic;
+  }
+
+  flipHorizontal(): void {
+    if (!this.hasImage) return;
+    this.pushHistory();
+    for (const layer of this.layers) {
+      const flipped = createLayer(layer.width, layer.height, layer.name, layer.x, layer.y);
+      flipped.ctx.save();
+      flipped.ctx.translate(layer.width, 0);
+      flipped.ctx.scale(-1, 1);
+      flipped.ctx.drawImage(layer.canvas, 0, 0);
+      flipped.ctx.restore();
+      flipped.opacity = layer.opacity;
+      flipped.visible = layer.visible;
+      flipped.blendMode = layer.blendMode;
+      updateThumbnail(flipped);
+      const idx = this.layers.indexOf(layer);
+      this.layers[idx] = flipped;
+      if (this.activeLayerId === layer.id) this.activeLayerId = flipped.id;
+    }
+    this.layers = [...this.layers];
+    this.triggerRender();
+  }
+
+  flipVertical(): void {
+    if (!this.hasImage) return;
+    this.pushHistory();
+    for (const layer of this.layers) {
+      const flipped = createLayer(layer.width, layer.height, layer.name, layer.x, layer.y);
+      flipped.ctx.save();
+      flipped.ctx.translate(0, layer.height);
+      flipped.ctx.scale(1, -1);
+      flipped.ctx.drawImage(layer.canvas, 0, 0);
+      flipped.ctx.restore();
+      flipped.opacity = layer.opacity;
+      flipped.visible = layer.visible;
+      flipped.blendMode = layer.blendMode;
+      updateThumbnail(flipped);
+      const idx = this.layers.indexOf(layer);
+      this.layers[idx] = flipped;
+      if (this.activeLayerId === layer.id) this.activeLayerId = flipped.id;
+    }
+    this.layers = [...this.layers];
+    this.triggerRender();
+  }
+
+  mergeDown(): void {
+    if (!this.activeLayerId) return;
+    const idx = this.layers.findIndex((l) => l.id === this.activeLayerId);
+    if (idx <= 0) return;
+    this.pushHistory();
+    const top = this.layers[idx];
+    const bottom = this.layers[idx - 1];
+    const merged = createLayer(bottom.width, bottom.height, bottom.name, bottom.x, bottom.y);
+    merged.ctx.drawImage(bottom.canvas, 0, 0);
+    merged.ctx.save();
+    merged.ctx.globalAlpha = top.opacity;
+    merged.ctx.globalCompositeOperation = top.blendMode as GlobalCompositeOperation;
+    merged.ctx.drawImage(top.canvas, top.x - bottom.x, top.y - bottom.y);
+    merged.ctx.restore();
+    merged.opacity = bottom.opacity;
+    merged.visible = bottom.visible;
+    merged.blendMode = bottom.blendMode;
+    updateThumbnail(merged);
+    this.layers = [...this.layers.slice(0, idx - 1), merged, ...this.layers.slice(idx + 1)];
+    this.activeLayerId = merged.id;
+    this.triggerRender();
+  }
+
+  flattenAll(): void {
+    if (this.layers.length <= 1) return;
+    this.pushHistory();
+    const flat = createLayer(this.width, this.height, 'Background', 0, 0);
+    flat.ctx.drawImage(flattenToCanvas(this.layers, this.width, this.height), 0, 0);
+    updateThumbnail(flat);
+    this.layers = [flat];
+    this.activeLayerId = flat.id;
+    this.triggerRender();
+  }
+
+  copySelection(): void {
+    if (!this.activeLayer || !this.selectionRect) return;
+    const r = this.selectionRect;
+    const layer = this.activeLayer;
+    const x = Math.round(r.x - layer.x);
+    const y = Math.round(r.y - layer.y);
+    const w = Math.round(r.width);
+    const h = Math.round(r.height);
+    if (x < 0 || y < 0 || x + w > layer.width || y + h > layer.height) return;
+    this.clipboard = layer.ctx.getImageData(x, y, w, h);
+    this.clipboardPos = { x: r.x, y: r.y };
+  }
+
+  cutSelection(): void {
+    if (!this.activeLayer || !this.selectionRect) return;
+    const r = this.selectionRect;
+    const layer = this.activeLayer;
+    const x = Math.round(r.x - layer.x);
+    const y = Math.round(r.y - layer.y);
+    const w = Math.round(r.width);
+    const h = Math.round(r.height);
+    if (x < 0 || y < 0 || x + w > layer.width || y + h > layer.height) return;
+    this.pushHistory();
+    this.clipboard = layer.ctx.getImageData(x, y, w, h);
+    this.clipboardPos = { x: r.x, y: r.y };
+    layer.ctx.clearRect(x, y, w, h);
+    layer.revision++;
+    updateThumbnail(layer);
+    this.triggerRender();
+  }
+
+  pasteClipboard(inPlace = false): void {
+    if (!this.clipboard || !this.hasImage) return;
+    validateCanvasSize(this.clipboard.width, this.clipboard.height, 'Pasted layer');
+    validateLayerCount(this.layers.length + 1);
+    this.pushHistory();
+    const layer = createLayer(this.clipboard.width, this.clipboard.height, 'Pasted', 0, 0);
+    layer.ctx.putImageData(this.clipboard, 0, 0);
+    if (inPlace) {
+      layer.x = Math.round(this.clipboardPos.x);
+      layer.y = Math.round(this.clipboardPos.y);
+    } else {
+      layer.x = Math.round((this.width - this.clipboard.width) / 2);
+      layer.y = Math.round((this.height - this.clipboard.height) / 2);
+    }
+    updateThumbnail(layer);
+    this.layers = [...this.layers, layer];
+    this.activeLayerId = layer.id;
+    this.triggerRender();
+  }
+
+  async pasteFromClipboard(items: DataTransferItemList): Promise<void> {
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith('image/')) {
+        const blob = await item.getAsFile();
+        if (blob) {
+          await this.addImageLayer(blob);
+        }
+      }
+    }
+  }
+
+  sampleColorAt(x: number, y: number): string | null {
+    if (!this.hasImage) return null;
+    const flat = flattenToCanvas(this.layers, this.width, this.height);
+    const ctx = flat.getContext('2d')!;
+    const px = Math.round(x);
+    const py = Math.round(y);
+    if (px < 0 || py < 0 || px >= this.width || py >= this.height) return null;
+    const data = ctx.getImageData(px, py, 1, 1).data;
+    const hex = '#' + [data[0], data[1], data[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+    return hex;
+  }
+
+  floodFillAt(x: number, y: number): void {
+    if (!this.activeLayer) return;
+    const layer = this.activeLayer;
+    const localX = Math.round(x - layer.x);
+    const localY = Math.round(y - layer.y);
+    if (localX < 0 || localY < 0 || localX >= layer.width || localY >= layer.height) return;
+    this.pushHistory();
+    const imageData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+    const fillRgba = hexToRgba(this.brushColor, 255);
+    floodFill(imageData, localX, localY, fillRgba, this.fillTolerance);
+    layer.ctx.putImageData(imageData, 0, 0);
+    layer.revision++;
+    updateThumbnail(layer);
+    this.triggerRender();
+  }
+
+  magicWandAt(x: number, y: number): void {
+    if (!this.activeLayer) return;
+    const layer = this.activeLayer;
+    const localX = Math.round(x - layer.x);
+    const localY = Math.round(y - layer.y);
+    if (localX < 0 || localY < 0 || localX >= layer.width || localY >= layer.height) return;
+    const imageData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+    const result = magicWandSelect(imageData, localX, localY, this.wandTolerance);
+    if (result.bounds) {
+      this.setSelectionRect({
+        x: result.bounds.x + layer.x,
+        y: result.bounds.y + layer.y,
+        width: result.bounds.w,
+        height: result.bounds.h,
+      });
+    } else {
+      this.selectionRect = null;
+    }
+    this.triggerRender();
+  }
+
+  commitText(text: string, x: number, y: number): void {
+    if (!this.activeLayer || !text) return;
+    this.pushHistory();
+    const layer = this.activeLayer;
+    const style = `${this.textItalic ? 'italic ' : ''}${this.textBold ? 'bold ' : ''}${this.textSize}px ${this.textFont}`;
+    layer.ctx.font = style;
+    layer.ctx.fillStyle = this.textColor;
+    layer.ctx.textBaseline = 'top';
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      layer.ctx.fillText(lines[i], x - layer.x, y - layer.y + i * this.textSize * 1.2);
+    }
+    layer.revision++;
+    updateThumbnail(layer);
+    this.triggerRender();
+  }
+
+  commitShape(start: Point, end: Point, shiftKey: boolean): void {
+    if (!this.activeLayer) return;
+    this.pushHistory();
+    const layer = this.activeLayer;
+    const sx = start.x - layer.x;
+    const sy = start.y - layer.y;
+    let ex = end.x - layer.x;
+    let ey = end.y - layer.y;
+
+    if (shiftKey && this.tool !== 'line') {
+      const size = Math.max(Math.abs(ex - sx), Math.abs(ey - sy));
+      ex = sx + Math.sign(ex - sx) * size;
+      ey = sy + Math.sign(ey - sy) * size;
+    }
+
+    const ctx = layer.ctx;
+    ctx.save();
+    ctx.fillStyle = this.brushColor;
+    ctx.strokeStyle = this.brushColor;
+    ctx.lineWidth = this.shapeStrokeWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (this.tool === 'rectangle') {
+      const x = Math.min(sx, ex);
+      const y = Math.min(sy, ey);
+      const w = Math.abs(ex - sx);
+      const h = Math.abs(ey - sy);
+      const r = Math.min(this.shapeCornerRadius, w / 2, h / 2);
+      ctx.beginPath();
+      if (r > 0) {
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+      } else {
+        ctx.rect(x, y, w, h);
+      }
+      if (this.shapeMode === 'fill') ctx.fill();
+      else ctx.stroke();
+    } else if (this.tool === 'ellipse') {
+      const cx = (sx + ex) / 2;
+      const cy = (sy + ey) / 2;
+      const rx = Math.abs(ex - sx) / 2;
+      const ry = Math.abs(ey - sy) / 2;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      if (this.shapeMode === 'fill') ctx.fill();
+      else ctx.stroke();
+    } else if (this.tool === 'line') {
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      if (shiftKey) {
+        const dx = ex - sx;
+        const dy = ey - sy;
+        const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+        const len = Math.sqrt(dx * dx + dy * dy);
+        ctx.lineTo(sx + Math.cos(angle) * len, sy + Math.sin(angle) * len);
+      } else {
+        ctx.lineTo(ex, ey);
+      }
+      ctx.stroke();
+    }
+
+    ctx.restore();
+    layer.revision++;
+    updateThumbnail(layer);
+    this.triggerRender();
+  }
+
+  setZoom(zoom: number, cx: number, cy: number): void {
+    this.viewport.setZoom(zoom, cx, cy);
+    this.zoom = this.viewport.zoom;
+  }
+
+  setPan(x: number, y: number): void {
+    this.viewport.panX = x;
+    this.viewport.panY = y;
+  }
+
+  applyCrop(x: number, y: number, w: number, h: number): void {
+    if (w <= 0 || h <= 0) return;
+    validateCanvasSize(w, h, 'Crop');
+    this.pushHistory();
+    const newLayers: Layer[] = [];
+    for (const layer of this.layers) {
+      const newLayer = createLayer(w, h, layer.name, 0, 0);
+      newLayer.ctx.drawImage(
+        layer.canvas,
+        x - layer.x, y - layer.y, w, h,
+        0, 0, w, h,
+      );
+      newLayer.opacity = layer.opacity;
+      newLayer.visible = layer.visible;
+      newLayer.blendMode = layer.blendMode;
+      newLayer.x = 0;
+      newLayer.y = 0;
+      updateThumbnail(newLayer);
+      newLayers.push(newLayer);
+    }
+    this.layers = newLayers;
+    this.width = w;
+    this.height = h;
+    this.viewport.setCanvasSize(w, h);
+    this.viewport.fitToScreen();
+    this.zoom = this.viewport.zoom;
+    this.triggerRender();
+  }
+
+  resizeCanvas(newWidth: number, newHeight: number): void {
+    if (newWidth <= 0 || newHeight <= 0) return;
+    validateCanvasSize(newWidth, newHeight, 'Resize');
+    this.pushHistory();
+    const scaleX = newWidth / this.width;
+    const scaleY = newHeight / this.height;
+    for (const layer of this.layers) {
+      const resized = createLayer(newWidth, newHeight, layer.name, 0, 0);
+      resized.ctx.imageSmoothingEnabled = true;
+      resized.ctx.imageSmoothingQuality = 'high';
+      resized.ctx.drawImage(
+        layer.canvas,
+        layer.x * scaleX, layer.y * scaleY,
+        layer.width * scaleX, layer.height * scaleY,
+        0, 0, newWidth, newHeight,
+      );
+      resized.opacity = layer.opacity;
+      resized.visible = layer.visible;
+      resized.blendMode = layer.blendMode;
+      updateThumbnail(resized);
+      const idx = this.layers.indexOf(layer);
+      this.layers[idx] = resized;
+      if (this.activeLayerId === layer.id) this.activeLayerId = resized.id;
+    }
+    this.layers = [...this.layers];
+    this.width = newWidth;
+    this.height = newHeight;
+    this.viewport.setCanvasSize(newWidth, newHeight);
+    this.viewport.fitToScreen();
+    this.zoom = this.viewport.zoom;
+    this.triggerRender();
+  }
+
+  rotate90(clockwise: boolean): void {
+    if (!this.hasImage) return;
+    const newW = this.height;
+    const newH = this.width;
+    validateCanvasSize(newW, newH, 'Rotated canvas');
+    this.pushHistory();
+    const newLayers: Layer[] = [];
+    for (const layer of this.layers) {
+      const rotated = createLayer(newW, newH, layer.name, 0, 0);
+      const ctx = rotated.ctx;
+      ctx.save();
+      if (clockwise) {
+        ctx.translate(newW, 0);
+        ctx.rotate(Math.PI / 2);
+      } else {
+        ctx.translate(0, newH);
+        ctx.rotate(-Math.PI / 2);
+      }
+      ctx.drawImage(layer.canvas, layer.x, layer.y);
+      ctx.restore();
+      rotated.opacity = layer.opacity;
+      rotated.visible = layer.visible;
+      rotated.blendMode = layer.blendMode;
+      updateThumbnail(rotated);
+      newLayers.push(rotated);
+    }
+    this.layers = newLayers;
+    this.width = newW;
+    this.height = newH;
+    this.viewport.setCanvasSize(newW, newH);
+    this.viewport.fitToScreen();
+    this.zoom = this.viewport.zoom;
+    this.triggerRender();
+  }
+
+  rotateCanvas(degrees: number): void {
+    if (!this.hasImage || degrees === 0) return;
+    const rad = (degrees * Math.PI) / 180;
+    const absSin = Math.abs(Math.sin(rad));
+    const absCos = Math.abs(Math.cos(rad));
+    const newW = Math.round(this.width * absCos + this.height * absSin);
+    const newH = Math.round(this.width * absSin + this.height * absCos);
+    validateCanvasSize(newW, newH, 'Rotated canvas');
+    this.pushHistory();
+    const newLayers: Layer[] = [];
+    for (const layer of this.layers) {
+      const rotated = createLayer(newW, newH, layer.name, 0, 0);
+      const ctx = rotated.ctx;
+      ctx.save();
+      ctx.translate(newW / 2, newH / 2);
+      ctx.rotate(rad);
+      ctx.translate(-this.width / 2, -this.height / 2);
+      ctx.drawImage(layer.canvas, layer.x, layer.y);
+      ctx.restore();
+      rotated.opacity = layer.opacity;
+      rotated.visible = layer.visible;
+      rotated.blendMode = layer.blendMode;
+      rotated.revision++;
+      updateThumbnail(rotated);
+      newLayers.push(rotated);
+    }
+    this.layers = newLayers;
+    this.width = newW;
+    this.height = newH;
+    this.viewport.setCanvasSize(newW, newH);
+    this.viewport.fitToScreen();
+    this.zoom = this.viewport.zoom;
+    this.triggerRender();
+  }
+
+  rotateLayer(degrees: number): void {
+    if (!this.activeLayer || degrees === 0) return;
+    const layer = this.activeLayer;
+    const rad = (degrees * Math.PI) / 180;
+    const absSin = Math.abs(Math.sin(rad));
+    const absCos = Math.abs(Math.cos(rad));
+    const newW = Math.round(layer.width * absCos + layer.height * absSin);
+    const newH = Math.round(layer.width * absSin + layer.height * absCos);
+    validateCanvasSize(newW, newH, 'Rotated layer');
+    this.pushHistory();
+    const rotated = createLayer(newW, newH, layer.name, layer.x, layer.y);
+    rotated.ctx.save();
+    rotated.ctx.translate(newW / 2, newH / 2);
+    rotated.ctx.rotate(rad);
+    rotated.ctx.translate(-layer.width / 2, -layer.height / 2);
+    rotated.ctx.drawImage(layer.canvas, 0, 0);
+    rotated.ctx.restore();
+    rotated.opacity = layer.opacity;
+    rotated.visible = layer.visible;
+    rotated.blendMode = layer.blendMode;
+    rotated.revision++;
+    updateThumbnail(rotated);
+    const idx = this.layers.indexOf(layer);
+    this.layers[idx] = rotated;
+    this.layers = [...this.layers];
+    this.triggerRender();
+  }
+
+  applyAdjustmentsLive(adj: AdjustmentValues): void {
+    if (!this.activeLayer) return;
+    const layer = this.activeLayer as LayerWithOriginal;
+    if (!layer._originalImageData) {
+      layer._originalImageData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+    }
+    const adjusted = applyAdjustments(layer._originalImageData, adj);
+    layer.ctx.putImageData(adjusted, 0, 0);
+    layer.revision++;
+    updateThumbnail(layer);
+    this.triggerRender();
+  }
+
+  resetAdjustments(): void {
+    if (!this.activeLayer) return;
+    const layer = this.activeLayer as LayerWithOriginal;
+    if (layer._originalImageData) {
+      layer.ctx.putImageData(layer._originalImageData, 0, 0);
+      layer._originalImageData = null;
+      layer.revision++;
+      updateThumbnail(layer);
+      this.triggerRender();
+    }
+    this.adjustments = { brightness: 0, contrast: 0, saturation: 0, hue: 0, temperature: 0, vibrance: 0, exposure: 0, highlights: 0, shadows: 0 };
+  }
+
+  commitAdjustments(): void {
+    if (!this.activeLayer) return;
+    const layer = this.activeLayer as LayerWithOriginal;
+    if (layer._originalImageData) {
+      const adjusted = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+      layer.ctx.putImageData(layer._originalImageData, 0, 0);
+      this.pushHistory();
+      layer.ctx.putImageData(adjusted, 0, 0);
+      layer._originalImageData = null;
+      layer.revision++;
+      updateThumbnail(layer);
+      this.triggerRender();
+    }
+    this.adjustments = { brightness: 0, contrast: 0, saturation: 0, hue: 0, temperature: 0, vibrance: 0, exposure: 0, highlights: 0, shadows: 0 };
+  }
+
+  applyFilterPreset(filterFn: (data: Uint8ClampedArray, w: number, h: number) => void): void {
+    if (!this.activeLayer) return;
+    this.pushHistory();
+    const layer = this.activeLayer;
+    const imageData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+    filterFn(imageData.data, imageData.width, imageData.height);
+    layer.ctx.putImageData(imageData, 0, 0);
+    layer.revision++;
+    updateThumbnail(layer);
+    this.triggerRender();
+  }
+
+  async saveProject(): Promise<void> {
+    const project = await exportProject(this.layers, this.width, this.height, this.activeLayerId);
+    downloadProject(project);
+  }
+
+  async loadProject(file: File): Promise<void> {
+    const project = await loadProjectFile(file);
+    const result = await importProject(project);
+    this.pushHistory();
+    this.layers = result.layers;
+    this.width = result.width;
+    this.height = result.height;
+    this.activeLayerId = result.activeLayerId;
+    this.viewport.setCanvasSize(this.width, this.height);
+    this.viewport.fitToScreen();
+    this.zoom = this.viewport.zoom;
+    this.triggerRender();
+  }
+
+  async autosave(): Promise<boolean> {
+    if (!this.hasImage || this.layers.length === 0) return true;
+    const project = await exportProject(this.layers, this.width, this.height, this.activeLayerId);
+    return await saveAutosave(project);
+  }
+
+  async checkAutosave(): Promise<ProjectFile | null> {
+    return await loadAutosave();
+  }
+
+  async restoreAutosave(project: ProjectFile): Promise<void> {
+    const result = await importProject(project);
+    this.layers = result.layers;
+    this.width = result.width;
+    this.height = result.height;
+    this.activeLayerId = result.activeLayerId;
+    this.viewport.setCanvasSize(this.width, this.height);
+    this.viewport.fitToScreen();
+    this.zoom = this.viewport.zoom;
+    this.pushHistory();
+    this.triggerRender();
+  }
+
+  async discardAutosave(): Promise<void> {
+    await clearAutosave();
+  }
+
+  render(ctx: CanvasRenderingContext2D, vw: number, vh: number): void {
+    ctx.fillStyle = '#181825';
+    ctx.fillRect(0, 0, vw, vh);
+
+    if (!this.hasImage) return;
+
+    const vp = this.viewport;
+    const cw = this.width * vp.zoom;
+    const ch = this.height * vp.zoom;
+    const cx = vp.panX;
+    const cy = vp.panY;
+
+    ctx.save();
+    ctx.fillStyle = '#313244';
+    ctx.fillRect(cx, cy, cw, ch);
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(vp.panX, vp.panY);
+    ctx.scale(vp.zoom, vp.zoom);
+    renderComposite(ctx, this.layers, this.width, this.height);
+    ctx.restore();
+
+    ctx.strokeStyle = '#89b4fa';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cx - 0.5, cy - 0.5, cw + 1, ch + 1);
+  }
+
+  private pushHistory(): void {
+    if (this.historyIndex < this.history.length - 1) {
+      this.historyBytes -= this.history
+        .slice(this.historyIndex + 1)
+        .reduce((sum, snapshot) => sum + this.estimateSnapshotBytes(snapshot), 0);
+      this.history = this.history.slice(0, this.historyIndex + 1);
+    }
+    this.clearRedo();
+
+    const snapshot = this.captureSnapshot();
+    const bytes = this.estimateSnapshotBytes(snapshot);
+
+    this.history.push(snapshot);
+    this.historyBytes += bytes;
+    this.historyIndex = this.history.length - 1;
+    this.trimHistory();
+    this.updateHistoryFlags();
+  }
+
+  private captureSnapshot(): HistorySnapshot {
+    return {
+      layers: this.layers.map((l) => ({
+        id: l.id,
+        name: l.name,
+        data: l.ctx.getImageData(0, 0, l.width, l.height),
+        x: l.x,
+        y: l.y,
+        width: l.width,
+        height: l.height,
+        opacity: l.opacity,
+        visible: l.visible,
+        blendMode: l.blendMode,
+        maskData: l.maskCtx ? l.maskCtx.getImageData(0, 0, l.width, l.height) : null,
+        maskEnabled: l.maskEnabled,
+        isAdjustment: l.isAdjustment,
+        adjustmentValues: l.adjustmentValues ? { ...l.adjustmentValues } : null,
+      })),
+      activeLayerId: this.activeLayerId,
+      canvasWidth: this.width,
+      canvasHeight: this.height,
+    };
+  }
+
+  undo(): void {
+    if (this.historyIndex < 0) return;
+    const current = this.captureSnapshot();
+    this.redoStack.push(current);
+    this.redoBytes += this.estimateSnapshotBytes(current);
+    this.trimRedo();
+    this.restoreHistory(this.historyIndex);
+    this.historyIndex--;
+    this.updateHistoryFlags();
+  }
+
+  redo(): void {
+    const next = this.redoStack.pop();
+    if (!next) return;
+    this.redoBytes -= this.estimateSnapshotBytes(next);
+
+    const beforeRedo = this.captureSnapshot();
+    this.historyIndex++;
+    this.history = this.history.slice(0, this.historyIndex);
+    this.historyBytes = this.history.reduce((sum, snapshot) => sum + this.estimateSnapshotBytes(snapshot), 0);
+    this.history.push(beforeRedo);
+    this.historyBytes += this.estimateSnapshotBytes(beforeRedo);
+    this.restoreSnapshot(next);
+    this.trimHistory();
+    this.updateHistoryFlags();
+  }
+
+  private restoreHistory(index: number): void {
+    const snap = this.history[index];
+    if (!snap) return;
+    this.restoreSnapshot(snap);
+  }
+
+  private restoreSnapshot(snap: HistorySnapshot): void {
+    this.layers = snap.layers.map((s) => {
+      const layer = createLayer(s.width, s.height, s.name, s.x, s.y);
+      layer.id = s.id;
+      layer.ctx.putImageData(s.data, 0, 0);
+      layer.opacity = s.opacity;
+      layer.visible = s.visible;
+      layer.blendMode = s.blendMode;
+      if (s.maskData) {
+        addMask(layer);
+        layer.maskCtx?.putImageData(s.maskData, 0, 0);
+        layer.maskEnabled = s.maskEnabled;
+      }
+      if (s.isAdjustment) {
+        layer.isAdjustment = true;
+        layer.adjustmentValues = s.adjustmentValues ? { ...s.adjustmentValues } : null;
+      }
+      updateThumbnail(layer);
+      return layer;
+    });
+    this.activeLayerId = snap.activeLayerId;
+    this.width = snap.canvasWidth;
+    this.height = snap.canvasHeight;
+    this.viewport.setCanvasSize(this.width, this.height);
+    this.viewport.fitToScreen();
+    this.zoom = this.viewport.zoom;
+    this.triggerRender();
+  }
+
+  private updateHistoryFlags(): void {
+    this.canUndo = this.historyIndex >= 0;
+    this.canRedo = this.redoStack.length > 0;
+  }
+
+  private estimateSnapshotBytes(snapshot: HistorySnapshot): number {
+    return snapshot.layers.reduce((sum, layer) => {
+      const layerBytes = estimatePixelBytes(layer.width, layer.height);
+      return sum + layerBytes + (layer.maskData ? layerBytes : 0);
+    }, 0);
+  }
+
+  private trimHistory(): void {
+    while (this.history.length > LIMITS.maxHistorySteps) {
+      const removed = this.history.shift()!;
+      this.historyBytes -= this.estimateSnapshotBytes(removed);
+      this.historyIndex--;
+    }
+
+    while (this.history.length > 1 && this.historyBytes > LIMITS.maxHistoryBytes) {
+      const removed = this.history.shift()!;
+      this.historyBytes -= this.estimateSnapshotBytes(removed);
+      this.historyIndex--;
+    }
+
+    if (this.historyIndex < -1) this.historyIndex = -1;
+  }
+
+  private trimRedo(): void {
+    while (this.redoStack.length > LIMITS.maxHistorySteps) {
+      const removed = this.redoStack.shift()!;
+      this.redoBytes -= this.estimateSnapshotBytes(removed);
+    }
+
+    while (this.redoStack.length > 1 && this.redoBytes > LIMITS.maxHistoryBytes) {
+      const removed = this.redoStack.shift()!;
+      this.redoBytes -= this.estimateSnapshotBytes(removed);
+    }
+  }
+
+  private clearRedo(): void {
+    this.redoStack = [];
+    this.redoBytes = 0;
+  }
+}
+
+export const editor = new EditorStore();

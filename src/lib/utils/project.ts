@@ -1,0 +1,361 @@
+import type { AdjustmentValues, BlendMode, Layer } from '../types';
+import { BLEND_MODES } from '../types';
+import { createLayer, updateThumbnail } from '../canvas/layer';
+import {
+  LIMITS,
+  UserFacingError,
+  assertPositiveInteger,
+  validateCanvasSize,
+  validateFileSize,
+  validateLayerCount,
+} from './limits';
+
+export interface ProjectLayerData {
+  id: string;
+  name: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  opacity: number;
+  visible: boolean;
+  blendMode: BlendMode;
+  maskDataUrl?: string | null;
+  maskEnabled?: boolean;
+  isAdjustment?: boolean;
+  adjustmentValues?: AdjustmentValues | null;
+}
+
+export interface ProjectFile {
+  version: number;
+  canvasWidth: number;
+  canvasHeight: number;
+  activeLayerId: string | null;
+  layers: ProjectLayerData[];
+  savedAt: number;
+}
+
+const PROJECT_VERSION = 1;
+const PROJECT_DATA_URL_PREFIX = 'data:image/png;base64,';
+const MAX_ID_LENGTH = 120;
+
+export async function exportProject(
+  layers: Layer[],
+  width: number,
+  height: number,
+  activeLayerId: string | null,
+): Promise<ProjectFile> {
+  validateCanvasSize(width, height, 'Project canvas');
+  validateLayerCount(layers.length);
+
+  const layerData: ProjectLayerData[] = [];
+  for (const layer of layers) {
+    validateCanvasSize(layer.width, layer.height, `Layer "${layer.name}"`);
+    const dataUrl = canvasToPngDataUrl(layer.canvas);
+    const maskDataUrl = layer.mask ? canvasToPngDataUrl(layer.mask) : null;
+    layerData.push({
+      id: layer.id,
+      name: layer.name,
+      dataUrl,
+      width: layer.width,
+      height: layer.height,
+      x: layer.x,
+      y: layer.y,
+      opacity: layer.opacity,
+      visible: layer.visible,
+      blendMode: layer.blendMode,
+      maskDataUrl,
+      maskEnabled: layer.maskEnabled,
+      isAdjustment: layer.isAdjustment,
+      adjustmentValues: layer.adjustmentValues ? { ...layer.adjustmentValues } : null,
+    });
+  }
+
+  return {
+    version: PROJECT_VERSION,
+    canvasWidth: width,
+    canvasHeight: height,
+    activeLayerId,
+    layers: layerData,
+    savedAt: Date.now(),
+  };
+}
+
+export async function importProject(project: ProjectFile): Promise<{
+  layers: Layer[];
+  width: number;
+  height: number;
+  activeLayerId: string | null;
+}> {
+  const safeProject = validateProjectFile(project);
+  const layers: Layer[] = [];
+
+  for (const ld of safeProject.layers) {
+    const img = await loadProjectImage(ld.dataUrl);
+    const layer = createLayer(ld.width, ld.height, ld.name, ld.x, ld.y);
+    layer.ctx.drawImage(img, 0, 0);
+    layer.opacity = ld.opacity;
+    layer.visible = ld.visible;
+    layer.blendMode = ld.blendMode;
+    layer.id = ld.id;
+    layer.isAdjustment = ld.isAdjustment === true;
+    layer.adjustmentValues = ld.adjustmentValues ? { ...ld.adjustmentValues } : null;
+
+    if (ld.maskDataUrl) {
+      const maskImg = await loadProjectImage(ld.maskDataUrl);
+      const maskCanvas = document.createElement('canvas');
+      maskCanvas.width = ld.width;
+      maskCanvas.height = ld.height;
+      const maskCtx = maskCanvas.getContext('2d')!;
+      maskCtx.drawImage(maskImg, 0, 0);
+      layer.mask = maskCanvas;
+      layer.maskCtx = maskCtx;
+      layer.maskEnabled = ld.maskEnabled === true;
+    }
+
+    updateThumbnail(layer);
+    layers.push(layer);
+  }
+
+  return {
+    layers,
+    width: safeProject.canvasWidth,
+    height: safeProject.canvasHeight,
+    activeLayerId: safeProject.activeLayerId,
+  };
+}
+
+export function downloadProject(project: ProjectFile): void {
+  const blob = new Blob([JSON.stringify(project)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `900image-project-${Date.now()}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export async function loadProjectFile(file: File): Promise<ProjectFile> {
+  validateFileSize(file, LIMITS.maxProjectFileBytes, 'Project file');
+  const text = await file.text();
+  if (text.length > LIMITS.maxProjectFileBytes) {
+    throw new UserFacingError('Project file is too large.');
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new UserFacingError('Project file is not valid JSON.');
+  }
+
+  return validateProjectFile(parsed);
+}
+
+export function validateProjectFile(project: unknown): ProjectFile {
+  if (!isRecord(project)) throw new UserFacingError('Invalid project file.');
+
+  if (project.version !== PROJECT_VERSION) {
+    throw new UserFacingError(`Unsupported project version. Expected version ${PROJECT_VERSION}.`);
+  }
+
+  const canvasWidth = readPositiveInteger(project.canvasWidth, 'Project width');
+  const canvasHeight = readPositiveInteger(project.canvasHeight, 'Project height');
+  validateCanvasSize(canvasWidth, canvasHeight, 'Project canvas');
+
+  if (!Array.isArray(project.layers)) throw new UserFacingError('Project layers are invalid.');
+  validateLayerCount(project.layers.length);
+
+  const layers = project.layers.map((layer, index) => validateProjectLayer(layer, index));
+  const ids = new Set(layers.map((layer) => layer.id));
+
+  let activeLayerId: string | null = null;
+  if (project.activeLayerId !== null && project.activeLayerId !== undefined) {
+    if (typeof project.activeLayerId !== 'string' || !ids.has(project.activeLayerId)) {
+      throw new UserFacingError('Project active layer is invalid.');
+    }
+    activeLayerId = project.activeLayerId;
+  }
+
+  const savedAt = typeof project.savedAt === 'number' && Number.isFinite(project.savedAt)
+    ? project.savedAt
+    : Date.now();
+
+  return {
+    version: PROJECT_VERSION,
+    canvasWidth,
+    canvasHeight,
+    activeLayerId,
+    layers,
+    savedAt,
+  };
+}
+
+function validateProjectLayer(layer: unknown, index: number): ProjectLayerData {
+  if (!isRecord(layer)) throw new UserFacingError(`Layer ${index + 1} is invalid.`);
+
+  const id = readLimitedString(layer.id, `Layer ${index + 1} id`, MAX_ID_LENGTH);
+  const name = readLimitedString(layer.name, `Layer ${index + 1} name`, LIMITS.maxLayerNameLength);
+  const width = readPositiveInteger(layer.width, `Layer "${name}" width`);
+  const height = readPositiveInteger(layer.height, `Layer "${name}" height`);
+  validateCanvasSize(width, height, `Layer "${name}"`);
+
+  const dataUrl = readProjectDataUrl(layer.dataUrl, `Layer "${name}" image`, width, height);
+  const opacity = readNumberInRange(layer.opacity, `Layer "${name}" opacity`, 0, 1);
+  const visible = readBoolean(layer.visible, `Layer "${name}" visibility`);
+  const blendMode = readBlendMode(layer.blendMode, `Layer "${name}" blend mode`);
+  const x = readFiniteNumber(layer.x, `Layer "${name}" x`);
+  const y = readFiniteNumber(layer.y, `Layer "${name}" y`);
+
+  let maskDataUrl: string | null = null;
+  if (layer.maskDataUrl !== null && layer.maskDataUrl !== undefined) {
+    maskDataUrl = readProjectDataUrl(layer.maskDataUrl, `Layer "${name}" mask`, width, height);
+  }
+
+  let adjustmentValues: AdjustmentValues | null = null;
+  if (layer.adjustmentValues !== null && layer.adjustmentValues !== undefined) {
+    adjustmentValues = readAdjustmentValues(layer.adjustmentValues, `Layer "${name}" adjustment`);
+  }
+
+  return {
+    id,
+    name,
+    dataUrl,
+    width,
+    height,
+    x,
+    y,
+    opacity,
+    visible,
+    blendMode,
+    maskDataUrl,
+    maskEnabled: layer.maskEnabled === true,
+    isAdjustment: layer.isAdjustment === true,
+    adjustmentValues,
+  };
+}
+
+function canvasToPngDataUrl(canvas: HTMLCanvasElement): string {
+  validateCanvasSize(canvas.width, canvas.height, 'Project layer');
+  return canvas.toDataURL('image/png');
+}
+
+function loadProjectImage(dataUrl: string): Promise<HTMLImageElement> {
+  if (!dataUrl.startsWith(PROJECT_DATA_URL_PREFIX)) {
+    return Promise.reject(new UserFacingError('Project images must be embedded PNG data.'));
+  }
+
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new UserFacingError('Project contains an invalid layer image.'));
+    img.src = dataUrl;
+  });
+}
+
+function readProjectDataUrl(value: unknown, label: string, expectedWidth: number, expectedHeight: number): string {
+  const dataUrl = readLimitedString(value, label, LIMITS.maxProjectFileBytes);
+  if (!dataUrl.startsWith(PROJECT_DATA_URL_PREFIX)) {
+    throw new UserFacingError(`${label} must be an embedded PNG image.`);
+  }
+  const dimensions = readPngDataUrlDimensions(dataUrl, label);
+  if (dimensions.width !== expectedWidth || dimensions.height !== expectedHeight) {
+    throw new UserFacingError(`${label} dimensions do not match the project metadata.`);
+  }
+  validateCanvasSize(dimensions.width, dimensions.height, label);
+  return dataUrl;
+}
+
+function readPngDataUrlDimensions(dataUrl: string, label: string): { width: number; height: number } {
+  const base64 = dataUrl.slice(PROJECT_DATA_URL_PREFIX.length);
+  let binary: string;
+  try {
+    binary = atob(base64.slice(0, 64));
+  } catch {
+    throw new UserFacingError(`${label} is not valid base64 PNG data.`);
+  }
+
+  if (binary.length < 24) {
+    throw new UserFacingError(`${label} is incomplete.`);
+  }
+
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+  for (let i = 0; i < signature.length; i++) {
+    if (binary.charCodeAt(i) !== signature[i]) {
+      throw new UserFacingError(`${label} is not a PNG image.`);
+    }
+  }
+
+  return {
+    width: readPngUint32(binary, 16),
+    height: readPngUint32(binary, 20),
+  };
+}
+
+function readPngUint32(binary: string, offset: number): number {
+  return (
+    binary.charCodeAt(offset) * 0x1000000 +
+    binary.charCodeAt(offset + 1) * 0x10000 +
+    binary.charCodeAt(offset + 2) * 0x100 +
+    binary.charCodeAt(offset + 3)
+  );
+}
+
+function readAdjustmentValues(value: unknown, label: string): AdjustmentValues {
+  if (!isRecord(value)) throw new UserFacingError(`${label} values are invalid.`);
+  return {
+    brightness: readNumberInRange(value.brightness, `${label} brightness`, -100, 100),
+    contrast: readNumberInRange(value.contrast, `${label} contrast`, -100, 100),
+    saturation: readNumberInRange(value.saturation, `${label} saturation`, -100, 100),
+    hue: readNumberInRange(value.hue, `${label} hue`, -180, 180),
+    temperature: readNumberInRange(value.temperature, `${label} temperature`, -100, 100),
+    vibrance: readNumberInRange(value.vibrance, `${label} vibrance`, -100, 100),
+    exposure: readNumberInRange(value.exposure, `${label} exposure`, -100, 100),
+    highlights: readNumberInRange(value.highlights, `${label} highlights`, -100, 100),
+    shadows: readNumberInRange(value.shadows, `${label} shadows`, -100, 100),
+  };
+}
+
+function readBlendMode(value: unknown, label: string): BlendMode {
+  if (typeof value === 'string' && (BLEND_MODES as readonly string[]).includes(value)) {
+    return value as BlendMode;
+  }
+  throw new UserFacingError(`${label} is invalid.`);
+}
+
+function readPositiveInteger(value: unknown, label: string): number {
+  if (typeof value !== 'number') throw new UserFacingError(`${label} is invalid.`);
+  return assertPositiveInteger(value, label);
+}
+
+function readFiniteNumber(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new UserFacingError(`${label} is invalid.`);
+  }
+  return value;
+}
+
+function readNumberInRange(value: unknown, label: string, min: number, max: number): number {
+  const numberValue = readFiniteNumber(value, label);
+  if (numberValue < min || numberValue > max) {
+    throw new UserFacingError(`${label} is outside the allowed range.`);
+  }
+  return numberValue;
+}
+
+function readBoolean(value: unknown, label: string): boolean {
+  if (typeof value !== 'boolean') throw new UserFacingError(`${label} is invalid.`);
+  return value;
+}
+
+function readLimitedString(value: unknown, label: string, maxLength: number): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) {
+    throw new UserFacingError(`${label} is invalid.`);
+  }
+  return value;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}

@@ -1,0 +1,217 @@
+# 900Image
+
+Browser-based image editor with layers, masks, filters, and export tools. Resize, crop, adjust, and composite images without installing desktop software or paying for subscriptions.
+
+Part of the [900 Labs](https://www.900labs.com) open-source initiative — building enterprise-grade tools for the 900 million+ people in developing economies who are priced out of the software that modern businesses depend on.
+
+## Features
+
+### Layers
+- Add, delete, duplicate, rename, and reorder layers (drag-and-drop)
+- 12 blend modes (normal, multiply, screen, overlay, darken, lighten, color-dodge, color-burn, hard-light, soft-light, difference, exclusion)
+- Per-layer opacity, visibility toggle, and blend mode
+- **Layer masks** — Paint black/white to hide/reveal parts of a layer
+- **Adjustment layers** — Non-destructive adjustments that affect all layers below; re-editable at any time
+- Merge down and flatten all
+- Layer thumbnails with live updates
+
+### Tools
+- **Move** — Drag layers to reposition
+- **Crop** — Interactive crop with live preview
+- **Brush** — Continuous strokes with color and size control
+- **Eraser** — Erase with brush-style strokes
+- **Fill (Paint Bucket)** — Flood fill with tolerance slider
+- **Eyedropper** — Sample colors from the canvas
+- **Clone Stamp** — Alt+click to set source, paint to clone
+- **Text** — Font family, size, color, bold, italic
+- **Rectangle / Ellipse / Line** — Shape tools with stroke/fill modes, stroke width, corner radius
+- **Rectangle Selection** — Select regions for copy/cut/paste
+- **Magic Wand** — Select contiguous pixels by color similarity with tolerance control
+
+### Adjustments (Destructive + Non-Destructive)
+- Brightness, contrast, saturation
+- Hue, temperature, vibrance, exposure
+- Highlights, shadows
+- Live preview with commit/reset
+
+### Filters
+- Grayscale, sepia, invert
+- Gaussian blur, sharpen
+- One-click presets with live preview
+
+### Transform
+- Resize canvas with optional aspect ratio lock
+- Rotate 90° CW/CCW
+- Free rotate by arbitrary angle (canvas or active layer)
+
+### Export & Output
+- **Export** — PNG, JPEG, WebP with quality control and optional resize-on-export
+- **Batch Processing** — Apply resize, format conversion, and adjustments to multiple images at once
+- **Print** — Paper size selection (A4, Letter, Legal, etc.), orientation, fit mode, margins, live preview
+- **PSD Import** — Import Photoshop files with layers, opacity, blend modes, and masks preserved (via ag-psd)
+
+### Project Management
+- **Save/Load** — Serialize projects to JSON files with layers, masks, and adjustment-layer metadata
+- **Autosave** — Automatic saving to IndexedDB every 30 seconds with session recovery prompt
+- **Project-file validation** — Imported projects must embed PNG layer data and cannot reference external image URLs
+
+### UX
+- **Undo/Redo** — Memory-budgeted history with up to 50 steps
+- **Navigator** — Minimap overview with click-to-jump
+- **Zoom controls** — Zoom in/out, actual size, fit to screen
+- **Grid** — Toggle grid overlay with configurable size and snap-to-grid
+- **Status bar** — Cursor coordinates, canvas dimensions, layer count, zoom level
+- **Image info** — Dimensions, file size estimate, layer count
+- **Toast notifications** — Non-blocking success/error messages
+- **Keyboard shortcuts** — Full tool and action shortcuts
+- **Internationalization** — 7 languages: English, Spanish, French, Portuguese, Arabic (RTL), Hindi, Swahili
+
+### Privacy & Offline
+- **Progressive Web App** — Works fully offline after first load
+- **100% client-side** — No server, no telemetry, no analytics. Images never leave your browser.
+- **Offline-safe project files** — Project JSON imports reject external image URLs before loading layer images.
+
+## Tech Stack
+
+- **Svelte 5** — Compiles to vanilla JS, no virtual DOM runtime
+- **Vite** — Fast dev server and optimized builds
+- **HTML5 Canvas 2D** — Universal browser support, no GPU dependencies
+- **TailwindCSS** — Utility-first styling with small production bundle
+- **vite-plugin-pwa** — Service worker caching and installable manifest
+- **ag-psd** — Photoshop file import support
+
+## Getting Started
+
+### Prerequisites
+
+- Node.js 20.19+, 22.12+, or 24+
+
+### Development
+
+```bash
+git clone https://github.com/900Labs/900Image.git
+cd 900Image
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173` in your browser.
+
+### Build
+
+```bash
+npm run build
+npm run preview
+```
+
+### Type Check
+
+```bash
+npm run check
+```
+
+### Tests
+
+```bash
+npm run test
+```
+
+## Usage
+
+1. **Open an image** — Click "Open" or drag and drop an image file onto the canvas. PSD files are also supported.
+2. **Edit** — Use the toolbar tools, apply adjustments/filters, or work with layers
+3. **Layers** — Add blank layers, duplicate, reorder by dragging, toggle visibility, adjust opacity, change blend modes, add masks, or create adjustment layers
+4. **Export** — Click "Export" to save as PNG, JPEG, or WebP. Use "Batch" to process multiple images. Use "Print" for physical output.
+5. **Save project** — Use "Save Project" to serialize your work to a JSON file for later editing
+
+### Keyboard Shortcuts
+
+| Key | Action |
+|-----|--------|
+| `V` | Move tool |
+| `C` | Crop tool |
+| `B` | Brush tool |
+| `E` | Eraser tool |
+| `G` | Fill (paint bucket) tool |
+| `I` | Eyedropper tool |
+| `S` | Clone stamp tool |
+| `T` | Text tool |
+| `M` | Rectangle selection tool |
+| `W` | Magic wand tool |
+| `R` | Rectangle shape tool |
+| `O` | Ellipse shape tool |
+| `L` | Line shape tool |
+| `Ctrl/Cmd+Z` | Undo |
+| `Ctrl/Cmd+Shift+Z` or `Ctrl/Cmd+Y` | Redo |
+| `Ctrl/Cmd+E` | Export dialog |
+| `Ctrl/Cmd+S` | Save project |
+| `Ctrl/Cmd+C` | Copy selection |
+| `Ctrl/Cmd+X` | Cut selection |
+| `Ctrl/Cmd+V` | Paste (as new layer) |
+| `Ctrl/Cmd+Shift+V` | Paste in-place |
+| `Ctrl/Cmd+=` | Zoom in |
+| `Ctrl/Cmd+-` | Zoom out |
+| `Ctrl/Cmd+0` | Actual size (100%) |
+| `Ctrl/Cmd+'` | Toggle grid |
+| `Enter` | Apply crop |
+| `Escape` | Cancel crop |
+
+## Performance
+
+Designed for older hardware and low-bandwidth environments:
+
+- No virtual DOM runtime (Svelte 5 compiles to direct DOM updates)
+- Canvas 2D API (works on any GPU/driver, no WebGL required)
+- Initial editor bundle: ~62KB gzipped; PSD import loads as an optional ~89KB gzipped chunk
+- All processing client-side — no network calls after initial load
+- Resource guardrails protect lower-memory devices:
+  - Maximum canvas/layer size: 8,192px per side and 16,000,000 total pixels
+  - Maximum image file: 50MB
+  - Maximum PSD file: 100MB
+  - Maximum project file: 80MB
+  - Maximum layers: 40
+  - Maximum batch size: 50 files
+  - Undo history is capped at 50 steps and 256MB of pixel snapshots
+
+## Project Structure
+
+```
+900Image/
+├── src/
+│   ├── lib/
+│   │   ├── canvas/           # Canvas engine (layer model, renderer, viewport, flood fill, magic wand)
+│   │   ├── filters/          # Adjustments and filter presets
+│   │   ├── stores/           # Svelte 5 runes state (editor.svelte.ts, toast.svelte.ts)
+│   │   ├── utils/            # Image loading, export, print, batch, PSD import, project save/load, i18n, math
+│   │   │                     # Resource limits and safe error helpers live in utils/limits.ts
+│   │   ├── locales/          # Translation files (en, es, fr, pt, ar, hi, sw)
+│   │   ├── types.ts          # TypeScript types and constants
+│   │   ├── components/       # Svelte UI components
+│   │   └── __tests__/        # Vitest test suite
+│   ├── App.svelte            # Main layout
+│   ├── main.ts               # Entry point
+│   └── app.css               # Global styles + Tailwind
+├── public/                   # Static assets (favicon, PWA icons)
+├── .github/workflows/        # CI (type check + build + test)
+├── index.html
+├── vite.config.ts
+├── vitest.config.ts
+├── tailwind.config.js
+└── package.json
+```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Contributions must include matching documentation updates when behavior, workflows, public APIs, or contributor expectations change.
+
+For release verification, use [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
+
+## License
+
+900Image is licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE).
+
+## Part of the 900 Labs Ecosystem
+
+- [900Invoice](https://github.com/900Labs/900Invoice) — Enterprise-grade invoicing for developing economies
+- [900Word](https://github.com/900Labs/900Word) — Offline-first word processor with ODT/DOCX support
+- [900Image](https://github.com/900Labs/900Image) — Browser-based image editor (this project)
