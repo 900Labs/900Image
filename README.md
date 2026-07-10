@@ -1,8 +1,49 @@
-# 900Image
+<p align="center">
+  <img src="public/favicon.svg" width="88" alt="900Image logo" />
+</p>
 
-Browser-based image editor with layers, masks, filters, and export tools. Resize, crop, adjust, and composite images without installing desktop software or paying for subscriptions.
+<h1 align="center">900Image</h1>
 
-Part of the [900 Labs](https://www.900labs.com) open-source initiative — building enterprise-grade tools for the 900 million+ people in developing economies who are priced out of the software that modern businesses depend on.
+<p align="center">
+  <strong>A private, offline-first image editor that runs entirely in your browser.</strong><br />
+  Layers, masks, adjustments, PSD import, batch processing, and export—without uploads, subscriptions, or desktop installation.
+</p>
+
+<p align="center">
+  <a href="https://github.com/900Labs/900Image/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/900Labs/900Image/actions/workflows/ci.yml/badge.svg" /></a>
+  <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-00c9c9" /></a>
+  <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-00c9c9" />
+  <img alt="PWA and offline ready" src="https://img.shields.io/badge/PWA-offline--ready-00c9c9" />
+</p>
+
+<p align="center">
+  <a href="#getting-started">Get started</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a> ·
+  <a href="ROADMAP.md">Roadmap</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="https://www.900labs.com/impact">Why it exists</a>
+</p>
+
+## Why 900Image exists
+
+> **Technology shouldn't have a zip code.**
+
+Modern creative software is essential infrastructure, but subscription pricing, cloud dependence, unreliable connectivity, and hardware requirements exclude too many people and small businesses—especially across developing economies.
+
+900Image is part of the [900 Labs impact initiative](https://www.900labs.com/impact): building enterprise-grade, open-source business tools for the 900 million+ people in developing economies who are priced out of the software modern companies depend on.
+
+| Principle | What it means here |
+|---|---|
+| **Free forever** | The complete editor is open source under GPL-3.0-or-later. No premium tier, usage limit, or surprise paywall. |
+| **Enterprise-grade quality** | Tests, CI, accessible controls, documented security boundaries, and conservative resource guardrails are part of the product—not afterthoughts. |
+| **Local-first architecture** | Images and projects stay in the browser. There is no backend, account, telemetry, analytics, or upload pipeline. The installed PWA works offline after its first load. |
+| **Community-maintained** | The roadmap, contribution process, security policy, and technical decisions live in this repository so anyone can inspect, improve, and adapt the tool. |
+
+900Image is currently at **v0.8**: useful today, actively hardened, and moving toward a community-ready v1.0. See the [roadmap](ROADMAP.md) for the remaining work.
+
+## Privacy in one sentence
+
+Your images never leave your browser. 900Image has no server component and makes no runtime network request for editing, analytics, telemetry, or AI processing.
 
 ## Features
 
@@ -71,6 +112,7 @@ Part of the [900 Labs](https://www.900labs.com) open-source initiative — build
 - **100% client-side** — No server, no telemetry, no analytics. Images never leave your browser.
 - **Offline-safe project files** — Project JSON imports reject external image URLs before loading layer images.
 - **Constrained editor imports** — Toolbar, drag/drop, and batch image imports are limited to supported raster formats and files that pass type, size, and file-signature checks.
+- **Aggregate memory admission** — Projects, PSD layers/masks, editor layers, batch outputs, and undo snapshots are checked against decoded-memory budgets instead of relying only on compressed file size.
 
 ## Tech Stack
 
@@ -163,7 +205,7 @@ Designed for older hardware and low-bandwidth environments:
 
 - No virtual DOM runtime (Svelte 5 compiles to direct DOM updates)
 - Canvas 2D API (works on any GPU/driver, no WebGL required)
-- Initial editor bundle: ~62KB gzipped; PSD import loads as an optional ~89KB gzipped chunk
+- Initial editor bundle: ~65KB gzipped; PSD import loads as an optional ~89KB gzipped chunk
 - All processing client-side — no network calls after initial load
 - Resource guardrails protect lower-memory devices:
   - Maximum canvas/layer size: 8,192px per side and 16,000,000 total pixels
@@ -172,7 +214,9 @@ Designed for older hardware and low-bandwidth environments:
   - Maximum project file: 80MB
   - Maximum layers: 40
   - Maximum batch size: 50 files
-  - Undo history is capped at 50 steps and 256MB of pixel snapshots
+  - Maximum retained decoded document pixels: 256MB RGBA-equivalent
+  - Maximum retained batch output: 256MB
+  - Undo history is capped at 50 steps and 256MB; snapshots that cannot fit are skipped before pixel copies are allocated
 
 ## Project Structure
 
@@ -203,7 +247,13 @@ Designed for older hardware and low-bandwidth environments:
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Contributions must include matching documentation updates when behavior, workflows, public APIs, or contributor expectations change.
+Contributions of every size are welcome—from bug reports and translations to performance work and new tools. Start with [CONTRIBUTING.md](CONTRIBUTING.md), check the [roadmap](ROADMAP.md), and open an issue before investing in a large feature so the design can be aligned early.
+
+Please follow the [Code of Conduct](CODE_OF_CONDUCT.md). Security issues should be reported privately using [SECURITY.md](SECURITY.md), not filed as public issues.
+
+The latest repository-wide review is summarized in the [July 2026 security and quality audit](docs/audits/2026-07-security-and-quality-review.md).
+
+Contributions must include matching documentation updates when behavior, workflows, public APIs, or contributor expectations change.
 
 For release verification, use [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
 

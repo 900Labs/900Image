@@ -35,8 +35,21 @@
     processing = true;
     results = [];
     progress = 0;
+    let retainedOutputBytes = 0;
     for (let i = 0; i < files.length; i++) {
-      const result = await processImageFile(files[i], options);
+      let result = await processImageFile(files[i], options);
+      if (result.success && retainedOutputBytes + result.blob.size > LIMITS.maxBatchOutputBytes) {
+        result = {
+          filename: result.filename,
+          blob: new Blob([]),
+          success: false,
+          error: 'Batch output memory limit reached.',
+        };
+        results = [...results, result];
+        toast.error('Batch stopped after reaching the 256 MB output memory limit. Download the current results before processing more files.');
+        break;
+      }
+      if (result.success) retainedOutputBytes += result.blob.size;
       results = [...results, result];
       progress = Math.round(((i + 1) / files.length) * 100);
     }

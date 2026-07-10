@@ -4,7 +4,9 @@ import { createLayer, updateThumbnail } from '../canvas/layer';
 import {
   LIMITS,
   UserFacingError,
+  addDecodedPixelBytes,
   assertPositiveInteger,
+  validateAdjustmentWork,
   validateCanvasSize,
   validateFileSize,
   validateLayerCount,
@@ -168,6 +170,22 @@ export function validateProjectFile(project: unknown): ProjectFile {
   validateLayerCount(project.layers.length);
 
   const layers = project.layers.map((layer, index) => validateProjectLayer(layer, index));
+  let decodedBytes = 0;
+  let effectiveAdjustmentLayers = 0;
+  for (const layer of layers) {
+    decodedBytes = addDecodedPixelBytes(decodedBytes, layer.width, layer.height, 'Project');
+    if (layer.maskDataUrl) {
+      decodedBytes = addDecodedPixelBytes(decodedBytes, layer.width, layer.height, 'Project');
+    }
+    if (
+      layer.isAdjustment === true
+      && layer.adjustmentValues
+      && Object.values(layer.adjustmentValues).some((value) => value !== 0)
+    ) {
+      effectiveAdjustmentLayers++;
+    }
+  }
+  validateAdjustmentWork(canvasWidth, canvasHeight, effectiveAdjustmentLayers, 'Project adjustment stack');
   const ids = new Set(layers.map((layer) => layer.id));
 
   let activeLayerId: string | null = null;

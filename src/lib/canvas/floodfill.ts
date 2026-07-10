@@ -6,6 +6,7 @@ export function floodFill(
   tolerance: number = 32,
 ): void {
   const { data, width, height } = imageData;
+  if (startX < 0 || startY < 0 || startX >= width || startY >= height) return;
   const startIdx = (startY * width + startX) * 4;
   const targetR = data[startIdx];
   const targetG = data[startIdx + 1];
@@ -23,14 +24,16 @@ export function floodFill(
 
   const tol = tolerance * tolerance * 4;
   const visited = new Uint8Array(width * height);
-  const stack: number[] = [startX, startY];
+  const queue = new Int32Array(width * height);
+  let head = 0;
+  let tail = 1;
+  const startPos = startY * width + startX;
+  queue[0] = startPos;
+  visited[startPos] = 1;
 
-  while (stack.length > 0) {
-    const y = stack.pop()!;
-    const x = stack.pop()!;
-    if (x < 0 || y < 0 || x >= width || y >= height) continue;
-    const pos = y * width + x;
-    if (visited[pos]) continue;
+  while (head < tail) {
+    const pos = queue[head++];
+    const x = pos % width;
     const idx = pos * 4;
     const dr = data[idx] - targetR;
     const dg = data[idx + 1] - targetG;
@@ -39,17 +42,23 @@ export function floodFill(
     const diff = dr * dr + dg * dg + db * db + da * da;
     if (diff > tol) continue;
 
-    visited[pos] = 1;
     data[idx] = fillColor[0];
     data[idx + 1] = fillColor[1];
     data[idx + 2] = fillColor[2];
     data[idx + 3] = fillColor[3];
 
-    stack.push(x + 1, y);
-    stack.push(x - 1, y);
-    stack.push(x, y + 1);
-    stack.push(x, y - 1);
+    if (x + 1 < width) tail = enqueue(pos + 1, queue, visited, tail);
+    if (x > 0) tail = enqueue(pos - 1, queue, visited, tail);
+    if (pos + width < width * height) tail = enqueue(pos + width, queue, visited, tail);
+    if (pos >= width) tail = enqueue(pos - width, queue, visited, tail);
   }
+}
+
+function enqueue(pos: number, queue: Int32Array, visited: Uint8Array, tail: number): number {
+  if (visited[pos]) return tail;
+  visited[pos] = 1;
+  queue[tail] = pos;
+  return tail + 1;
 }
 
 export function hexToRgba(hex: string, alpha: number = 255): [number, number, number, number] {

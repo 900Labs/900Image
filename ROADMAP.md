@@ -16,7 +16,7 @@
 - **Print**: paper sizes, orientation, fit mode, margins, live preview
 - **PSD import**: layers, opacity, blend modes, masks preserved (via ag-psd)
 - **Project save/load**: validated JSON serialization + IndexedDB autosave with session recovery; projects embed PNG layer data and cannot reference external images
-- **Resource guardrails**: canvas, file, layer, batch, and history limits for low-memory devices
+- **Resource guardrails**: canvas, file, layer, aggregate decoded-memory, adjustment-work, batch-output, parser, text, and pre-allocation history limits for low-memory devices
 - **Undo/redo**: memory-budgeted snapshot history, up to 50 steps (including brush/eraser/clone strokes, layer settings, moves, shapes, and adjustments)
 - **Navigator**: minimap with click-to-jump
 - **Zoom controls**: zoom in/out, actual size, fit to screen (buttons + keyboard)
@@ -25,7 +25,7 @@
 - **Toast notifications**: non-blocking success/error messages
 - **i18n**: 7 languages (English, Spanish, French, Portuguese, Arabic RTL, Hindi, Swahili)
 - **Accessibility**: all a11y warnings resolved (labels, ARIA roles, keyboard handlers, self-closing tags)
-- **Tests**: 99 tests across 12 test files (math, filters, adjustments, viewport, magic wand, renderer, batch, project validation, history, i18n, toast)
+- **Tests**: 119 tests across 15 test files (math, filters, adjustments, viewport, flood fill, magic wand, renderer, batch, PSD/project validation, history, i18n, toast)
 - **PWA**: offline caching, installable
 - **Keyboard shortcuts**: full tool shortcuts + actions (undo/redo, export, save, copy/cut/paste, zoom, grid)
 - **CI**: GitHub Actions (type check + build + test)

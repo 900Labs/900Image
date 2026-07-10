@@ -3,6 +3,7 @@
   import { editor } from '../stores/editor.svelte';
   import type { Point, Rect } from '../types';
   import { rectFromPoints, clamp } from '../utils/math';
+  import { LIMITS } from '../utils/limits';
   import { updateThumbnail } from '../canvas/layer';
 
   let canvasEl: HTMLCanvasElement;
@@ -707,6 +708,7 @@
       class="bg-transparent outline-none resize-none border border-dashed border-accent px-1 py-0 text-gray-200 whitespace-nowrap overflow-hidden"
       style="font: {editor.textItalic ? 'italic ' : ''}{editor.textBold ? 'bold ' : ''}{editor.textSize * editor.zoom}px {editor.textFont}; color: {editor.textColor}; line-height: 1.2; min-width: 200px;"
       rows="1"
+      maxlength={LIMITS.maxTextLength}
       placeholder="Type text..."
     ></textarea>
     <div class="text-xs text-gray-500 mt-1">Enter to commit · Esc to cancel</div>

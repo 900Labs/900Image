@@ -1,7 +1,15 @@
 import type { BlendMode, Layer } from '../types';
+import type { Layer as PsdLayer, Psd } from 'ag-psd';
 import { BLEND_MODES } from '../types';
 import { createLayer, updateThumbnail } from '../canvas/layer';
-import { LIMITS, UserFacingError, validateCanvasSize, validateLayerCount, validatePsdFile } from './limits';
+import {
+  LIMITS,
+  UserFacingError,
+  addDecodedPixelBytes,
+  validateCanvasSize,
+  validateLayerCount,
+  validatePsdFile,
+} from './limits';
 
 export interface PsdImportResult {
   width: number;
@@ -17,61 +25,64 @@ export async function importPsdFromFile(file: File): Promise<PsdImportResult> {
 }
 
 export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImportResult> {
-  const { readPsd } = await import('ag-psd');
-  const psd = readPsd(buffer);
+  const { decodeLayerPixels, getCompositeCanvas, readPsd } = await import('ag-psd');
+  const psd = readPsd(buffer, {
+    useRawData: true,
+    skipCompositeImageData: true,
+    skipThumbnail: true,
+    skipLinkedFilesData: true,
+    totalMemoryLimit: LIMITS.maxDecodedDocumentBytes,
+  });
 
   const width = psd.width;
   const height = psd.height;
   validateCanvasSize(width, height, 'PSD canvas');
+  const importableLayers = collectPsdLayers(psd);
   const layers: Layer[] = [];
 
-  function processPsdLayers(psdLayers: typeof psd.children, parentName: string = '', depth = 0): void {
-    if (!psdLayers) return;
-    if (depth > LIMITS.maxPsdGroupDepth) {
-      throw new UserFacingError(`PSD group nesting is too deep. Maximum depth is ${LIMITS.maxPsdGroupDepth}.`);
+  for (const item of importableLayers) {
+    decodeLayerPixels(item.source);
+    const sourceCanvas = item.source.canvas;
+    if (!sourceCanvas) continue;
+
+    const layer = createLayer(item.width, item.height, item.name, item.source.left || 0, item.source.top || 0);
+    layer.ctx.drawImage(sourceCanvas, 0, 0);
+    layer.opacity = (item.source.opacity ?? 255) / 255;
+    layer.visible = item.source.hidden !== true;
+    layer.blendMode = readPsdBlendMode(item.source.blendMode);
+
+    const sourceMask = item.source.mask?.canvas;
+    if (sourceMask) {
+      const maskCanvas = document.createElement('canvas');
+      maskCanvas.width = sourceMask.width;
+      maskCanvas.height = sourceMask.height;
+      const maskCtx = maskCanvas.getContext('2d')!;
+      maskCtx.drawImage(sourceMask, 0, 0);
+      layer.mask = maskCanvas;
+      layer.maskCtx = maskCtx;
+      layer.maskEnabled = true;
     }
-    for (const psdLayer of psdLayers) {
-      const layerName = psdLayer.name || 'Layer';
-      const name = parentName ? `${parentName}/${layerName}` : layerName;
 
-      if (psdLayer.children && psdLayer.children.length > 0) {
-        processPsdLayers(psdLayer.children, name, depth + 1);
-        continue;
-      }
+    releaseCanvas(sourceCanvas);
+    item.source.canvas = undefined;
+    if (sourceMask) releaseCanvas(sourceMask);
+    if (item.source.mask) item.source.mask.canvas = undefined;
+    if (item.source.realMask?.canvas) releaseCanvas(item.source.realMask.canvas);
+    if (item.source.realMask) item.source.realMask.canvas = undefined;
 
-      if (!psdLayer.canvas) continue;
-
-      validateLayerCount(layers.length + 1);
-      validateCanvasSize(psdLayer.canvas.width, psdLayer.canvas.height, `PSD layer "${name}"`);
-      const layer = createLayer(psdLayer.canvas.width, psdLayer.canvas.height, name, psdLayer.left || 0, psdLayer.top || 0);
-      layer.ctx.drawImage(psdLayer.canvas, 0, 0);
-      layer.opacity = (psdLayer.opacity ?? 255) / 255;
-      layer.visible = psdLayer.hidden !== true;
-      layer.blendMode = readPsdBlendMode(psdLayer.blendMode);
-
-      if (psdLayer.mask && psdLayer.mask.canvas) {
-        validateCanvasSize(psdLayer.mask.canvas.width, psdLayer.mask.canvas.height, `PSD mask "${name}"`);
-        const maskCanvas = document.createElement('canvas');
-        maskCanvas.width = psdLayer.mask.canvas.width;
-        maskCanvas.height = psdLayer.mask.canvas.height;
-        const maskCtx = maskCanvas.getContext('2d')!;
-        maskCtx.drawImage(psdLayer.mask.canvas, 0, 0);
-        layer.mask = maskCanvas;
-        layer.maskCtx = maskCtx;
-        layer.maskEnabled = true;
-      }
-
-      updateThumbnail(layer);
-      layers.push(layer);
-    }
+    updateThumbnail(layer);
+    layers.push(layer);
   }
 
-  processPsdLayers(psd.children);
-
-  if (layers.length === 0 && psd.canvas) {
+  if (layers.length === 0) {
+    const compositeCanvas = getCompositeCanvas(psd);
+    if (!compositeCanvas) {
+      throw new UserFacingError('PSD does not contain importable image data.');
+    }
     validateCanvasSize(width, height, 'PSD background');
     const layer = createLayer(width, height, 'Background', 0, 0);
-    layer.ctx.drawImage(psd.canvas, 0, 0);
+    layer.ctx.drawImage(compositeCanvas, 0, 0);
+    releaseCanvas(compositeCanvas);
     updateThumbnail(layer);
     layers.push(layer);
   }
@@ -79,6 +90,72 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
   layers.reverse();
 
   return { width, height, layers };
+}
+
+interface ImportablePsdLayer {
+  source: PsdLayer;
+  name: string;
+  width: number;
+  height: number;
+}
+
+export function validatePsdStructure(psd: Psd): void {
+  validateCanvasSize(psd.width, psd.height, 'PSD canvas');
+  collectPsdLayers(psd);
+}
+
+function collectPsdLayers(psd: Psd): ImportablePsdLayer[] {
+  const result: ImportablePsdLayer[] = [];
+  let decodedBytes = 0;
+
+  function visit(psdLayers: PsdLayer[] | undefined, parentName = '', depth = 0): void {
+    if (!psdLayers) return;
+    if (depth > LIMITS.maxPsdGroupDepth) {
+      throw new UserFacingError(`PSD group nesting is too deep. Maximum depth is ${LIMITS.maxPsdGroupDepth}.`);
+    }
+
+    for (const psdLayer of psdLayers) {
+      const layerName = psdLayer.name || 'Layer';
+      const name = parentName ? `${parentName}/${layerName}` : layerName;
+      if (psdLayer.children && psdLayer.children.length > 0) {
+        visit(psdLayer.children, name, depth + 1);
+        continue;
+      }
+
+      const width = Math.max(0, (psdLayer.right ?? 0) - (psdLayer.left ?? 0));
+      const height = Math.max(0, (psdLayer.bottom ?? 0) - (psdLayer.top ?? 0));
+      if (width === 0 || height === 0 || !psdLayer.rawData) continue;
+
+      validateLayerCount(result.length + 1);
+      decodedBytes = addDecodedPixelBytes(decodedBytes, width, height, `PSD layer "${name}"`);
+      decodedBytes = addPsdMaskBytes(decodedBytes, psdLayer.mask, `PSD mask "${name}"`);
+      decodedBytes = addPsdMaskBytes(decodedBytes, psdLayer.realMask, `PSD real mask "${name}"`);
+      result.push({ source: psdLayer, name, width, height });
+    }
+  }
+
+  visit(psd.children);
+  if (result.length === 0) {
+    addDecodedPixelBytes(decodedBytes, psd.width, psd.height, 'PSD background');
+  }
+  return result;
+}
+
+function addPsdMaskBytes(
+  currentBytes: number,
+  mask: PsdLayer['mask'] | PsdLayer['realMask'],
+  label: string,
+): number {
+  if (!mask) return currentBytes;
+  const width = Math.max(0, (mask.right ?? 0) - (mask.left ?? 0));
+  const height = Math.max(0, (mask.bottom ?? 0) - (mask.top ?? 0));
+  if (width === 0 || height === 0) return currentBytes;
+  return addDecodedPixelBytes(currentBytes, width, height, label);
+}
+
+function releaseCanvas(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
 }
 
 async function validatePsdHeader(file: File): Promise<void> {

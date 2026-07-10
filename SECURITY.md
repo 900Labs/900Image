@@ -25,7 +25,7 @@ If you discover a security vulnerability in 900Image, please report it responsib
 - **No authentication** — there is no login or user accounts
 - **Images never leave the browser** — all image data stays in memory/localStorage/IndexedDB
 - **Project files are untrusted input** — imported `.json` projects are schema-validated, must embed PNG layer data, and cannot reference external image URLs.
-- **Resource limits are enforced** — oversized images, PSDs, projects, canvases, layer counts, and batches are rejected before expensive browser allocations.
+- **Resource limits are enforced** — imported documents are bounded by compressed-file, per-canvas, layer-count, aggregate decoded-memory, adjustment-work, batch-output, and pre-allocation history budgets. PSD bitmap data is decoded only after raw structure and cumulative pixel admission.
 - **Content Security Policy** — `index.html` includes a production-safe CSP meta tag that permits same-origin app assets, local `data:`/`blob:` image previews, and service workers while blocking object/embed content.
 
 If you find that any network request is being made that shouldn't be, please report
@@ -40,3 +40,13 @@ Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'
 ```
 
 Keep `data:` and `blob:` in `img-src` because the editor renders imported images, thumbnails, and exports locally in the browser.
+
+## Security Design Invariants
+
+Changes should preserve these properties:
+
+- No runtime upload, telemetry, analytics, or external image-loading path.
+- Project files may embed validated PNG data only; external layer URLs remain rejected.
+- Untrusted files are checked at the narrowest practical boundary before cumulative canvas or history allocation.
+- Optional parsers remain isolated behind dynamic imports and explicit file, structure, and memory limits.
+- User-facing failures remain recoverable and visible without leaking local image contents.

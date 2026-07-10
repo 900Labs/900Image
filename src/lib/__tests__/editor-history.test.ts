@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { editor } from '../stores/editor.svelte';
 
 function resetEditor(): void {
@@ -111,5 +111,72 @@ describe('editor history', () => {
     editor.setGridSize(16);
 
     expect(editor.snapPointToGrid({ x: 17, y: 47 })).toEqual({ x: 16, y: 48 });
+  });
+
+  it('does not allocate an undo snapshot that exceeds the history budget', () => {
+    const getImageData = vi.fn();
+    const internal = editor as unknown as {
+      layers: Array<{ width: number; height: number; mask: null; ctx: { getImageData: typeof getImageData } }>;
+      history: unknown[];
+      historyIndex: number;
+      canUndo: boolean;
+      pushHistory(): void;
+    };
+    internal.layers = Array.from({ length: 5 }, () => ({
+      width: 4_000,
+      height: 4_000,
+      mask: null,
+      ctx: { getImageData },
+    }));
+    internal.history = [{}];
+    internal.historyIndex = 0;
+    internal.canUndo = true;
+
+    internal.pushHistory();
+
+    expect(getImageData).not.toHaveBeenCalled();
+    expect(internal.history).toEqual([]);
+    expect(internal.historyIndex).toBe(-1);
+    expect(internal.canUndo).toBe(false);
+  });
+
+  it('rejects a resize that would exceed the decoded-document budget', () => {
+    const internal = editor as unknown as {
+      layers: Array<{ id: string; width: number; height: number; mask: null }>;
+    };
+    internal.layers = Array.from({ length: 5 }, (_, index) => ({
+      id: `layer-${index}`,
+      width: 10,
+      height: 10,
+      mask: null,
+    }));
+
+    expect(() => editor.resizeCanvas(4_000, 4_000)).toThrow(/decoded image memory/);
+  });
+
+  it('preserves masks and adjustment metadata across layer transforms', () => {
+    editor.newCanvas(20, 20);
+    editor.addAdjustmentLayer();
+    const id = editor.activeLayerId!;
+    editor.setAdjustmentLayerValues(id, {
+      brightness: 25,
+      contrast: 0,
+      saturation: 0,
+      hue: 0,
+      temperature: 0,
+      vibrance: 0,
+      exposure: 0,
+      highlights: 0,
+      shadows: 0,
+    });
+    editor.addLayerMask();
+
+    editor.flipHorizontal();
+
+    expect(editor.activeLayerId).toBe(id);
+    expect(editor.activeLayer?.isAdjustment).toBe(true);
+    expect(editor.activeLayer?.adjustmentValues?.brightness).toBe(25);
+    expect(editor.activeLayer?.mask).not.toBeNull();
+    expect(editor.activeLayer?.maskEnabled).toBe(true);
   });
 });

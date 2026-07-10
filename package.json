@@ -4,6 +4,9 @@
   "description": "Browser-based image editor with layers, masks, filters, and export tools. Resize, crop, adjust, and composite images without installing desktop software or paying for subscriptions.",
   "type": "module",
   "license": "GPL-3.0-or-later",
+  "engines": {
+    "node": "^20.19.0 || ^22.12.0 || >=24.0.0"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/900Labs/900Image.git"
