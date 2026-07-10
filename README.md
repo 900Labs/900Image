@@ -39,7 +39,7 @@ Modern creative software is essential infrastructure, but subscription pricing, 
 | **Local-first architecture** | Images and projects stay in the browser. There is no backend, account, telemetry, analytics, or upload pipeline. The installed PWA works offline after its first load. |
 | **Community-maintained** | The roadmap, contribution process, security policy, and technical decisions live in this repository so anyone can inspect, improve, and adapt the tool. |
 
-900Image is currently at **v0.8**: useful today, actively hardened, and moving toward a community-ready v1.0. See the [roadmap](ROADMAP.md) for the remaining work.
+900Image is currently at **v0.9.0-rc.1**: useful today, actively hardened, and in release-candidate testing on the way to a community-ready v1.0. See the [roadmap](ROADMAP.md) for the remaining work.
 
 ## Privacy in one sentence
 

@@ -1,6 +1,6 @@
 {
   "name": "900image",
-  "version": "0.8.0",
+  "version": "0.9.0-rc.1",
   "description": "Browser-based image editor with layers, masks, filters, and export tools. Resize, crop, adjust, and composite images without installing desktop software or paying for subscriptions.",
   "type": "module",
   "license": "GPL-3.0-or-later",

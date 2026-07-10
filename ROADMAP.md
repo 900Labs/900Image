@@ -1,6 +1,6 @@
 # 900Image — Post-MVP Roadmap to Public Release
 
-## Current State (v0.8.0)
+## Current State (v0.9.0-rc.1)
 
 ### What works
 - **Layers**: add, delete, duplicate, rename, reorder (drag), visibility, opacity, 12 blend modes, merge down, flatten all
