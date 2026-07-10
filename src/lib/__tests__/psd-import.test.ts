@@ -1,6 +1,7 @@
 import type { Psd } from 'ag-psd';
 import { describe, expect, it } from 'vitest';
-import { readPsdBlendMode, validatePsdStructure } from '../utils/psd-import';
+import { importPsdFromBuffer, importPsdFromFile, readPsdBlendMode, validatePsdStructure } from '../utils/psd-import';
+import { bytesToArrayBuffer, minimalFlatPsd } from './binary-fixtures';
 
 function rasterLayer(index: number) {
   return {
@@ -19,6 +20,23 @@ function rasterLayer(index: number) {
 }
 
 describe('PSD import admission', () => {
+  it('imports a complete flat RGB PSD binary through the buffer path', async () => {
+    const fixture = minimalFlatPsd();
+    const result = await importPsdFromBuffer(bytesToArrayBuffer(fixture));
+
+    expect(result.width).toBe(2);
+    expect(result.height).toBe(2);
+    expect(result.layers).toHaveLength(1);
+    expect(result.layers[0].name).toBe('Background');
+  });
+
+  it('imports a complete flat RGB PSD file after header admission', async () => {
+    const fixture = minimalFlatPsd();
+    const file = new File([bytesToArrayBuffer(fixture)], 'red-2x2.psd', { type: 'image/vnd.adobe.photoshop' });
+
+    await expect(importPsdFromFile(file)).resolves.toMatchObject({ width: 2, height: 2 });
+  });
+
   it('allows supported blend modes', () => {
     expect(readPsdBlendMode('multiply')).toBe('multiply');
     expect(readPsdBlendMode('screen')).toBe('screen');

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { detectSupportedImageMimeType, validateImageFileSignature } from '../utils/image';
 import { isSupportedImageFile } from '../utils/limits';
+import { fixtureFile, RASTER_FIXTURES } from './binary-fixtures';
 
 describe('image validation', () => {
   it('detects supported raster signatures', () => {
@@ -26,5 +27,9 @@ describe('image validation', () => {
     const file = new File([new Uint8Array([0x3c, 0x73, 0x76, 0x67])], 'spoof.png', { type: 'image/png' });
 
     await expect(validateImageFileSignature(file)).rejects.toThrow(/supported format/);
+  });
+
+  it.each(RASTER_FIXTURES)('admits the complete binary fixture $name', async (fixture) => {
+    await expect(validateImageFileSignature(fixtureFile(fixture))).resolves.toBe(fixture.mimeType);
   });
 });

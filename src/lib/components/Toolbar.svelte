@@ -125,7 +125,7 @@
 
 <svelte:window ondrop={handleDrop} ondragover={(e) => e.preventDefault()} />
 
-<header class="flex items-center gap-2 px-3 py-2 bg-surface-dark border-b border-surface-lighter">
+<header class="flex shrink-0 items-center gap-2 overflow-x-auto px-3 py-2 bg-surface-dark border-b border-surface-lighter">
   <div class="flex items-center gap-2 mr-4">
     <img src="/favicon.svg" alt="900Image" class="w-6 h-6" />
     <span class="font-semibold text-sm">900Image</span>
