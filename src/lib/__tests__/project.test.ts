@@ -73,4 +73,98 @@ describe('project validation', () => {
     project.layers[0].dataUrl = pngDataUrl(LIMITS.maxCanvasDimension, LIMITS.maxCanvasDimension);
     expect(() => validateProjectFile(project)).toThrow(/too large/);
   });
+
+  it('rejects projects beyond the aggregate decoded-memory limit', () => {
+    const project = validProject() as ReturnType<typeof validProject> & {
+      layers: Array<ReturnType<typeof validProject>['layers'][number] & {
+        maskDataUrl?: string | null;
+      }>;
+    };
+    project.canvasWidth = 4_000;
+    project.canvasHeight = 4_000;
+    project.layers = Array.from({ length: 5 }, (_, index) => ({
+      ...project.layers[0],
+      id: `layer-${index}`,
+      name: `Layer ${index}`,
+      width: 4_000,
+      height: 4_000,
+      dataUrl: pngDataUrl(4_000, 4_000),
+    }));
+    project.activeLayerId = project.layers[0].id;
+
+    expect(() => validateProjectFile(project)).toThrow(/decoded image memory/);
+  });
+
+  it('accepts a project at the aggregate decoded-memory boundary', () => {
+    const project = validProject();
+    project.canvasWidth = 4_000;
+    project.canvasHeight = 4_000;
+    project.layers = Array.from({ length: 4 }, (_, index) => ({
+      ...project.layers[0],
+      id: `layer-${index}`,
+      name: `Layer ${index}`,
+      width: 4_000,
+      height: 4_000,
+      dataUrl: pngDataUrl(4_000, 4_000),
+    }));
+    project.activeLayerId = project.layers[0].id;
+
+    expect(validateProjectFile(project).layers).toHaveLength(4);
+  });
+
+  it('includes masks in the aggregate decoded-memory budget', () => {
+    const project = validProject() as ReturnType<typeof validProject> & {
+      layers: Array<ReturnType<typeof validProject>['layers'][number] & {
+        maskDataUrl?: string | null;
+      }>;
+    };
+    project.canvasWidth = 4_000;
+    project.canvasHeight = 4_000;
+    project.layers = Array.from({ length: 3 }, (_, index) => ({
+      ...project.layers[0],
+      id: `layer-${index}`,
+      name: `Layer ${index}`,
+      width: 4_000,
+      height: 4_000,
+      dataUrl: pngDataUrl(4_000, 4_000),
+      maskDataUrl: index > 0 ? pngDataUrl(4_000, 4_000) : null,
+    }));
+    project.activeLayerId = project.layers[0].id;
+
+    expect(() => validateProjectFile(project)).toThrow(/decoded image memory/);
+  });
+
+  it('rejects adjustment stacks beyond the aggregate render-work limit', () => {
+    const project = validProject() as ReturnType<typeof validProject> & {
+      layers: Array<ReturnType<typeof validProject>['layers'][number] & {
+        isAdjustment?: boolean;
+        adjustmentValues?: Record<string, number>;
+      }>;
+    };
+    project.canvasWidth = 4_000;
+    project.canvasHeight = 4_000;
+    project.layers = Array.from({ length: 4 }, (_, index) => ({
+      ...project.layers[0],
+      id: `adjustment-${index}`,
+      name: `Adjustment ${index}`,
+      width: 4_000,
+      height: 4_000,
+      dataUrl: pngDataUrl(4_000, 4_000),
+      isAdjustment: true,
+      adjustmentValues: {
+        brightness: 1,
+        contrast: 0,
+        saturation: 0,
+        hue: 0,
+        temperature: 0,
+        vibrance: 0,
+        exposure: 0,
+        highlights: 0,
+        shadows: 0,
+      },
+    }));
+    project.activeLayerId = project.layers[0].id;
+
+    expect(() => validateProjectFile(project)).toThrow(/expensive to render/);
+  });
 });

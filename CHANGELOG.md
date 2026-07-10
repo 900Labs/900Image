@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0-rc.1] - 2026-07-10
+
+### Added — Security and Community Readiness
+- Repository-wide security and quality audit with a durable public summary
+- Shared 256 MiB decoded-document and batch-output budgets
+- Aggregate adjustment-render work limits and pre-allocation history admission
+- Weekly Dependabot updates for npm and GitHub Actions
+- Mission-led README, expanded contribution guidance, and documented security invariants
+- Regression coverage for project layers/masks, PSD structure, history allocation, transform preservation, and bounded flood fill
+
+### Changed
+- PSD import now validates raw structure and cumulative pixels before decoding bitmap data, then releases parser canvases layer by layer
+- Flood fill and magic wand now use fixed-size typed-array queues with enqueue deduplication
+- Text insertion is limited to 10,000 characters and 100 lines
+- Project transforms preserve layer IDs, masks, adjustment metadata, opacity, visibility, and blend modes
+
+### Fixed — Security and Data Integrity
+- Prevented compact project files from composing valid per-layer limits into multi-gigabyte retained canvas requests
+- Prevented undo/redo snapshots from allocating or retaining entries above the configured memory budget
+- Prevented multi-file raster imports, PSD conversion, layer duplication, masks, paste, resize, crop, and rotation from bypassing aggregate document limits
+- Corrected resize geometry for positioned layers
+- Preserved masks and non-destructive adjustment-layer state across crop, resize, rotate, and flip operations
+
 ### Added — Release Hardening
 - Central resource limits for canvas dimensions, total pixels, image files, PSD files, project files, layer count, batch size, and history memory
 - Strict project-file validation that rejects malformed JSON, external image URLs, invalid blend modes, oversized layer data, and mismatched embedded PNG dimensions

@@ -6,8 +6,13 @@ export const LIMITS = {
   maxPsdGroupDepth: 20,
   maxProjectFileBytes: 80 * 1024 * 1024,
   maxBatchFiles: 50,
+  maxBatchOutputBytes: 256 * 1024 * 1024,
   maxLayers: 40,
   maxLayerNameLength: 120,
+  maxTextLength: 10_000,
+  maxTextLines: 100,
+  maxDecodedDocumentBytes: 256 * 1024 * 1024,
+  maxAdjustmentWorkPixels: 48_000_000,
   maxHistorySteps: 50,
   maxHistoryBytes: 256 * 1024 * 1024,
 } as const;
@@ -32,6 +37,13 @@ export class UserFacingError extends Error {
   }
 }
 
+export class ResourceLimitError extends UserFacingError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ResourceLimitError';
+  }
+}
+
 export function getErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   return String(error || 'Unexpected error');
@@ -48,6 +60,41 @@ export function formatBytes(bytes: number): string {
 
 export function estimatePixelBytes(width: number, height: number): number {
   return width * height * 4;
+}
+
+export function addDecodedPixelBytes(
+  currentBytes: number,
+  width: number,
+  height: number,
+  label = 'Document',
+): number {
+  validateCanvasSize(width, height, label);
+  const totalBytes = currentBytes + estimatePixelBytes(width, height);
+  if (!Number.isSafeInteger(totalBytes) || totalBytes > LIMITS.maxDecodedDocumentBytes) {
+    throw new ResourceLimitError(
+      `${label} needs too much decoded image memory. Maximum is ${formatBytes(LIMITS.maxDecodedDocumentBytes)}.`,
+    );
+  }
+  return totalBytes;
+}
+
+export function validateAdjustmentWork(
+  width: number,
+  height: number,
+  effectiveAdjustmentLayers: number,
+  label = 'Adjustment stack',
+): void {
+  validateCanvasSize(width, height, label);
+  if (!Number.isInteger(effectiveAdjustmentLayers) || effectiveAdjustmentLayers < 0) {
+    throw new UserFacingError(`${label} count is invalid.`);
+  }
+
+  const workPixels = width * height * effectiveAdjustmentLayers;
+  if (!Number.isSafeInteger(workPixels) || workPixels > LIMITS.maxAdjustmentWorkPixels) {
+    throw new ResourceLimitError(
+      `${label} is too expensive to render at this canvas size. Reduce the canvas size or adjustment layers.`,
+    );
+  }
 }
 
 export function assertPositiveInteger(value: number, label: string): number {

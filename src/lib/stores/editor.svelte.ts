@@ -9,7 +9,15 @@ import { loadImageFromFile, getEXIFOrientation, applyEXIFOrientation } from '../
 import { importPsdFromFile } from '../utils/psd-import';
 import { exportProject, importProject, downloadProject, loadProjectFile, type ProjectFile } from '../utils/project';
 import { saveAutosave, loadAutosave, clearAutosave } from '../utils/storage';
-import { LIMITS, estimatePixelBytes, validateCanvasSize, validateLayerCount } from '../utils/limits';
+import { toast } from './toast.svelte';
+import {
+  LIMITS,
+  addDecodedPixelBytes,
+  estimatePixelBytes,
+  validateAdjustmentWork,
+  validateCanvasSize,
+  validateLayerCount,
+} from '../utils/limits';
 
 interface LayerSnapshot {
   id: string;
@@ -130,6 +138,7 @@ class EditorStore {
     }
     validateCanvasSize(sourceCanvas.width, sourceCanvas.height, 'Image layer');
     validateLayerCount(this.layers.length + 1);
+    this.validateDocumentAddition(sourceCanvas.width, sourceCanvas.height);
 
     if (!this.hasImage) {
       this.width = sourceCanvas.width;
@@ -152,6 +161,7 @@ class EditorStore {
     const result = await importPsdFromFile(file);
     validateCanvasSize(result.width, result.height, 'PSD canvas');
     validateLayerCount(result.layers.length);
+    this.validateDocumentLayers(result.layers, 'PSD');
     this.pushHistory();
     this.layers = result.layers;
     this.width = result.width;
@@ -166,6 +176,7 @@ class EditorStore {
   addBlankLayer(): void {
     if (!this.hasImage) return;
     validateLayerCount(this.layers.length + 1);
+    this.validateDocumentAddition(this.width, this.height);
     this.pushHistory();
     const layer = createLayer(this.width, this.height, `Layer ${this.layers.length + 1}`);
     this.layers = [...this.layers, layer];
@@ -176,6 +187,7 @@ class EditorStore {
   addAdjustmentLayer(): void {
     if (!this.hasImage) return;
     validateLayerCount(this.layers.length + 1);
+    this.validateDocumentAddition(this.width, this.height);
     this.pushHistory();
     const layer = createLayer(this.width, this.height, 'Adjustment');
     layer.isAdjustment = true;
@@ -189,6 +201,12 @@ class EditorStore {
   setAdjustmentLayerValues(id: string, values: AdjustmentValues): void {
     const layer = this.layers.find((l) => l.id === id);
     if (!layer || !layer.isAdjustment) return;
+    const effectiveAdjustmentLayers = this.layers.reduce((count, candidate) => {
+      if (!candidate.isAdjustment) return count;
+      const adjustmentValues = candidate.id === id ? values : candidate.adjustmentValues;
+      return count + (adjustmentValues && Object.values(adjustmentValues).some((value) => value !== 0) ? 1 : 0);
+    }, 0);
+    validateAdjustmentWork(this.width, this.height, effectiveAdjustmentLayers);
     this.pushHistory();
     layer.adjustmentValues = { ...values };
     this.layers = [...this.layers];
@@ -206,6 +224,12 @@ class EditorStore {
 
   duplicateActiveLayer(): void {
     if (!this.activeLayer) return;
+    validateLayerCount(this.layers.length + 1);
+    this.validateDocumentAddition(
+      this.activeLayer.width,
+      this.activeLayer.height,
+      this.activeLayer.mask !== null,
+    );
     this.pushHistory();
     const copy = duplicateLayer(this.activeLayer);
     const idx = this.layers.findIndex((l) => l.id === this.activeLayerId);
@@ -215,7 +239,8 @@ class EditorStore {
   }
 
   addLayerMask(): void {
-    if (!this.activeLayer) return;
+    if (!this.activeLayer || this.activeLayer.mask) return;
+    this.validateDocumentAddition(this.activeLayer.width, this.activeLayer.height, true, true);
     this.pushHistory();
     addMask(this.activeLayer);
     this.layers = [...this.layers];
@@ -432,9 +457,14 @@ class EditorStore {
       flipped.ctx.scale(-1, 1);
       flipped.ctx.drawImage(layer.canvas, 0, 0);
       flipped.ctx.restore();
-      flipped.opacity = layer.opacity;
-      flipped.visible = layer.visible;
-      flipped.blendMode = layer.blendMode;
+      this.copyLayerState(layer, flipped);
+      this.transformLayerMask(layer, flipped, (maskCtx, sourceMask) => {
+        maskCtx.save();
+        maskCtx.translate(layer.width, 0);
+        maskCtx.scale(-1, 1);
+        maskCtx.drawImage(sourceMask, 0, 0);
+        maskCtx.restore();
+      });
       updateThumbnail(flipped);
       const idx = this.layers.indexOf(layer);
       this.layers[idx] = flipped;
@@ -454,9 +484,14 @@ class EditorStore {
       flipped.ctx.scale(1, -1);
       flipped.ctx.drawImage(layer.canvas, 0, 0);
       flipped.ctx.restore();
-      flipped.opacity = layer.opacity;
-      flipped.visible = layer.visible;
-      flipped.blendMode = layer.blendMode;
+      this.copyLayerState(layer, flipped);
+      this.transformLayerMask(layer, flipped, (maskCtx, sourceMask) => {
+        maskCtx.save();
+        maskCtx.translate(0, layer.height);
+        maskCtx.scale(1, -1);
+        maskCtx.drawImage(sourceMask, 0, 0);
+        maskCtx.restore();
+      });
       updateThumbnail(flipped);
       const idx = this.layers.indexOf(layer);
       this.layers[idx] = flipped;
@@ -535,6 +570,7 @@ class EditorStore {
     if (!this.clipboard || !this.hasImage) return;
     validateCanvasSize(this.clipboard.width, this.clipboard.height, 'Pasted layer');
     validateLayerCount(this.layers.length + 1);
+    this.validateDocumentAddition(this.clipboard.width, this.clipboard.height);
     this.pushHistory();
     const layer = createLayer(this.clipboard.width, this.clipboard.height, 'Pasted', 0, 0);
     layer.ctx.putImageData(this.clipboard, 0, 0);
@@ -613,13 +649,17 @@ class EditorStore {
 
   commitText(text: string, x: number, y: number): void {
     if (!this.activeLayer || !text) return;
+    const lines = text.split('\n');
+    if (text.length > LIMITS.maxTextLength || lines.length > LIMITS.maxTextLines) {
+      toast.error(`Text is limited to ${LIMITS.maxTextLength.toLocaleString()} characters and ${LIMITS.maxTextLines} lines.`);
+      return;
+    }
     this.pushHistory();
     const layer = this.activeLayer;
     const style = `${this.textItalic ? 'italic ' : ''}${this.textBold ? 'bold ' : ''}${this.textSize}px ${this.textFont}`;
     layer.ctx.font = style;
     layer.ctx.fillStyle = this.textColor;
     layer.ctx.textBaseline = 'top';
-    const lines = text.split('\n');
     for (let i = 0; i < lines.length; i++) {
       layer.ctx.fillText(lines[i], x - layer.x, y - layer.y + i * this.textSize * 1.2);
     }
@@ -713,6 +753,7 @@ class EditorStore {
   applyCrop(x: number, y: number, w: number, h: number): void {
     if (w <= 0 || h <= 0) return;
     validateCanvasSize(w, h, 'Crop');
+    this.validateUniformDocument(w, h, 'Cropped document');
     this.pushHistory();
     const newLayers: Layer[] = [];
     for (const layer of this.layers) {
@@ -722,9 +763,10 @@ class EditorStore {
         x - layer.x, y - layer.y, w, h,
         0, 0, w, h,
       );
-      newLayer.opacity = layer.opacity;
-      newLayer.visible = layer.visible;
-      newLayer.blendMode = layer.blendMode;
+      this.copyLayerState(layer, newLayer);
+      this.transformLayerMask(layer, newLayer, (maskCtx, sourceMask) => {
+        maskCtx.drawImage(sourceMask, x - layer.x, y - layer.y, w, h, 0, 0, w, h);
+      });
       newLayer.x = 0;
       newLayer.y = 0;
       updateThumbnail(newLayer);
@@ -742,6 +784,7 @@ class EditorStore {
   resizeCanvas(newWidth: number, newHeight: number): void {
     if (newWidth <= 0 || newHeight <= 0) return;
     validateCanvasSize(newWidth, newHeight, 'Resize');
+    this.validateUniformDocument(newWidth, newHeight, 'Resized document');
     this.pushHistory();
     const scaleX = newWidth / this.width;
     const scaleY = newHeight / this.height;
@@ -751,13 +794,19 @@ class EditorStore {
       resized.ctx.imageSmoothingQuality = 'high';
       resized.ctx.drawImage(
         layer.canvas,
+        0, 0, layer.width, layer.height,
         layer.x * scaleX, layer.y * scaleY,
         layer.width * scaleX, layer.height * scaleY,
-        0, 0, newWidth, newHeight,
       );
-      resized.opacity = layer.opacity;
-      resized.visible = layer.visible;
-      resized.blendMode = layer.blendMode;
+      this.copyLayerState(layer, resized);
+      this.transformLayerMask(layer, resized, (maskCtx, sourceMask) => {
+        maskCtx.drawImage(
+          sourceMask,
+          0, 0, layer.width, layer.height,
+          layer.x * scaleX, layer.y * scaleY,
+          layer.width * scaleX, layer.height * scaleY,
+        );
+      });
       updateThumbnail(resized);
       const idx = this.layers.indexOf(layer);
       this.layers[idx] = resized;
@@ -777,6 +826,7 @@ class EditorStore {
     const newW = this.height;
     const newH = this.width;
     validateCanvasSize(newW, newH, 'Rotated canvas');
+    this.validateUniformDocument(newW, newH, 'Rotated document');
     this.pushHistory();
     const newLayers: Layer[] = [];
     for (const layer of this.layers) {
@@ -792,9 +842,19 @@ class EditorStore {
       }
       ctx.drawImage(layer.canvas, layer.x, layer.y);
       ctx.restore();
-      rotated.opacity = layer.opacity;
-      rotated.visible = layer.visible;
-      rotated.blendMode = layer.blendMode;
+      this.copyLayerState(layer, rotated);
+      this.transformLayerMask(layer, rotated, (maskCtx, sourceMask) => {
+        maskCtx.save();
+        if (clockwise) {
+          maskCtx.translate(newW, 0);
+          maskCtx.rotate(Math.PI / 2);
+        } else {
+          maskCtx.translate(0, newH);
+          maskCtx.rotate(-Math.PI / 2);
+        }
+        maskCtx.drawImage(sourceMask, layer.x, layer.y);
+        maskCtx.restore();
+      });
       updateThumbnail(rotated);
       newLayers.push(rotated);
     }
@@ -815,6 +875,7 @@ class EditorStore {
     const newW = Math.round(this.width * absCos + this.height * absSin);
     const newH = Math.round(this.width * absSin + this.height * absCos);
     validateCanvasSize(newW, newH, 'Rotated canvas');
+    this.validateUniformDocument(newW, newH, 'Rotated document');
     this.pushHistory();
     const newLayers: Layer[] = [];
     for (const layer of this.layers) {
@@ -826,10 +887,15 @@ class EditorStore {
       ctx.translate(-this.width / 2, -this.height / 2);
       ctx.drawImage(layer.canvas, layer.x, layer.y);
       ctx.restore();
-      rotated.opacity = layer.opacity;
-      rotated.visible = layer.visible;
-      rotated.blendMode = layer.blendMode;
-      rotated.revision++;
+      this.copyLayerState(layer, rotated);
+      this.transformLayerMask(layer, rotated, (maskCtx, sourceMask) => {
+        maskCtx.save();
+        maskCtx.translate(newW / 2, newH / 2);
+        maskCtx.rotate(rad);
+        maskCtx.translate(-this.width / 2, -this.height / 2);
+        maskCtx.drawImage(sourceMask, layer.x, layer.y);
+        maskCtx.restore();
+      });
       updateThumbnail(rotated);
       newLayers.push(rotated);
     }
@@ -851,6 +917,7 @@ class EditorStore {
     const newW = Math.round(layer.width * absCos + layer.height * absSin);
     const newH = Math.round(layer.width * absSin + layer.height * absCos);
     validateCanvasSize(newW, newH, 'Rotated layer');
+    this.validateLayerReplacement(layer.id, newW, newH);
     this.pushHistory();
     const rotated = createLayer(newW, newH, layer.name, layer.x, layer.y);
     rotated.ctx.save();
@@ -859,10 +926,15 @@ class EditorStore {
     rotated.ctx.translate(-layer.width / 2, -layer.height / 2);
     rotated.ctx.drawImage(layer.canvas, 0, 0);
     rotated.ctx.restore();
-    rotated.opacity = layer.opacity;
-    rotated.visible = layer.visible;
-    rotated.blendMode = layer.blendMode;
-    rotated.revision++;
+    this.copyLayerState(layer, rotated);
+    this.transformLayerMask(layer, rotated, (maskCtx, sourceMask) => {
+      maskCtx.save();
+      maskCtx.translate(newW / 2, newH / 2);
+      maskCtx.rotate(rad);
+      maskCtx.translate(-layer.width / 2, -layer.height / 2);
+      maskCtx.drawImage(sourceMask, 0, 0);
+      maskCtx.restore();
+    });
     updateThumbnail(rotated);
     const idx = this.layers.indexOf(layer);
     this.layers[idx] = rotated;
@@ -999,6 +1071,8 @@ class EditorStore {
   }
 
   private pushHistory(): void {
+    if (!this.prepareHistoryCapture()) return;
+
     if (this.historyIndex < this.history.length - 1) {
       this.historyBytes -= this.history
         .slice(this.historyIndex + 1)
@@ -1043,6 +1117,7 @@ class EditorStore {
 
   undo(): void {
     if (this.historyIndex < 0) return;
+    if (!this.prepareHistoryCapture()) return;
     const current = this.captureSnapshot();
     this.redoStack.push(current);
     this.redoBytes += this.estimateSnapshotBytes(current);
@@ -1055,6 +1130,7 @@ class EditorStore {
   redo(): void {
     const next = this.redoStack.pop();
     if (!next) return;
+    if (!this.prepareHistoryCapture()) return;
     this.redoBytes -= this.estimateSnapshotBytes(next);
 
     const beforeRedo = this.captureSnapshot();
@@ -1115,6 +1191,108 @@ class EditorStore {
     }, 0);
   }
 
+  private estimateCurrentSnapshotBytes(): number {
+    return this.layers.reduce((sum, layer) => {
+      const layerBytes = estimatePixelBytes(layer.width, layer.height);
+      return sum + layerBytes + (layer.mask ? layerBytes : 0);
+    }, 0);
+  }
+
+  private prepareHistoryCapture(): boolean {
+    if (this.estimateCurrentSnapshotBytes() <= LIMITS.maxHistoryBytes) return true;
+
+    this.history = [];
+    this.historyIndex = -1;
+    this.historyBytes = 0;
+    this.clearRedo();
+    this.updateHistoryFlags();
+    toast.info('Undo history was cleared because this document is too large to snapshot safely.');
+    return false;
+  }
+
+  private validateDocumentLayers(layers: readonly Layer[], label = 'Document'): void {
+    let decodedBytes = 0;
+    for (const layer of layers) {
+      decodedBytes = addDecodedPixelBytes(decodedBytes, layer.width, layer.height, label);
+      if (layer.mask) {
+        decodedBytes = addDecodedPixelBytes(decodedBytes, layer.width, layer.height, label);
+      }
+    }
+  }
+
+  private validateDocumentAddition(
+    width: number,
+    height: number,
+    includeMask = false,
+    maskOnly = false,
+  ): void {
+    let decodedBytes = 0;
+    for (const layer of this.layers) {
+      decodedBytes = addDecodedPixelBytes(decodedBytes, layer.width, layer.height, 'Document');
+      if (layer.mask) {
+        decodedBytes = addDecodedPixelBytes(decodedBytes, layer.width, layer.height, 'Document');
+      }
+    }
+    if (!maskOnly) decodedBytes = addDecodedPixelBytes(decodedBytes, width, height, 'Document');
+    if (includeMask) addDecodedPixelBytes(decodedBytes, width, height, 'Document');
+  }
+
+  private validateUniformDocument(width: number, height: number, label: string): void {
+    let decodedBytes = 0;
+    for (const layer of this.layers) {
+      decodedBytes = addDecodedPixelBytes(decodedBytes, width, height, label);
+      if (layer.mask) decodedBytes = addDecodedPixelBytes(decodedBytes, width, height, label);
+    }
+  }
+
+  private validateLayerReplacement(layerId: string, width: number, height: number): void {
+    let decodedBytes = 0;
+    for (const layer of this.layers) {
+      const isReplacement = layer.id === layerId;
+      decodedBytes = addDecodedPixelBytes(
+        decodedBytes,
+        isReplacement ? width : layer.width,
+        isReplacement ? height : layer.height,
+        'Document',
+      );
+      if (layer.mask) {
+        decodedBytes = addDecodedPixelBytes(
+          decodedBytes,
+          isReplacement ? width : layer.width,
+          isReplacement ? height : layer.height,
+          'Document',
+        );
+      }
+    }
+  }
+
+  private copyLayerState(source: Layer, target: Layer): void {
+    target.id = source.id;
+    target.opacity = source.opacity;
+    target.visible = source.visible;
+    target.blendMode = source.blendMode;
+    target.isAdjustment = source.isAdjustment;
+    target.adjustmentValues = source.adjustmentValues ? { ...source.adjustmentValues } : null;
+    target.maskEnabled = source.maskEnabled;
+    target.revision = source.revision + 1;
+  }
+
+  private transformLayerMask(
+    source: Layer,
+    target: Layer,
+    draw: (ctx: CanvasRenderingContext2D, sourceMask: HTMLCanvasElement) => void,
+  ): void {
+    if (!source.mask) return;
+    const maskCanvas = document.createElement('canvas');
+    maskCanvas.width = target.width;
+    maskCanvas.height = target.height;
+    const maskCtx = maskCanvas.getContext('2d')!;
+    draw(maskCtx, source.mask);
+    target.mask = maskCanvas;
+    target.maskCtx = maskCtx;
+    target.maskEnabled = source.maskEnabled;
+  }
+
   private trimHistory(): void {
     while (this.history.length > LIMITS.maxHistorySteps) {
       const removed = this.history.shift()!;
@@ -1122,7 +1300,7 @@ class EditorStore {
       this.historyIndex--;
     }
 
-    while (this.history.length > 1 && this.historyBytes > LIMITS.maxHistoryBytes) {
+    while (this.history.length > 0 && this.historyBytes > LIMITS.maxHistoryBytes) {
       const removed = this.history.shift()!;
       this.historyBytes -= this.estimateSnapshotBytes(removed);
       this.historyIndex--;
@@ -1137,7 +1315,7 @@ class EditorStore {
       this.redoBytes -= this.estimateSnapshotBytes(removed);
     }
 
-    while (this.redoStack.length > 1 && this.redoBytes > LIMITS.maxHistoryBytes) {
+    while (this.redoStack.length > 0 && this.redoBytes > LIMITS.maxHistoryBytes) {
       const removed = this.redoStack.shift()!;
       this.redoBytes -= this.estimateSnapshotBytes(removed);
     }

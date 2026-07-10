@@ -4,6 +4,7 @@
   import { toast } from '../stores/toast.svelte';
   import {
     LIMITS,
+    ResourceLimitError,
     SUPPORTED_IMAGE_EXTENSIONS,
     SUPPORTED_IMAGE_MIME_TYPES,
     getErrorMessage,
@@ -84,11 +85,15 @@
         toast.error(`Layer limit is ${LIMITS.maxLayers}. Remaining files were skipped.`);
         break;
       }
-      await loadDroppedFile(file);
+      const status = await loadDroppedFile(file);
+      if (status === 'resource-limit') {
+        toast.error('Import stopped to keep this document within the safe memory budget.');
+        break;
+      }
     }
   }
 
-  async function loadDroppedFile(file: File) {
+  async function loadDroppedFile(file: File): Promise<'loaded' | 'skipped' | 'resource-limit'> {
     try {
       if (isPsdFile(file)) {
         await editor.loadPsd(file);
@@ -98,8 +103,10 @@
         throw new Error('Unsupported file type.');
       }
       toast.success(`${file.name} loaded`);
+      return 'loaded';
     } catch (error) {
       toast.error(`Could not load ${file.name}: ${getErrorMessage(error)}`);
+      return error instanceof ResourceLimitError ? 'resource-limit' : 'skipped';
     }
   }
 
