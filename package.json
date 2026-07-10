@@ -32,6 +32,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "fixtures:release": "node scripts/generate-release-fixtures.mjs",
     "test": "vitest run",
     "test:watch": "vitest"
   },
