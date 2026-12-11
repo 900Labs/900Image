@@ -1,4 +1,4 @@
-import type { AdjustmentValues, BlendMode, Layer } from '../types';
+import type { AdjustmentValues, AdjustmentVersion, BlendMode, Layer } from '../types';
 import { BLEND_MODES } from '../types';
 import { createLayer, normalizeLayerName, updateThumbnail } from '../canvas/layer';
 import {
@@ -27,6 +27,7 @@ export interface ProjectLayerData {
   maskEnabled?: boolean;
   isAdjustment?: boolean;
   adjustmentValues?: AdjustmentValues | null;
+  adjustmentVersion?: AdjustmentVersion;
 }
 
 export interface ProjectFile {
@@ -38,9 +39,14 @@ export interface ProjectFile {
   savedAt: number;
 }
 
-const PROJECT_VERSION = 1;
+type ProjectVersion = 1 | 2;
+
 const PROJECT_DATA_URL_PREFIX = 'data:image/png;base64,';
 const MAX_ID_LENGTH = 120;
+
+function usesVersionSensitiveControls(values: AdjustmentValues | null | undefined): boolean {
+  return !!values && (values.highlights !== 0 || values.shadows !== 0 || values.vibrance !== 0);
+}
 
 export async function exportProject(
   layers: Layer[],
@@ -51,9 +57,13 @@ export async function exportProject(
   validateCanvasSize(width, height, 'Project canvas');
   validateLayerCount(layers.length);
 
+  const version: ProjectVersion = layers.some((layer) =>
+    layer.isAdjustment && layer.adjustmentVersion === 2 && usesVersionSensitiveControls(layer.adjustmentValues),
+  ) ? 2 : 1;
   const layerData: ProjectLayerData[] = [];
   for (const layer of layers) {
     const name = normalizeLayerName(layer.name);
+    const adjustmentVersion = layer.isAdjustment ? readAdjustmentVersion(layer.adjustmentVersion, name) : undefined;
     validateCanvasSize(layer.width, layer.height, `Layer "${name}"`);
     const dataUrl = canvasToPngDataUrl(layer.canvas);
     const maskDataUrl = layer.mask ? canvasToPngDataUrl(layer.mask) : null;
@@ -72,11 +82,12 @@ export async function exportProject(
       maskEnabled: layer.maskEnabled,
       isAdjustment: layer.isAdjustment,
       adjustmentValues: layer.adjustmentValues ? { ...layer.adjustmentValues } : null,
+      ...(version === 2 && adjustmentVersion !== undefined ? { adjustmentVersion } : {}),
     });
   }
 
   return {
-    version: PROJECT_VERSION,
+    version,
     canvasWidth: width,
     canvasHeight: height,
     activeLayerId,
@@ -104,6 +115,9 @@ export async function importProject(project: ProjectFile): Promise<{
     layer.id = ld.id;
     layer.isAdjustment = ld.isAdjustment === true;
     layer.adjustmentValues = ld.adjustmentValues ? { ...ld.adjustmentValues } : null;
+    // Keep v1 file data field-free and infer its rendering behavior on the editor layer only.
+    layer.adjustmentVersion = ld.adjustmentVersion ??
+      (layer.isAdjustment && usesVersionSensitiveControls(ld.adjustmentValues) ? 1 : 2);
 
     if (ld.maskDataUrl) {
       const maskImg = await loadProjectImage(ld.maskDataUrl);
@@ -162,8 +176,9 @@ export async function loadProjectFile(file: File): Promise<ProjectFile> {
 export function validateProjectFile(project: unknown): ProjectFile {
   if (!isRecord(project)) throw new UserFacingError('Invalid project file.');
 
-  if (project.version !== PROJECT_VERSION) {
-    throw new UserFacingError(`Unsupported project version. Expected version ${PROJECT_VERSION}.`);
+  const version = project.version;
+  if (version !== 1 && version !== 2) {
+    throw new UserFacingError('Unsupported project version. Expected version 1 or 2.');
   }
 
   const canvasWidth = readPositiveInteger(project.canvasWidth, 'Project width');
@@ -173,7 +188,7 @@ export function validateProjectFile(project: unknown): ProjectFile {
   if (!Array.isArray(project.layers)) throw new UserFacingError('Project layers are invalid.');
   validateLayerCount(project.layers.length);
 
-  const layers = project.layers.map((layer, index) => validateProjectLayer(layer, index));
+  const layers = project.layers.map((layer, index) => validateProjectLayer(layer, index, version));
   let decodedBytes = 0;
   let effectiveAdjustmentLayers = 0;
   for (const layer of layers) {
@@ -205,7 +220,7 @@ export function validateProjectFile(project: unknown): ProjectFile {
     : Date.now();
 
   return {
-    version: PROJECT_VERSION,
+    version,
     canvasWidth,
     canvasHeight,
     activeLayerId,
@@ -214,13 +229,18 @@ export function validateProjectFile(project: unknown): ProjectFile {
   };
 }
 
-function validateProjectLayer(layer: unknown, index: number): ProjectLayerData {
+function validateProjectLayer(layer: unknown, index: number, version: ProjectVersion): ProjectLayerData {
   if (!isRecord(layer)) throw new UserFacingError(`Layer ${index + 1} is invalid.`);
 
   const id = readLimitedString(layer.id, `Layer ${index + 1} id`, MAX_ID_LENGTH);
   // Older saves could contain an empty or overlong name written by the editor.
   if (typeof layer.name !== 'string') throw new UserFacingError(`Layer ${index + 1} name is invalid.`);
   const name = normalizeLayerName(layer.name);
+  const isAdjustment = layer.isAdjustment === true;
+  const adjustmentVersion = version === 2 && isAdjustment ? readAdjustmentVersion(layer.adjustmentVersion, name) : undefined;
+  if (adjustmentVersion === undefined && 'adjustmentVersion' in layer) {
+    throw new UserFacingError(`Layer "${name}" adjustment version is invalid.`);
+  }
   const width = readPositiveInteger(layer.width, `Layer "${name}" width`);
   const height = readPositiveInteger(layer.height, `Layer "${name}" height`);
   validateCanvasSize(width, height, `Layer "${name}"`);
@@ -255,9 +275,15 @@ function validateProjectLayer(layer: unknown, index: number): ProjectLayerData {
     blendMode,
     maskDataUrl,
     maskEnabled: layer.maskEnabled === true,
-    isAdjustment: layer.isAdjustment === true,
+    isAdjustment,
     adjustmentValues,
+    ...(adjustmentVersion !== undefined ? { adjustmentVersion } : {}),
   };
+}
+
+function readAdjustmentVersion(value: unknown, layerName: string): AdjustmentVersion {
+  if (value === 1 || value === 2) return value;
+  throw new UserFacingError(`Layer "${layerName}" adjustment version is invalid.`);
 }
 
 function canvasToPngDataUrl(canvas: HTMLCanvasElement): string {

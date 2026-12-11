@@ -56,7 +56,7 @@ Your images never leave your browser. 900Image has no server component and makes
 - 12 blend modes (normal, multiply, screen, overlay, darken, lighten, color-dodge, color-burn, hard-light, soft-light, difference, exclusion)
 - Per-layer opacity, visibility toggle, and blend mode
 - **Layer masks** — Select **Paint mask** and use **Hide** or **Reveal** without changing the image pixels
-- **Adjustment layers** — Non-destructive adjustments that affect all layers below; re-editable at any time
+- **Adjustment layers** — Edit the underlying image without changing its source pixels. [Older projects](docs/user-guide.md#adjust-light-and-color) keep their original appearance.
 - Merge down with mask and opacity compositing, or flatten all layers
 - Layer thumbnails with live updates
 
@@ -77,7 +77,7 @@ Your images never leave your browser. 900Image has no server component and makes
 ### Adjustments (Destructive + Non-Destructive)
 - Brightness, contrast, saturation
 - Hue, temperature, vibrance, exposure
-- Highlights, shadows
+- Highlights and shadows with signed controls for bright and dark areas
 - Live preview with commit/reset
 
 ### Filters
@@ -175,6 +175,7 @@ npx playwright install chromium
 npm run test:browser -- chromium
 npm run test:recovery -- chromium
 npm run test:layers -- chromium
+npm run test:adjustments -- chromium
 npm run test:input -- chromium
 npm run test:upgrade -- chromium
 ```
@@ -228,7 +229,7 @@ Designed for older hardware and low-bandwidth environments:
 
 - No virtual DOM runtime (Svelte 5 compiles to direct DOM updates)
 - Canvas 2D API (works on any GPU/driver, no WebGL required)
-- The main editor script is about 100 kB gzipped. The optional PSD parser adds about 84 kB gzipped.
+- The main editor script is about 102 kB gzipped. The optional PSD parser adds about 84 kB gzipped.
 - Editing runs locally. The service worker caches static assets and checks for app updates.
 - Resource guardrails protect lower-memory devices:
   - Maximum canvas/layer size: 8,192px per side and 16,000,000 total pixels

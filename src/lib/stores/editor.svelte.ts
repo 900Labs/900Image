@@ -1,4 +1,4 @@
-import type { Layer, ToolType, AdjustmentValues, Rect, ShapeMode, Point } from '../types';
+import type { Layer, ToolType, AdjustmentValues, AdjustmentVersion, Rect, ShapeMode, Point } from '../types';
 import { createLayer, duplicateLayer, updateThumbnail, addMask, normalizeLayerName, removeMask, toggleMask } from '../canvas/layer';
 import { renderComposite, flattenToCanvas } from '../canvas/renderer';
 import { Viewport } from '../canvas/viewport';
@@ -36,6 +36,7 @@ interface LayerSnapshot {
   maskData: ImageData | null;
   maskEnabled: boolean;
   isAdjustment: boolean;
+  adjustmentVersion: AdjustmentVersion;
   adjustmentValues: AdjustmentValues | null;
 }
 
@@ -362,6 +363,15 @@ class EditorStore {
     validateAdjustmentWork(this.width, this.height, effectiveAdjustmentLayers);
     this.pushHistory();
     layer.adjustmentValues = { ...values };
+    this.layers = [...this.layers];
+    this.triggerRender();
+  }
+
+  upgradeAdjustmentLayer(id: string): void {
+    const layer = this.layers.find((candidate) => candidate.id === id);
+    if (!layer || !layer.isAdjustment || layer.adjustmentVersion === 2) return;
+    this.pushHistory();
+    layer.adjustmentVersion = 2;
     this.layers = [...this.layers];
     this.triggerRender();
   }
@@ -1302,13 +1312,14 @@ class EditorStore {
     }
   }
 
-  async saveProject(): Promise<void> {
+  async saveProject(): Promise<number> {
     if (this.isDocumentEditPending) throw new Error(i18n.t('autosave.finishEdit'));
     const version = this.changeVersion;
     const document = this.documentVersion;
     const project = await exportProject(this.layers, this.width, this.height, this.activeLayerId);
     downloadProject(project);
     if (version === this.changeVersion && document === this.documentVersion) this.isDirty = false;
+    return project.version;
   }
 
   async loadProject(file: File): Promise<void> {
@@ -1417,6 +1428,7 @@ class EditorStore {
         maskData: l.maskCtx ? l.maskCtx.getImageData(0, 0, l.width, l.height) : null,
         maskEnabled: l.maskEnabled,
         isAdjustment: l.isAdjustment,
+        adjustmentVersion: l.adjustmentVersion,
         adjustmentValues: l.adjustmentValues ? { ...l.adjustmentValues } : null,
       })),
       activeLayerId: this.activeLayerId,
@@ -1481,6 +1493,7 @@ class EditorStore {
         layer.maskCtx?.putImageData(s.maskData, 0, 0);
         layer.maskEnabled = s.maskEnabled;
       }
+      layer.adjustmentVersion = s.adjustmentVersion;
       if (s.isAdjustment) {
         layer.isAdjustment = true;
         layer.adjustmentValues = s.adjustmentValues ? { ...s.adjustmentValues } : null;
@@ -1591,6 +1604,7 @@ class EditorStore {
     target.visible = source.visible;
     target.blendMode = source.blendMode;
     target.isAdjustment = source.isAdjustment;
+    target.adjustmentVersion = source.adjustmentVersion;
     target.adjustmentValues = source.adjustmentValues ? { ...source.adjustmentValues } : null;
     target.maskEnabled = source.maskEnabled;
     target.revision = source.revision + 1;

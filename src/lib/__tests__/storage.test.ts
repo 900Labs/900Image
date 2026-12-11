@@ -68,6 +68,30 @@ afterEach(() => {
 });
 
 describe('IndexedDB recovery', () => {
+  it('recovers mixed rendering versions without promoting an older project or listing an invalid copy', async () => {
+    const old = project(100);
+    const layer = {
+      ...old.layers[0], id: 'legacy', isAdjustment: true,
+      adjustmentValues: {
+        brightness: 0, contrast: 0, saturation: 0, hue: 0, temperature: 0, vibrance: 100,
+        exposure: 0, highlights: -1, shadows: -1,
+      },
+    };
+    old.layers.push(layer);
+    const mixed = project(200);
+    mixed.version = 2;
+    mixed.layers.push({ ...layer, adjustmentVersion: 1 }, { ...layer, id: 'updated', adjustmentVersion: 2 });
+    await writeRaw([['autosave', old], ['autosave:invalid', { ...old, version: 2 }]]);
+    expect(await storage.saveAutosave(mixed, 'autosave:mixed')).toBe(true);
+    expect((await storage.listAutosaves()).map(entry => entry.key)).toEqual(['autosave:mixed', 'autosave']);
+    await expect(storage.loadAutosave('autosave:mixed', 200)).resolves.toMatchObject(mixed);
+    const original = await storage.loadAutosave('autosave', 100);
+    expect(original).toMatchObject(old);
+    expect(original?.layers[1]).not.toHaveProperty('adjustmentVersion');
+    await expect(storage.loadAutosave('autosave:invalid')).resolves.toBeNull();
+    expect(await readRaw('autosave')).toEqual(old);
+  });
+
   it('lists separate session entries newest first and loads the requested project only', async () => {
     await expect(storage.listAutosaves()).resolves.toEqual([]);
     const first = project(100, 'First session');

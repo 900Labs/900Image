@@ -85,7 +85,7 @@ export function renderComposite(
       }
 
       const imageData = tmpCtx.getImageData(0, 0, width, height);
-      const adjusted = applyAdjustments(imageData, adjValues);
+      const adjusted = applyAdjustments(imageData, adjValues, layer.adjustmentVersion);
       tmpCtx.putImageData(adjusted, 0, 0);
 
       ctx.save();

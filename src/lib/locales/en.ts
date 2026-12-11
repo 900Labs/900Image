@@ -91,6 +91,9 @@ export const en: Record<string, string> = {
   'adjustments.reset': 'Reset',
   'adjustments.commit': 'Apply',
   'adjustments.advanced': 'Advanced',
+  'adjustments.originalControls': 'This layer uses the original behavior for {highlights}, {shadows} and {vibrance} to preserve the image’s appearance.',
+  'adjustments.updateControls': 'Update controls',
+  'adjustments.updateHint': 'Updating may change the image’s appearance. Use Undo to go back.',
 
   // Filters
   'filters.title': 'Filters',
@@ -175,6 +178,7 @@ export const en: Record<string, string> = {
   'imageInfo.visibleLayers': 'Visible layers',
 
   // Toast messages
+  'toast.projectSavedV2': 'Version 2 download started. Older editors cannot open projects with updated controls.',
   'toast.projectSaved': 'Project saved successfully',
   'toast.projectLoaded': 'Project loaded successfully',
   'toast.saveFailed': 'Failed to save project',

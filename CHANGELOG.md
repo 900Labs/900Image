@@ -15,11 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A layered PSD fixture, production browser checks, screenshots, a [user guide](docs/user-guide.md) and [deployment instructions](docs/deployment.md).
 
 ### Changed
+- Project files use version 2 when an adjustment layer needs the updated Highlights, Shadows or Vibrance controls. Older builds can still open version 1 saves. See [project compatibility](docs/user-guide.md#adjust-light-and-color).
 - Gaussian Blur and Sharpen use a worker for larger layers when available.
 - Seven languages now cover editor settings, dialogs, tooltips and app diagnostics.
 - Updated the build and test toolchain while retaining the supported Node.js versions and browser targets.
 
 ### Fixed
+- Highlights and Shadows now change gradually in either direction around zero. Increasing Vibrance boosts muted colors. Existing adjustment layers keep their original appearance until you choose **Update controls**.
 - Restoring or discarding a recovery copy checks for newer edits from another tab. Starting fresh leaves other copies intact.
 - Merge Down respects masks and opacity and blocks combinations that depend on the layers below. Active-layer resizing preserves the layer's aspect ratio.
 - Print starts after the popup image loads under the app's content security policy. Keyboard layer rename restores focus on Enter or Escape.

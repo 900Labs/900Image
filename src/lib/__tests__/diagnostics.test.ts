@@ -54,7 +54,9 @@ describe('utility error localization', () => {
   it('localizes numbered project fields and its expected version', () => {
     i18n.setLocale('es');
     const versionError = catchError(() => validateProjectFile({ version: 5 }));
-    expect(getErrorMessage(versionError)).toBe('La versión del proyecto no es compatible. Se esperaba la versión 1.');
+    expect(getErrorMessage(versionError)).toBe('La versión del proyecto no es compatible. Se esperaba la versión 1 o 2.');
+    expect(getErrorMessage(new UserFacingError('Layer "Warm" adjustment version is invalid.')))
+      .toBe('Capa "Warm" · ajuste · versión: valor no válido.');
 
     const nameError = catchError(() => validateProjectFile({
       version: 1,

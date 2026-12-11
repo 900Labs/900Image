@@ -13,6 +13,7 @@ npm run fixtures:release
 npx playwright install chromium firefox webkit
 npm run test:browser -- chromium firefox webkit
 npm run test:layers -- chromium firefox webkit
+npm run test:adjustments -- chromium firefox webkit
 npm run test:recovery -- chromium
 npm run test:input -- chromium
 npm run test:upgrade -- chromium
@@ -30,6 +31,7 @@ Run `npm audit --omit=dev` only when you are comfortable sending dependency meta
 - Confirm a project file containing an external layer URL is rejected before any network request is made.
 - Verify undo/redo for brush, eraser, move, shape, crop, resize, rotate, layer settings, filters, and adjustments.
 - Verify save/load preserves layers, masks, and adjustment-layer metadata.
+- Compare a saved version 1 adjustment project before and after reopening. Update one layer, undo, redo, save and recover the mixed version 2 project. Check that the older editor rejects version 2 without replacing its open document.
 - Edit two projects in separate tabs and reopen both. Discard one recovery copy and check that the other survives. Check the warning before leaving or replacing unsaved work.
 - In an existing installation, verify that an upgrade preserves earlier recovery copies. Try a network interruption, a retry and an offline restart.
 - Check PNG, JPEG, WebP and print. Verify that unsupported WebP export is disabled and no mislabeled file downloads.

@@ -85,6 +85,9 @@ export const hi: Record<string, string> = {
   'adjustments.reset': 'रीसेट',
   'adjustments.commit': 'लागू करें',
   'adjustments.advanced': 'उन्नत सेटिंग',
+  'adjustments.originalControls': 'छवि का स्वरूप बनाए रखने के लिए इस परत में {highlights}, {shadows} और {vibrance} का मूल व्यवहार इस्तेमाल होता है।',
+  'adjustments.updateControls': 'कंट्रोल अपडेट करें',
+  'adjustments.updateHint': 'अपडेट से छवि का स्वरूप बदल सकता है। पहले की स्थिति में लौटने के लिए पूर्ववत करें।',
 
   'filters.title': 'फ़िल्टर',
   'filters.grayscale': 'ग्रेस्केल',
@@ -162,6 +165,7 @@ export const hi: Record<string, string> = {
   'imageInfo.short': 'जानकारी',
   'imageInfo.visibleLayers': 'दिख रही परतें',
 
+  'toast.projectSavedV2': 'संस्करण 2 का डाउनलोड शुरू हुआ। अपडेट किए गए नियंत्रणों वाले प्रोजेक्ट पुराने संपादकों में नहीं खुलते।',
   'toast.projectSaved': 'परियोजना सफलतापूर्वक सहेजी गई',
   'toast.projectLoaded': 'परियोजना सफलतापूर्वक लोड हुई',
   'toast.saveFailed': 'परियोजना सहेने में विफल',

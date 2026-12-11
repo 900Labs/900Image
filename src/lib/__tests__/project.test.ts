@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createLayer } from '../canvas/layer';
 import { editor } from '../stores/editor.svelte';
+import type { AdjustmentValues, AdjustmentVersion } from '../types';
 import { downloadProject, exportProject, importProject, loadProjectFile, type ProjectFile, validateProjectFile } from '../utils/project';
 import { getErrorMessage, LIMITS } from '../utils/limits';
 import { i18n } from '../utils/i18n.svelte';
@@ -55,6 +57,19 @@ function validProject() {
 }
 
 const pngFixture = bytesToDataUrl(RASTER_FIXTURES[0].bytes, 'image/png');
+
+const neutralAdjustments: AdjustmentValues = {
+  brightness: 0, contrast: 0, saturation: 0, hue: 0, temperature: 0,
+  vibrance: 0, exposure: 0, highlights: 0, shadows: 0,
+};
+
+function stubProjectImages() {
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(pngFixture);
+  vi.stubGlobal('Image', class {
+    onload?: () => void;
+    set src(_url: string) { queueMicrotask(() => this.onload?.()); }
+  });
+}
 
 async function reloadEditorProject(): Promise<ProjectFile> {
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(pngFixture);
@@ -133,6 +148,77 @@ describe('project download size', () => {
     expect(getErrorMessage(oversizeDownload.mock.results[0].value)).toBe('Le fichier de projet est trop volumineux.');
     expect(createObjectURL).toHaveBeenCalledOnce();
     expect(click).toHaveBeenCalledOnce();
+  });
+});
+
+describe('project adjustment versions', () => {
+  it('imports only affected legacy adjustments as algorithm v1 and keeps the file compatible on resave', async () => {
+    stubProjectImages();
+    const project = validProject();
+    const [base] = project.layers;
+    const layers = [{ highlights: 12 }, { shadows: -25 }, { vibrance: 30 }, { brightness: 15 }, {}].map((values, i) => ({
+      ...base, id: `adjustment-${i}`, width: 2, height: 2, dataUrl: pngFixture,
+      isAdjustment: true, adjustmentValues: { ...neutralAdjustments, ...values },
+    }));
+    const data = { ...project, activeLayerId: layers[0].id, canvasWidth: 2, canvasHeight: 2, layers };
+    const validated = await loadProjectFile(new File([JSON.stringify(data)], 'legacy.json'));
+    expect(validated.layers.every((layer) => !('adjustmentVersion' in layer))).toBe(true);
+    expect(validateProjectFile(structuredClone(validated))).toEqual(validated);
+
+    const imported = await importProject(validated);
+    expect(imported.layers.map((layer) => layer.adjustmentVersion)).toEqual([1, 1, 1, 2, 2]);
+    expect(imported.layers.map((layer) => layer.adjustmentValues)).toEqual(layers.map((layer) => layer.adjustmentValues));
+    const saved = await exportProject(imported.layers, 2, 2, imported.activeLayerId);
+    expect(saved.version).toBe(1);
+    expect(saved.layers.every((layer) => !('adjustmentVersion' in layer))).toBe(true);
+    expect((await importProject(saved)).layers.map((layer) => layer.adjustmentVersion)).toEqual([1, 1, 1, 2, 2]);
+  });
+
+  it.each(['highlights', 'shadows', 'vibrance'] as const)('round-trips a mixed v2 project with a hidden %s adjustment', async (control) => {
+    stubProjectImages();
+    const makeAdjustment = (adjustmentVersion: AdjustmentVersion, values: Partial<AdjustmentValues>) => {
+      const layer = createLayer(2, 2);
+      layer.isAdjustment = true;
+      layer.adjustmentValues = { ...neutralAdjustments, ...values };
+      layer.adjustmentVersion = adjustmentVersion;
+      return layer;
+    };
+    const raster = createLayer(2, 2);
+    const legacy = makeAdjustment(1, { highlights: 15 });
+    const modern = makeAdjustment(2, { [control]: 25 });
+    const neutral = makeAdjustment(2, { brightness: -15 });
+    const legacyNeutral = makeAdjustment(1, { contrast: 10 });
+    modern.visible = false;
+
+    const saved = await exportProject([raster, legacy, modern, neutral, legacyNeutral], 2, 2, raster.id);
+    expect(saved.version).toBe(2);
+    expect(saved.layers[0]).not.toHaveProperty('adjustmentVersion');
+    expect(saved.layers.map((layer) => layer.adjustmentVersion)).toEqual([undefined, 1, 2, 2, 1]);
+    const validated = await loadProjectFile(new File([JSON.stringify(saved)], 'mixed.json'));
+    expect(validateProjectFile(structuredClone(validated))).toEqual(validated);
+    const imported = await importProject(validated);
+    expect(imported.layers.map((layer) => layer.adjustmentVersion)).toEqual([2, 1, 2, 2, 1]);
+    expect(imported.layers[2]).toMatchObject({ visible: false, adjustmentValues: { [control]: 25 } });
+  });
+
+  it.each([
+    [1, false, { adjustmentVersion: 1 }],
+    [1, true, { adjustmentVersion: 2 }],
+    [1, true, { adjustmentVersion: undefined }],
+    [2, false, { adjustmentVersion: 2 }],
+    [2, true, {}],
+    [2, true, { adjustmentVersion: null }],
+    [2, true, { adjustmentVersion: '2' }],
+    [2, true, { adjustmentVersion: 3 }],
+  ] as const)('rejects invalid algorithm data in v%i (adjustment=%s, data=%j)', (version, isAdjustment, fields) => {
+    const project = validProject();
+    const [base] = project.layers;
+    expect(() => validateProjectFile({ ...project, version, layers: [{ ...base, isAdjustment, ...fields }] }))
+      .toThrow('Layer "Layer 1" adjustment version is invalid.');
+  });
+
+  it.each([0, 3, '2', undefined])('rejects unsupported project version %j', (version) => {
+    expect(() => validateProjectFile({ ...validProject(), version })).toThrow('Unsupported project version. Expected version 1 or 2.');
   });
 });
 
@@ -247,13 +333,14 @@ describe('project validation', () => {
     expect(() => validateProjectFile(project)).toThrow(/decoded image memory/);
   });
 
-  it('rejects adjustment stacks beyond the aggregate render-work limit', () => {
+  it.each([1, 2])('rejects v%i adjustment stacks beyond the aggregate render-work limit', (version) => {
     const project = validProject() as ReturnType<typeof validProject> & {
       layers: Array<ReturnType<typeof validProject>['layers'][number] & {
         isAdjustment?: boolean;
         adjustmentValues?: Record<string, number>;
       }>;
     };
+    project.version = version;
     project.canvasWidth = 4_000;
     project.canvasHeight = 4_000;
     project.layers = Array.from({ length: 4 }, (_, index) => ({
@@ -264,6 +351,7 @@ describe('project validation', () => {
       height: 4_000,
       dataUrl: pngDataUrl(4_000, 4_000),
       isAdjustment: true,
+      ...(version === 2 ? { adjustmentVersion: 2 } : {}),
       adjustmentValues: {
         brightness: 1,
         contrast: 0,

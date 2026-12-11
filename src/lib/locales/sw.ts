@@ -85,6 +85,9 @@ export const sw: Record<string, string> = {
   'adjustments.reset': 'Rejesha mipangilio',
   'adjustments.commit': 'Tumia',
   'adjustments.advanced': 'Mipangilio ya kina',
+  'adjustments.originalControls': 'Tabaka hili linatumia tabia ya awali ya vidhibiti vya {highlights}, {shadows} na {vibrance} ili kudumisha mwonekano wa picha.',
+  'adjustments.updateControls': 'Sasisha vidhibiti',
+  'adjustments.updateHint': 'Kusasisha kunaweza kubadili mwonekano wa picha. Tumia Rudisha kurudi kwenye hali ya awali.',
 
   'filters.title': 'Vichujio',
   'filters.grayscale': 'Viwango vya kijivu',
@@ -162,6 +165,7 @@ export const sw: Record<string, string> = {
   'imageInfo.short': 'Maelezo',
   'imageInfo.visibleLayers': 'Tabaka zinazoonekana',
 
+  'toast.projectSavedV2': 'Upakuaji wa toleo la 2 umeanza. Vihariri vya zamani haviwezi kufungua miradi yenye vidhibiti vilivyosasishwa.',
   'toast.projectSaved': 'Mradi umehifadhiwa kwa mafanikio',
   'toast.projectLoaded': 'Mradi umepakiwa kwa mafanikio',
   'toast.saveFailed': 'Imeshindwa kuhifadhi mradi',

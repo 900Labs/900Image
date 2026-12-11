@@ -85,6 +85,9 @@ export const ar: Record<string, string> = {
   'adjustments.reset': 'إعادة تعيين',
   'adjustments.commit': 'تطبيق',
   'adjustments.advanced': 'إعدادات متقدمة',
+  'adjustments.originalControls': 'تحتفظ هذه الطبقة بالسلوك الأصلي لإعدادات {highlights} و{shadows} و{vibrance} للحفاظ على مظهر الصورة.',
+  'adjustments.updateControls': 'تحديث عناصر التحكم',
+  'adjustments.updateHint': 'قد يؤدي التحديث إلى تغيير مظهر الصورة. استخدم «تراجع» للعودة إلى الحالة السابقة.',
 
   'filters.title': 'مرشحات',
   'filters.grayscale': 'تدرج رمادي',
@@ -162,6 +165,7 @@ export const ar: Record<string, string> = {
   'imageInfo.short': 'معلومات',
   'imageInfo.visibleLayers': 'الطبقات المرئية',
 
+  'toast.projectSavedV2': 'بدأ تنزيل الإصدار 2. لا تستطيع الإصدارات القديمة من المحرر فتح المشاريع التي تستخدم عناصر التحكم المحدّثة.',
   'toast.projectSaved': 'تم حفظ المشروع بنجاح',
   'toast.projectLoaded': 'تم تحميل المشروع بنجاح',
   'toast.saveFailed': 'فشل حفظ المشروع',

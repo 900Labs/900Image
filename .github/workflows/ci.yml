@@ -51,6 +51,7 @@ jobs:
       - run: npm run test:browser -- ${{ matrix.browser }}
       - run: npm run test:recovery -- ${{ matrix.browser }}
       - run: npm run test:layers -- ${{ matrix.browser }}
+      - run: npm run test:adjustments -- ${{ matrix.browser }}
       - if: matrix.browser == 'chromium'
         run: npm run test:input -- chromium
       - if: matrix.browser == 'chromium'
