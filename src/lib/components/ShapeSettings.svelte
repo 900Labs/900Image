@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { i18n } from '../utils/i18n.svelte';
   import { editor } from '../stores/editor.svelte';
   import type { ShapeMode } from '../types';
 
@@ -31,12 +32,12 @@
 
 <div class="border-t border-surface-lighter">
   <div class="px-3 py-2">
-    <span class="text-xs font-semibold uppercase tracking-wide text-gray-500">Shape</span>
+    <span class="text-xs font-semibold uppercase tracking-wide text-gray-500">{i18n.t('shape.title')}</span>
   </div>
   <div class="px-3 pb-3 space-y-3">
     <div>
       <span class="text-xs text-gray-500 flex items-center justify-between mb-1">
-        <span>Color</span>
+        <span>{i18n.t('brush.color')}</span>
         <span class="font-mono">{editor.brushColor}</span>
       </span>
       <div class="flex items-center gap-2 mt-1">
@@ -44,7 +45,7 @@
           type="color"
           value={editor.brushColor}
           oninput={onColorInput}
-          aria-label="Shape color"
+          aria-label={i18n.t('shape.color')}
           class="w-10 h-8 rounded cursor-pointer bg-transparent border border-surface-lighter"
         />
         <div class="grid grid-cols-6 gap-1 flex-1">
@@ -61,20 +62,21 @@
     </div>
 
     <div>
-      <span class="text-xs text-gray-500 mb-1 block">Mode</span>
+      <span class="text-xs text-gray-500 mb-1 block">{i18n.t('shape.mode')}</span>
       <select
         class="w-full bg-surface-dark text-xs px-2 py-1 rounded outline-none"
         value={editor.shapeMode}
+        aria-label={i18n.t('shape.mode')}
         onchange={onModeChange}
       >
-        <option value="stroke">Stroke (outline)</option>
-        <option value="fill">Fill (solid)</option>
+        <option value="stroke">{i18n.t('shape.stroke')}</option>
+        <option value="fill">{i18n.t('shape.fill')}</option>
       </select>
     </div>
 
     <div>
       <label class="text-xs text-gray-500 flex items-center justify-between mb-1">
-        <span>Stroke Width</span>
+        <span>{i18n.t('shape.strokeWidth')}</span>
         <span>{editor.shapeStrokeWidth}px</span>
         <input
           type="range"
@@ -90,7 +92,7 @@
     {#if editor.tool === 'rectangle'}
       <div>
         <label class="text-xs text-gray-500 flex items-center justify-between mb-1">
-          <span>Corner Radius</span>
+          <span>{i18n.t('shape.cornerRadius')}</span>
           <span>{editor.shapeCornerRadius}px</span>
           <input
             type="range"
@@ -104,6 +106,6 @@
       </div>
     {/if}
 
-    <p class="text-xs text-gray-600">Click and drag on the canvas to draw. Hold Shift to constrain.</p>
+    <p class="text-xs text-gray-600">{i18n.t('shape.hint')}</p>
   </div>
 </div>

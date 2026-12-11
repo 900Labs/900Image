@@ -1,0 +1,168 @@
+import { IDBDatabase, IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ProjectFile } from '../utils/project';
+import { bytesToDataUrl, RASTER_FIXTURES } from './binary-fixtures';
+
+let factory: IDBFactory;
+let storage: typeof import('../utils/storage');
+
+const png = bytesToDataUrl(RASTER_FIXTURES[0].bytes, 'image/png');
+
+function project(savedAt: number, name = 'Layer 1'): ProjectFile {
+  return {
+    version: 1, savedAt, canvasWidth: 2, canvasHeight: 2, activeLayerId: 'layer-1',
+    layers: [{
+      id: 'layer-1', name, dataUrl: png, width: 2, height: 2,
+      x: 0, y: 0, opacity: 1, visible: true, blendMode: 'normal',
+    }],
+  };
+}
+
+function openExistingDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = factory.open('900image', 1);
+    request.onupgradeneeded = () => { request.result.createObjectStore('projects'); };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function writeRaw(records: [string, unknown][]): Promise<void> {
+  const db = await openExistingDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('projects', 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+      for (const [key, value] of records) tx.objectStore('projects').put(value, key);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function readRaw(key: string): Promise<unknown> {
+  const db = await openExistingDatabase();
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = db.transaction('projects').objectStore('projects').get(key);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+beforeEach(async () => {
+  factory = new IDBFactory();
+  vi.stubGlobal('indexedDB', factory);
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+  vi.resetModules();
+  storage = await import('../utils/storage');
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('IndexedDB recovery', () => {
+  it('lists separate session entries newest first and loads the requested project only', async () => {
+    await expect(storage.listAutosaves()).resolves.toEqual([]);
+    const first = project(100, 'First session');
+    const second = project(200, 'Second session');
+    await expect(Promise.all([
+      storage.saveAutosave(first, 'autosave:first'),
+      storage.saveAutosave(second, 'autosave:second'),
+    ])).resolves.toEqual([true, true]);
+
+    await expect(storage.listAutosaves()).resolves.toEqual([
+      { key: 'autosave:second', savedAt: 200, canvasWidth: 2, canvasHeight: 2, layerCount: 1 },
+      { key: 'autosave:first', savedAt: 100, canvasWidth: 2, canvasHeight: 2, layerCount: 1 },
+    ]);
+    await expect(storage.loadAutosave('autosave:first', 100)).resolves.toMatchObject(first);
+    await expect(storage.loadAutosave('autosave:second', 200)).resolves.toMatchObject(second);
+    await expect(storage.loadAutosave()).resolves.toBeNull();
+  });
+
+  it('keeps the legacy record and skips unrelated or corrupt records without deleting them', async () => {
+    const legacy = project(100, '');
+    const corrupt = project(200);
+    corrupt.layers[0].dataUrl = 'https://example.com/image.png';
+    const noTimestamp = { ...project(300), savedAt: undefined };
+    await writeRaw([
+      ['autosave', legacy], ['autosave:corrupt', corrupt], ['autosave:date', noTimestamp],
+      ['autosave:', project(400)], ['autosave-other', project(500)], ['manual-project', project(600)],
+    ]);
+
+    await expect(storage.listAutosaves()).resolves.toEqual([
+      { key: 'autosave', savedAt: 100, canvasWidth: 2, canvasHeight: 2, layerCount: 1 },
+    ]);
+    await expect(storage.loadAutosave()).resolves.toMatchObject({ layers: [{ name: 'Layer' }], savedAt: 100 });
+    await expect(storage.loadAutosave('autosave:corrupt')).resolves.toBeNull();
+    await expect(storage.loadAutosave('autosave:date')).resolves.toBeNull();
+    await expect(readRaw('autosave')).resolves.toEqual(legacy);
+    await expect(readRaw('autosave:corrupt')).resolves.toEqual(corrupt);
+
+    await expect(storage.clearAutosave('autosave', 100)).resolves.toBe(true);
+    await expect(readRaw('autosave')).resolves.toBeUndefined();
+    await expect(readRaw('manual-project')).resolves.toEqual(project(600));
+  });
+
+  it('discards exactly the listed version after another connection writes a newer snapshot', async () => {
+    await storage.saveAutosave(project(100), 'autosave:first');
+    await storage.saveAutosave(project(200), 'autosave:second');
+    const newer = project(300, 'Newer');
+    await writeRaw([['autosave:first', newer]]);
+
+    await expect(storage.loadAutosave('autosave:first', 100)).resolves.toBeNull();
+    await expect(storage.clearAutosave('autosave:first', 100)).resolves.toBe(false);
+    await expect(readRaw('autosave:first')).resolves.toEqual(newer);
+    await expect(storage.clearAutosave('autosave:first', 300)).resolves.toBe(true);
+    await expect(storage.clearAutosave('autosave:first', 300)).resolves.toBe(false);
+    await expect(storage.loadAutosave('autosave:second', 200)).resolves.toMatchObject(project(200));
+  });
+
+  it('conditionally saves only if the expected record is still current', async () => {
+    const key = 'autosave:existing';
+    await expect(storage.saveAutosave(project(200), key, 100)).resolves.toBe(false);
+    await expect(storage.saveAutosave(project(100), key)).resolves.toBe(true);
+    const updater = storage.saveAutosave(project(200, 'First writer'), key, 100);
+    const staleWriter = storage.saveAutosave(project(300, 'Stale writer'), key, 100);
+    await expect(Promise.all([updater, staleWriter])).resolves.toEqual([true, false]);
+    await expect(storage.loadAutosave(key, 200)).resolves.toMatchObject({ layers: [{ name: 'First writer' }] });
+  });
+
+  it('surfaces a listing failure and retries an unsuccessful database open', async () => {
+    const open = vi.spyOn(factory, 'open').mockImplementationOnce(() => { throw new Error('IndexedDB unavailable'); });
+    await expect(storage.listAutosaves()).rejects.toThrow('IndexedDB unavailable');
+    await expect(storage.saveAutosave(project(100), 'autosave:retry')).resolves.toBe(true);
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it('settles aborted reads and writes without discarding the previous snapshot', async () => {
+    const key = 'autosave:existing';
+    await expect(storage.saveAutosave(project(100), key)).resolves.toBe(true);
+    const transaction = IDBDatabase.prototype.transaction;
+    let abortNext = false;
+    vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (this: IDBDatabase, ...args) {
+      const tx = transaction.apply(this, args);
+      if (abortNext) {
+        abortNext = false;
+        queueMicrotask(() => tx.abort());
+      }
+      return tx;
+    });
+
+    abortNext = true;
+    await expect(storage.saveAutosave(project(200), key)).resolves.toBe(false);
+    abortNext = true;
+    await expect(storage.clearAutosave(key, 100)).resolves.toBe(false);
+    abortNext = true;
+    await expect(storage.loadAutosave(key)).resolves.toBeNull();
+    abortNext = true;
+    await expect(storage.listAutosaves()).rejects.toBeInstanceOf(Error);
+    await expect(storage.loadAutosave(key, 100)).resolves.toMatchObject(project(100));
+  });
+});

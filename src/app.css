@@ -69,3 +69,68 @@ canvas {
   display: block;
   image-rendering: pixelated;
 }
+
+/* Keep keyboard focus visible, including on range inputs and icon buttons. */
+:focus-visible {
+  outline: 2px solid #89b4fa !important;
+  outline-offset: 2px;
+}
+
+.skip-link {
+  position: fixed;
+  inset-inline-start: 1rem;
+  top: 0.5rem;
+  z-index: 60;
+  padding: 0.75rem;
+  background: #181825;
+  transform: translateY(-160%);
+}
+.skip-link:focus { transform: none; }
+
+.editor-shell header > *,
+.editor-shell footer > *,
+#editor-panels > * { flex-shrink: 0; }
+
+#editor-panels {
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.panel-toggle {
+  min-height: 44px;
+  background: #181825;
+  border-block: 1px solid #45475a;
+}
+
+[role="dialog"] {
+  max-inline-size: calc(100vw - 1rem);
+  max-block-size: calc(100dvh - 1rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 767px) {
+  #editor-panels { height: min(32dvh, 18rem); }
+  #editor-panels.hidden-panel { display: none; }
+  .editor-shell header { padding-block: 0.25rem; }
+  .editor-shell header > :first-child { display: none; }
+  .editor-shell footer { padding-bottom: max(0.25rem, env(safe-area-inset-bottom)); }
+}
+
+@media (pointer: coarse), (max-width: 767px) {
+  button, select, [role="button"] {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  input:not([type="range"]):not([type="checkbox"]), select, textarea { font-size: 16px; }
+  input[type="range"] { margin-block: 14px; }
+  input[type="range"]::-webkit-slider-thumb { width: 24px; height: 24px; }
+  input[type="range"]::-moz-range-thumb { width: 24px; height: 24px; }
+}
+
+/* Keep secondary labels readable on the dark controls and inspector. */
+.editor-shell .text-gray-500,
+.editor-shell .text-gray-600,
+.editor-shell footer {
+  color: #a6adc8;
+}

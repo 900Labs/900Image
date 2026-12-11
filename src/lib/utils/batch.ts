@@ -1,7 +1,8 @@
-import { UserFacingError, getErrorMessage, validateCanvasSize, validateImageFile } from './limits';
+import { getErrorMessage, validateCanvasSize, validateImageFile } from './limits';
 import { loadImageFromFile } from './image';
+import { encodeCanvas, type CanvasImageFormat } from './canvas-encoder';
 
-export type BatchFormat = 'png' | 'jpeg' | 'webp';
+export type BatchFormat = CanvasImageFormat;
 
 export interface BatchOptions {
   resizeEnabled: boolean;
@@ -37,6 +38,7 @@ export const defaultBatchOptions: BatchOptions = {
 };
 
 export async function processImageFile(file: File, options: BatchOptions): Promise<BatchResult> {
+  const { format, quality } = options;
   try {
     validateImageFile(file);
     const img = await loadImageFromFile(file);
@@ -103,26 +105,13 @@ export async function processImageFile(file: File, options: BatchOptions): Promi
       ctx2.putImageData(imageData, 0, 0);
     }
 
-    const mimeType = options.format === 'png' ? 'image/png' : options.format === 'webp' ? 'image/webp' : 'image/jpeg';
-    const blob = await canvasToBlob(canvas, mimeType, options.quality / 100);
+    const blob = await encodeCanvas(canvas, format, quality);
 
     const baseName = file.name.replace(/\.[^/.]+$/, '');
-    return { filename: `${baseName}.${options.format}`, blob, success: true };
+    return { filename: `${baseName}.${format}`, blob, success: true };
   } catch (err) {
     return { filename: file.name, blob: new Blob([]), success: false, error: getErrorMessage(err) };
   }
-}
-
-function canvasToBlob(canvas: HTMLCanvasElement, mime: string, quality?: number): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (!blob) {
-        reject(new UserFacingError('The browser could not encode this image.'));
-        return;
-      }
-      resolve(blob);
-    }, mime, quality);
-  });
 }
 
 function clamp(v: number): number {

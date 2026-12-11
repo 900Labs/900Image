@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { i18n } from '../utils/i18n.svelte';
   import { editor } from '../stores/editor.svelte';
   import { onMount } from 'svelte';
 
@@ -77,7 +78,7 @@
 </script>
 
 {#if editor.hasImage}
-  <div class="absolute top-3 right-3 z-10 bg-surface-dark/90 border border-surface-lighter rounded-lg p-1.5 shadow-lg">
+  <div class="hidden md:block absolute top-3 right-3 z-10 bg-surface-dark/90 border border-surface-lighter rounded-lg p-1.5 shadow-lg">
     <canvas
       bind:this={navCanvas}
       width="140"
@@ -85,6 +86,6 @@
       onclick={onNavClick}
       class="rounded cursor-pointer block"
     ></canvas>
-    <p class="text-[10px] text-gray-600 text-center mt-0.5">Navigator</p>
+    <p class="text-[10px] text-gray-600 text-center mt-0.5">{i18n.t('navigator.title')}</p>
   </div>
 {/if}

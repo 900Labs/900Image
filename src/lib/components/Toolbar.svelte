@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { i18n } from '../utils/i18n.svelte';
   import { editor } from '../stores/editor.svelte';
   import type { ToolType } from '../types';
   import { toast } from '../stores/toast.svelte';
@@ -19,27 +20,31 @@
     onnewcanvas?: () => void;
     onsaveproject?: () => void;
     onloadproject?: () => void;
+    onrecover?: () => void;
+    canReplace?: () => boolean;
+    blocked?: boolean;
     onrotate?: () => void;
     onbatch?: () => void;
     onprint?: () => void;
   }
 
-  let { onexport, onresize, onnewcanvas, onsaveproject, onloadproject, onrotate, onbatch, onprint }: Props = $props();
+  let { onexport, onresize, onnewcanvas, onsaveproject, onloadproject, onrotate, onbatch, onprint, onrecover, canReplace, blocked }: Props = $props();
 
-  const tools: { id: ToolType; label: string; icon: string }[] = [
-    { id: 'move', label: 'Move (V)', icon: '↖' },
-    { id: 'crop', label: 'Crop (C)', icon: '⬚' },
-    { id: 'brush', label: 'Brush (B)', icon: '✏' },
-    { id: 'eraser', label: 'Eraser (E)', icon: '⌫' },
-    { id: 'fill', label: 'Fill (G)', icon: '⬛' },
-    { id: 'eyedropper', label: 'Eyedropper (I)', icon: '◉' },
-    { id: 'clone', label: 'Clone Stamp (S)', icon: '⬮' },
-    { id: 'text', label: 'Text (T)', icon: 'T' },
-    { id: 'select', label: 'Select (M)', icon: '▭' },
-    { id: 'wand', label: 'Magic Wand (W)', icon: '✦' },
-    { id: 'rectangle', label: 'Rectangle (R)', icon: '▭' },
-    { id: 'ellipse', label: 'Ellipse (O)', icon: '◯' },
-    { id: 'line', label: 'Line (L)', icon: '╱' },
+  const tools: { id: ToolType; shortcut: string; icon: string }[] = [
+    { id: 'move', shortcut: 'V', icon: '↖' },
+    { id: 'crop', shortcut: 'C', icon: '⬚' },
+    { id: 'brush', shortcut: 'B', icon: '✏' },
+    { id: 'eraser', shortcut: 'E', icon: '⌫' },
+    { id: 'fill', shortcut: 'G', icon: '⬛' },
+    { id: 'gradient', shortcut: 'D', icon: '◩' },
+    { id: 'eyedropper', shortcut: 'I', icon: '◉' },
+    { id: 'clone', shortcut: 'S', icon: '⬮' },
+    { id: 'text', shortcut: 'T', icon: 'T' },
+    { id: 'select', shortcut: 'M', icon: '▭' },
+    { id: 'wand', shortcut: 'W', icon: '✦' },
+    { id: 'rectangle', shortcut: 'R', icon: '▭' },
+    { id: 'ellipse', shortcut: 'O', icon: '◯' },
+    { id: 'line', shortcut: 'L', icon: '╱' },
   ];
 
   const fileAccept = [
@@ -63,7 +68,7 @@
 
   async function handleDrop(e: DragEvent) {
     e.preventDefault();
-    if (e.dataTransfer?.files) {
+    if (!blocked && e.dataTransfer?.files) {
       await loadFiles(Array.from(e.dataTransfer.files));
     }
   }
@@ -72,22 +77,23 @@
     const importableFiles = files.filter(isImportableFile);
     const unsupportedCount = files.length - importableFiles.length;
     if (unsupportedCount > 0) {
-      toast.error(`${unsupportedCount} unsupported file${unsupportedCount === 1 ? '' : 's'} skipped.`);
+      toast.error(i18n.t('toast.skippedUnsupported', { count: unsupportedCount }));
     }
 
     const selectedFiles = importableFiles.slice(0, LIMITS.maxBatchFiles);
     if (importableFiles.length > LIMITS.maxBatchFiles) {
-      toast.error(`Import limit is ${LIMITS.maxBatchFiles} files. ${importableFiles.length - LIMITS.maxBatchFiles} extra file(s) were skipped.`);
+      toast.error(i18n.t('toast.importFileLimit', { limit: LIMITS.maxBatchFiles, count: importableFiles.length - LIMITS.maxBatchFiles }));
     }
 
     for (const file of selectedFiles) {
-      if (editor.layers.length >= LIMITS.maxLayers) {
-        toast.error(`Layer limit is ${LIMITS.maxLayers}. Remaining files were skipped.`);
+      if (blocked || (isPsdFile(file) && canReplace && !canReplace())) break;
+      if (!isPsdFile(file) && editor.layers.length >= LIMITS.maxLayers) {
+        toast.error(i18n.t('toast.importLayerLimit', { limit: LIMITS.maxLayers }));
         break;
       }
       const status = await loadDroppedFile(file);
       if (status === 'resource-limit') {
-        toast.error('Import stopped to keep this document within the safe memory budget.');
+        toast.error(i18n.t('toast.importMemoryLimit'));
         break;
       }
     }
@@ -100,12 +106,12 @@
       } else if (isRasterImageFile(file)) {
         await editor.addImageLayer(file);
       } else {
-        throw new Error('Unsupported file type.');
+        throw new Error(i18n.t('toast.unsupportedFile'));
       }
-      toast.success(`${file.name} loaded`);
+      toast.success(i18n.t('toast.fileLoaded', { name: file.name }));
       return 'loaded';
     } catch (error) {
-      toast.error(`Could not load ${file.name}: ${getErrorMessage(error)}`);
+      toast.error(i18n.t('toast.fileLoadFailed', { name: file.name, detail: getErrorMessage(error) }));
       return error instanceof ResourceLimitError ? 'resource-limit' : 'skipped';
     }
   }
@@ -135,8 +141,9 @@
     {#each tools as t}
       <button
         class="px-3 py-1.5 rounded text-sm transition-colors {editor.tool === t.id ? 'bg-accent text-surface-dark' : 'hover:bg-surface-lighter text-gray-400'}"
-        title={t.label}
-        aria-label={t.label}
+        title={i18n.t('shortcut.hint', { label: i18n.t(`tool.${t.id}`), shortcut: t.shortcut })}
+        aria-label={i18n.t(`tool.${t.id}`)}
+        aria-pressed={editor.tool === t.id}
         onclick={() => editor.setTool(t.id)}
       >
         <span class="text-base">{t.icon}</span>
@@ -150,15 +157,15 @@
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={() => editor.undo()}
     disabled={!editor.canUndo}
-    title="Undo (Ctrl+Z)"
-    aria-label="Undo"
+    title={i18n.t('shortcut.hint', { label: i18n.t('action.undo'), shortcut: 'Ctrl+Z' })}
+    aria-label={i18n.t('action.undo')}
   >↶</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={() => editor.redo()}
     disabled={!editor.canRedo}
-    title="Redo (Ctrl+Shift+Z)"
-    aria-label="Redo"
+    title={i18n.t('shortcut.hint', { label: i18n.t('action.redo'), shortcut: 'Ctrl+Shift+Z' })}
+    aria-label={i18n.t('action.redo')}
   >↷</button>
 
   <div class="w-px h-6 bg-surface-lighter mx-1"></div>
@@ -167,76 +174,85 @@
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={() => editor.rotate90(false)}
     disabled={!editor.hasImage}
-    title="Rotate 90 CCW"
-    aria-label="Rotate 90 counterclockwise"
+    title={i18n.t('action.rotateCcw')}
+    aria-label={i18n.t('action.rotateCcw')}
   >↺</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={() => editor.rotate90(true)}
     disabled={!editor.hasImage}
-    title="Rotate 90 CW"
-    aria-label="Rotate 90 clockwise"
+    title={i18n.t('action.rotateCw')}
+    aria-label={i18n.t('action.rotateCw')}
   >↻</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={() => editor.flipHorizontal()}
     disabled={!editor.hasImage}
-    title="Flip Horizontal"
-    aria-label="Flip horizontal"
+    title={i18n.t('action.flipH')}
+    aria-label={i18n.t('action.flipH')}
   >⇋</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={() => editor.flipVertical()}
     disabled={!editor.hasImage}
-    title="Flip Vertical"
-    aria-label="Flip vertical"
+    title={i18n.t('action.flipV')}
+    aria-label={i18n.t('action.flipV')}
   >⇵</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={() => onrotate?.()}
     disabled={!editor.hasImage}
-    title="Free Rotate"
-    aria-label="Free rotate"
+    title={i18n.t('action.freeRotate')}
+    aria-label={i18n.t('action.freeRotate')}
   >⟲</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors"
     onclick={() => onbatch?.()}
-    title="Batch Process"
-    aria-label="Batch process multiple files"
+    title={i18n.t('batch.title')}
+    aria-label={i18n.t('batch.title')}
   >⚙</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={() => onprint?.()}
     disabled={!editor.hasImage}
-    title="Print"
-    aria-label="Print"
+    title={i18n.t('print.title')}
+    aria-label={i18n.t('print.title')}
   >⎙</button>
 
   <div class="flex-1"></div>
 
   <input bind:this={fileInput} type="file" accept={fileAccept} multiple class="hidden" onchange={handleFileChange} />
 
-  <button class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors" onclick={openFile}>Open</button>
-  <button class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors" onclick={() => onnewcanvas?.()}>New</button>
+  {#if editor.isDirty}<span id="unsaved-status" hidden>{i18n.t('autosave.unsaved')}</span>{/if}
+  <button class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors" onclick={openFile}>{i18n.t('action.open')}</button>
+  <button class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors" onclick={() => onnewcanvas?.()}>{i18n.t('action.new')}</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={() => onsaveproject?.()}
     disabled={!editor.hasImage}
-    title="Save Project (Ctrl+S)"
-  >Save</button>
+    aria-describedby={editor.isDirty ? 'unsaved-status' : undefined}
+    title={i18n.t('shortcut.hint', { label: i18n.t('action.saveProject'), shortcut: 'Ctrl+S' })}
+  >{i18n.t('action.save')}{#if editor.isDirty}<span aria-hidden="true" class="text-accent"> •</span>{/if}</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors"
     onclick={() => onloadproject?.()}
-    title="Load Project"
-  >Load</button>
+    title={i18n.t('action.loadProject')}
+  >{i18n.t('action.load')}</button>
+  <button
+    class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400"
+    title={i18n.t('autosave.recover')}
+    aria-label={i18n.t('autosave.recover')}
+    aria-haspopup="dialog"
+    onclick={() => onrecover?.()}
+  >↺</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={() => onresize?.()}
     disabled={!editor.hasImage}
-  >Resize</button>
+  >{i18n.t('export.resize')}</button>
   <button
     class="px-3 py-1.5 rounded text-sm bg-accent text-surface-dark hover:bg-accent-hover transition-colors disabled:opacity-30 font-medium"
     onclick={() => onexport?.()}
     disabled={!editor.hasImage}
-  >Export</button>
+  >{i18n.t('action.export')}</button>
 </header>

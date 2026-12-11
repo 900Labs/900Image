@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount, tick } from 'svelte';
   import { editor } from './lib/stores/editor.svelte';
   import Toolbar from './lib/components/Toolbar.svelte';
   import CanvasArea from './lib/components/CanvasArea.svelte';
@@ -8,6 +9,7 @@
   import FiltersPanel from './lib/components/FiltersPanel.svelte';
   import BrushSettings from './lib/components/BrushSettings.svelte';
   import TextSettings from './lib/components/TextSettings.svelte';
+  import GradientSettings from './lib/components/GradientSettings.svelte';
   import FillSettings from './lib/components/FillSettings.svelte';
   import WandSettings from './lib/components/WandSettings.svelte';
   import ShapeSettings from './lib/components/ShapeSettings.svelte';
@@ -25,52 +27,128 @@
   import PrintDialog from './lib/components/PrintDialog.svelte';
   import { toast } from './lib/stores/toast.svelte';
   import { i18n } from './lib/utils/i18n.svelte';
-  import type { ProjectFile } from './lib/utils/project';
+  import { RecoverySession } from './lib/utils/recovery';
+  import { clearAutosave, listAutosaves, loadAutosave, type AutosaveEntry } from './lib/utils/storage';
   import { getErrorMessage } from './lib/utils/limits';
 
-  let showExport = $state(false);
-  let showResize = $state(false);
-  let showNewCanvas = $state(false);
-  let showRotate = $state(false);
-  let showBatch = $state(false);
-  let showPrint = $state(false);
-  let autosaveProject = $state<ProjectFile | null>(null);
+  type Dialog = 'export' | 'resize' | 'new' | 'rotate' | 'batch' | 'print' | 'info';
+
+  let panelsOpen = $state(true);
+  let dialog = $state<Dialog | null>(null);
+  const recovery = new RecoverySession();
+  let entries = $state.raw<AutosaveEntry[] | null>(null);
+  let recoveryBusy = $state(false);
+  let returning = $state(false);
+  let checkId = 0;
+  const activeDialog = $derived(entries ? 'autosave' : dialog);
+  let dialogHost: HTMLDivElement;
+  let canvas: HTMLElement;
+  let previousFocus: HTMLElement | null = null;
   let projectFileInput: HTMLInputElement;
   let autosaveFailureShown = false;
 
+  function rememberFocus(target = document.activeElement) {
+    previousFocus = target instanceof HTMLElement && target !== document.body ? target : null;
+  }
+
+  function openDialog(next: Dialog, trigger?: HTMLElement) {
+    if (activeDialog) return;
+    rememberFocus(trigger);
+    dialog = next;
+  }
+
+  async function restoreFocus() {
+    await tick();
+    if (activeDialog) return;
+    const target = previousFocus?.isConnected && !previousFocus.matches(':disabled') ? previousFocus : canvas;
+    target?.focus({ preventScroll: true });
+    previousFocus = null;
+  }
+
+  function closeDialog(expected = dialog) {
+    if (dialog !== expected) return;
+    dialog = null;
+    void restoreFocus();
+  }
+
+  function dialogPanel() {
+    return dialogHost?.querySelector<HTMLElement>('[role="dialog"]');
+  }
+
+  function dialogTabStops(panel: HTMLElement) {
+    return Array.from(panel.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]'))
+      .filter((element) => element.tabIndex >= 0 && !element.matches(':disabled, input[type="hidden"]') &&
+        !element.closest('[hidden], .hidden, [inert]'));
+  }
+
+  $effect(() => {
+    if (!activeDialog || recoveryBusy) return;
+    const panel = dialogPanel();
+    if (!panel) return;
+    panel.setAttribute('aria-modal', 'true');
+    const initial = panel.querySelector<HTMLElement>('[data-dialog-focus]') ?? dialogTabStops(panel)[0] ?? panel;
+    initial.focus({ preventScroll: true });
+  });
+
+  function handleDialogKeydown(e: KeyboardEvent) {
+    if (!activeDialog) return;
+    const panel = dialogPanel();
+    if (!(e.target instanceof Node && panel?.contains(e.target))) e.stopImmediatePropagation();
+    if (e.defaultPrevented || e.isComposing) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (activeDialog !== 'autosave') closeDialog();
+      else if (returning && !recoveryBusy) closeRecovery();
+    } else if (e.key === 'Tab') {
+      if (!panel) return;
+      const stops = dialogTabStops(panel);
+      const edge = e.shiftKey ? stops[0] : stops.at(-1);
+      const focused = document.activeElement;
+      if (focused === edge || !stops.some((stop) => stop === focused)) {
+        e.preventDefault();
+        (e.shiftKey ? stops.at(-1) ?? panel : stops[0] ?? panel).focus();
+      }
+    }
+  }
+
+  function editingField(target: EventTarget | null) {
+    return target instanceof HTMLElement &&
+      (target.isContentEditable || target.closest('input, textarea, select, [role="dialog"]') !== null);
+  }
+
   function handleKeydown(e: KeyboardEvent) {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-    const cmd = e.metaKey || e.ctrlKey;
-    if (cmd && e.key === 'z' && !e.shiftKey) { e.preventDefault(); editor.undo(); }
-    else if (cmd && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) { e.preventDefault(); editor.redo(); }
-    else if (cmd && e.key === 'e') { e.preventDefault(); showExport = true; }
-    else if (cmd && e.key === 'c' && editor.selectionRect) { e.preventDefault(); editor.copySelection(); }
-    else if (cmd && e.key === 'x' && editor.selectionRect) { e.preventDefault(); editor.cutSelection(); }
-    else if (cmd && e.key === 'v' && editor.clipboard) { e.preventDefault(); editor.pasteClipboard(e.shiftKey); }
-    else if (cmd && e.key === 's') { e.preventDefault(); handleSaveProject(); }
-    else if (cmd && (e.key === '=' || e.key === '+')) { e.preventDefault(); editor.zoomIn(); }
-    else if (cmd && e.key === '-') { e.preventDefault(); editor.zoomOut(); }
-    else if (cmd && e.key === '0') { e.preventDefault(); editor.actualSize(); }
-    else if (cmd && e.key === "'") { e.preventDefault(); editor.toggleGrid(); }
-    else if (e.key === 'v') { editor.setTool('move'); }
-    else if (e.key === 'c') { editor.setTool('crop'); }
-    else if (e.key === 'b') { editor.setTool('brush'); }
-    else if (e.key === 'e') { editor.setTool('eraser'); }
-    else if (e.key === 'g') { editor.setTool('fill'); }
-    else if (e.key === 'i') { editor.setTool('eyedropper'); }
-    else if (e.key === 's' && !cmd) { editor.setTool('clone'); }
-    else if (e.key === 't') { editor.setTool('text'); }
-    else if (e.key === 'm') { editor.setTool('select'); }
-    else if (e.key === 'w') { editor.setTool('wand'); }
-    else if (e.key === 'r') { editor.setTool('rectangle'); }
-    else if (e.key === 'o') { editor.setTool('ellipse'); }
-    else if (e.key === 'l') { editor.setTool('line'); }
+    if (activeDialog || e.defaultPrevented || e.isComposing || e.altKey || editingField(e.target)) return;
+    const key = e.key.toLowerCase();
+    if (e.metaKey || e.ctrlKey) {
+      if (key === 'z' && !e.shiftKey) editor.undo();
+      else if (key === 'y' || (key === 'z' && e.shiftKey)) editor.redo();
+      else if (key === 'e') openDialog('export');
+      else if (key === 'c' && editor.selectionRect) editor.copySelection();
+      else if (key === 'x' && editor.selectionRect) editor.cutSelection();
+      else if (key === 'v' && editor.clipboard) editor.pasteClipboard(e.shiftKey);
+      else if (key === 's') handleSaveProject();
+      else if (key === '=' || key === '+') editor.zoomIn();
+      else if (key === '-') editor.zoomOut();
+      else if (key === '0') editor.actualSize();
+      else if (key === "'") editor.toggleGrid();
+      else return;
+      e.preventDefault();
+      return;
+    }
+    const tools = {
+      v: 'move', c: 'crop', b: 'brush', e: 'eraser', g: 'fill', d: 'gradient',
+      i: 'eyedropper', s: 'clone', t: 'text', m: 'select', w: 'wand',
+      r: 'rectangle', o: 'ellipse', l: 'line',
+    } as const;
+    if (Object.prototype.hasOwnProperty.call(tools, key)) editor.setTool(tools[key as keyof typeof tools]);
   }
 
   function handlePaste(e: ClipboardEvent) {
+    if (activeDialog || e.defaultPrevented || editingField(e.target)) return;
     if (e.clipboardData?.items) {
       editor.pasteFromClipboard(e.clipboardData.items)
-        .catch((error) => toast.error(`Paste failed: ${getErrorMessage(error)}`));
+        .catch((error) => toast.error(`${i18n.t('toast.pasteFailed')}: ${getErrorMessage(error)}`));
     }
   }
 
@@ -80,13 +158,21 @@
       .catch((error) => toast.error(`${i18n.t('toast.saveFailed')}: ${getErrorMessage(error)}`));
   }
 
+  function confirmReplacement(): boolean {
+    if (editor.isDocumentEditPending) {
+      toast.error(i18n.t('autosave.finishEdit'));
+      return false;
+    }
+    return !editor.isDirty || window.confirm(i18n.t('autosave.replaceConfirm'));
+  }
+
   function handleLoadProject() {
     projectFileInput.click();
   }
 
   async function handleProjectFileChange(e: Event) {
     const input = e.target as HTMLInputElement;
-    if (input.files && input.files.length > 0) {
+    if (input.files && input.files.length > 0 && !activeDialog && confirmReplacement()) {
       try {
         await editor.loadProject(input.files[0]);
         toast.success(i18n.t('toast.projectLoaded'));
@@ -97,104 +183,149 @@
     input.value = '';
   }
 
-  let autosaveTimer: ReturnType<typeof setInterval> | null = null;
-  let autosaveCheckId = 0;
-
-  async function checkAutosave() {
-    const checkId = ++autosaveCheckId;
-    const project = await editor.checkAutosave();
-    if (checkId !== autosaveCheckId) return;
-    if (project) {
-      autosaveProject = project;
+  async function checkRecovery(manual = false) {
+    const request = ++checkId;
+    const version = editor.changeVersion;
+    try {
+      const available = await listAutosaves();
+      if (request !== checkId || activeDialog || (!manual && (!available.length || version !== editor.changeVersion))) return;
+      rememberFocus();
+      returning = manual;
+      entries = available;
+    } catch (error) {
+      if (request === checkId) toast.error(`${i18n.t('toast.checkFailed')} ${getErrorMessage(error)}`);
     }
   }
 
-  function stopAutosave() {
-    if (autosaveTimer) {
-      clearInterval(autosaveTimer);
-      autosaveTimer = null;
-    }
+  function closeRecovery() {
+    entries = null;
+    void restoreFocus();
   }
 
-  function startAutosave() {
-    stopAutosave();
-    autosaveTimer = setInterval(() => {
-      editor.autosave()
-        .then((ok) => {
-          if (ok) autosaveFailureShown = false;
-          else if (!autosaveFailureShown) {
-            autosaveFailureShown = true;
-            toast.error('Autosave failed. Save a project file to avoid losing work.');
-          }
-        })
-        .catch((error) => {
-          if (!autosaveFailureShown) {
-            autosaveFailureShown = true;
-            toast.error(`Autosave failed: ${getErrorMessage(error)}`);
-          }
-        });
-    }, 30000);
-  }
-
-  async function handleRestoreAutosave() {
-    if (autosaveProject) {
-      try {
-        await editor.restoreAutosave(autosaveProject);
-      } catch (error) {
-        toast.error(`Could not restore autosave: ${getErrorMessage(error)}`);
+  async function handleRestoreAutosave(entry: AutosaveEntry) {
+    if (recoveryBusy || !confirmReplacement()) return;
+    recoveryBusy = true;
+    const version = editor.changeVersion;
+    try {
+      const project = await loadAutosave(entry.key, entry.savedAt);
+      if (!project) {
+        toast.error(i18n.t('autosave.changed'));
+        entries = await listAutosaves();
+        return;
       }
+      if (version !== editor.changeVersion) throw new Error(i18n.t('autosave.pendingEdits'));
+      await editor.restoreAutosave(project);
+      recovery.resume(editor, entry);
+      closeRecovery();
+    } catch (error) {
+      toast.error(`${i18n.t('toast.restoreFailed')} ${getErrorMessage(error)}`);
+    } finally {
+      recoveryBusy = false;
     }
-    autosaveProject = null;
-    startAutosave();
   }
 
-  function handleDiscardAutosave() {
-    editor.discardAutosave();
-    autosaveProject = null;
-    startAutosave();
+  async function handleDiscardAutosave(entry: AutosaveEntry) {
+    if (recoveryBusy || !window.confirm(i18n.t('autosave.discardConfirm'))) return;
+    recoveryBusy = true;
+    try {
+      if (!await clearAutosave(entry.key, entry.savedAt)) {
+        toast.error(i18n.t('autosave.discardFailed'));
+        entries = await listAutosaves();
+        return;
+      }
+      recovery.discarded(editor, entry);
+      entries = entries?.filter(item => item.key !== entry.key) ?? [];
+      if (entries.length === 0) closeRecovery();
+    } catch (error) {
+      toast.error(`${i18n.t('toast.checkFailed')} ${getErrorMessage(error)}`);
+    } finally {
+      recoveryBusy = false;
+    }
   }
 
-  function handleKeydownWrapper(e: KeyboardEvent) {
-    handleKeydown(e);
+  async function checkpoint() {
+    if (entries || !editor.layers.length) return;
+    try {
+      if (await recovery.checkpoint(editor)) {
+        autosaveFailureShown = false;
+        return;
+      }
+    } catch (error) {
+      if (!autosaveFailureShown) toast.error(`${i18n.t('toast.autosaveFailed')} ${getErrorMessage(error)}`);
+      autosaveFailureShown = true;
+      return;
+    }
+    if (!autosaveFailureShown) toast.error(i18n.t('toast.autosaveFailed'));
+    autosaveFailureShown = true;
   }
 
+  // Register only while necessary. Browser policy controls whether the native
+  // prompt can be shown, and a final asynchronous write is never guaranteed.
   $effect(() => {
-    checkAutosave()
-      .catch((error) => toast.error(`Autosave check failed: ${getErrorMessage(error)}`));
-    startAutosave();
+    if (!editor.isDirty && !editor.isDocumentEditPending) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  });
+
+  onMount(() => {
+    void checkRecovery();
+    const timer = setInterval(checkpoint, 30000);
+    function saveWhenHidden() {
+      if (document.visibilityState === 'hidden') void checkpoint();
+    }
+    document.addEventListener('visibilitychange', saveWhenHidden);
+    window.addEventListener('pagehide', checkpoint);
     return () => {
-      autosaveCheckId++;
-      stopAutosave();
+      checkId++;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', saveWhenHidden);
+      window.removeEventListener('pagehide', checkpoint);
     };
   });
 </script>
 
-<svelte:window onkeydown={handleKeydownWrapper} onpaste={handlePaste} />
+<svelte:window onkeydowncapture={handleDialogKeydown} onkeydown={handleKeydown} onpaste={handlePaste} />
 
 <ErrorBoundary>
-  <input bind:this={projectFileInput} type="file" accept=".json" class="hidden" onchange={handleProjectFileChange} />
+  <div class="editor-shell flex flex-col h-screen h-dvh w-screen bg-surface text-gray-200" inert={activeDialog !== null}>
+    <a href="#editor-canvas" class="skip-link">{i18n.t('app.skip')}</a>
+    <input bind:this={projectFileInput} type="file" accept=".json" class="hidden" onchange={handleProjectFileChange} />
 
-  <div class="flex flex-col h-screen h-dvh w-screen bg-surface text-gray-200">
     <Toolbar
-      onexport={() => { showExport = true; }}
-      onresize={() => { showResize = true; }}
-      onnewcanvas={() => { showNewCanvas = true; }}
-      onrotate={() => { showRotate = true; }}
-      onbatch={() => { showBatch = true; }}
-      onprint={() => { showPrint = true; }}
+      onexport={() => openDialog('export')}
+      onresize={() => openDialog('resize')}
+      onnewcanvas={() => openDialog('new')}
+      onrotate={() => openDialog('rotate')}
+      onbatch={() => openDialog('batch')}
+      onprint={() => openDialog('print')}
       onsaveproject={handleSaveProject}
       onloadproject={handleLoadProject}
+      onrecover={() => checkRecovery(true)}
+      canReplace={confirmReplacement}
+      blocked={!!activeDialog}
     />
 
     <div class="flex flex-col md:flex-row flex-1 min-h-0 overflow-hidden">
-      <div class="flex-1 min-h-0 relative overflow-hidden">
+      <main bind:this={canvas} id="editor-canvas" tabindex="-1" class="flex-1 min-h-0 min-w-0 relative overflow-hidden" aria-label={i18n.t('canvas.label')}>
         <CanvasArea />
         <Navigator />
-      </div>
+      </main>
 
-      <div class="w-full h-64 shrink-0 md:w-64 md:h-auto bg-surface-light border-t md:border-t-0 md:border-l border-surface-lighter overflow-y-auto flex flex-col">
+      <button class="panel-toggle md:hidden" aria-controls="editor-panels" aria-expanded={panelsOpen}
+        onclick={() => { panelsOpen = !panelsOpen; }}>
+        {i18n.t('app.inspector')} <span aria-hidden="true">{panelsOpen ? '▾' : '▴'}</span>
+      </button>
+      <aside id="editor-panels" aria-label={i18n.t('app.inspector')} class:hidden-panel={!panelsOpen}
+        class="w-full shrink-0 md:w-64 bg-surface-light border-t md:border-t-0 md:border-l border-surface-lighter overflow-y-auto flex flex-col">
         {#if editor.tool === 'brush' || editor.tool === 'eraser' || editor.tool === 'clone'}
           <BrushSettings />
+        {/if}
+        {#if editor.tool === 'gradient'}
+          <GradientSettings />
         {/if}
         {#if editor.tool === 'fill'}
           <FillSettings />
@@ -215,44 +346,32 @@
         {/if}
         <FiltersPanel />
         <LayerPanel />
-      </div>
+      </aside>
     </div>
 
-    <StatusBar />
+    <StatusBar oninfo={(trigger) => openDialog('info', trigger)} />
   </div>
 </ErrorBoundary>
 
-{#if showExport}
-  <ExportDialog onclose={() => { showExport = false; }} />
-{/if}
-
-{#if showResize}
-  <ResizeDialog onclose={() => { showResize = false; }} />
-{/if}
-
-{#if showNewCanvas}
-  <NewCanvasDialog onclose={() => { showNewCanvas = false; }} />
-{/if}
-
-{#if showRotate}
-  <RotateDialog onclose={() => { showRotate = false; }} />
-{/if}
-
-{#if showBatch}
-  <BatchDialog onclose={() => { showBatch = false; }} />
-{/if}
-
-{#if showPrint}
-  <PrintDialog onclose={() => { showPrint = false; }} />
-{/if}
-
-{#if autosaveProject}
-  <AutosaveDialog
-    project={autosaveProject}
-    onrestore={handleRestoreAutosave}
-    ondiscard={handleDiscardAutosave}
-  />
-{/if}
+<div bind:this={dialogHost} role="presentation" onkeydown={(event) => event.stopPropagation()}>
+  {#if entries}
+    <AutosaveDialog {entries} {returning} busy={recoveryBusy} onrestore={handleRestoreAutosave}
+      ondiscard={handleDiscardAutosave} onskip={closeRecovery} />
+  {:else if dialog === 'export'}
+    <ExportDialog onclose={() => closeDialog('export')} />
+  {:else if dialog === 'resize'}
+    <ResizeDialog onclose={() => closeDialog('resize')} />
+  {:else if dialog === 'new'}
+    <NewCanvasDialog canReplace={confirmReplacement} onclose={() => closeDialog('new')} />
+  {:else if dialog === 'rotate'}
+    <RotateDialog onclose={() => closeDialog('rotate')} />
+  {:else if dialog === 'batch'}
+    <BatchDialog onclose={() => closeDialog('batch')} />
+  {:else if dialog === 'print'}
+    <PrintDialog onclose={() => closeDialog('print')} />
+  {:else if dialog === 'info'}
+    <ImageInfoDialog onclose={() => closeDialog('info')} />
+  {/if}
+</div>
 
 <Toast />
-<ImageInfoDialog />

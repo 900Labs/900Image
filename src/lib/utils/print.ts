@@ -35,6 +35,7 @@ export function printImage(
   orientation: Orientation,
   fitMode: FitMode,
   margin: number,
+  title = 'Print - 900Image',
 ): void {
   validateCanvasSize(width, height, 'Print');
   const canvas = flattenToCanvas(layers, width, height);
@@ -48,25 +49,32 @@ export function printImage(
   const availH = ph - margin * 2;
   const fit = computeFit(width, height, availW, availH, fitMode);
 
-  const fitCss = fitMode === 'cover' ? 'object-fit: cover;' : fitMode === 'contain' ? 'object-fit: contain;' : '';
-  const styleTag = '<st' + 'yle>' +
-    '@page { size: ' + paperSize + ' ' + orientation + '; margin: ' + margin + 'mm; }' +
-    '* { margin: 0; padding: 0; box-sizing: border-box; }' +
-    'html, body { width: 100%; height: 100%; }' +
-    'body { display: flex; align-items: center; justify-content: center; overflow: hidden; }' +
-    'img { width: ' + fit.w + 'mm; height: ' + fit.h + 'mm; ' + fitCss + ' }' +
-    '</st' + 'yle>';
-
-  const html = '<!DOCTYPE html><html><head><title>Print - 900Image</title>' +
-    styleTag +
-    '</head><body>' +
-    '<img src="' + dataUrl + '" onload="window.print();setTimeout(function(){window.close();},500);" />' +
-    '</body></html>';
-
   const printWindow = window.open('', '_blank');
   if (!printWindow) {
     throw new UserFacingError('The browser blocked the print window.');
   }
-  printWindow.document.write(html);
-  printWindow.document.close();
+  const printDocument = printWindow.document;
+  printDocument.title = title;
+  printDocument.documentElement.lang = document.documentElement.lang;
+  printDocument.documentElement.dir = document.documentElement.dir;
+
+  const style = printDocument.createElement('style');
+  const fitCss = fitMode === 'actual' ? '' : `object-fit: ${fitMode};`;
+  style.textContent = `
+    @page { size: ${paperSize} ${orientation}; margin: ${margin}mm; }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; }
+    body { display: flex; align-items: center; justify-content: center; overflow: hidden; }
+    img { width: ${fit.w}mm; height: ${fit.h}mm; ${fitCss} }
+  `;
+  printDocument.head.append(style);
+
+  const image = printDocument.createElement('img');
+  image.alt = title;
+  image.addEventListener('load', () => {
+    printWindow.print();
+    printWindow.setTimeout(() => printWindow.close(), 500);
+  }, { once: true });
+  printDocument.body.append(image);
+  image.src = dataUrl;
 }

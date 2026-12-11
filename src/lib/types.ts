@@ -45,7 +45,7 @@ export interface AdjustmentValues {
   shadows: number;
 }
 
-export type ToolType = 'move' | 'crop' | 'brush' | 'text' | 'eraser' | 'fill' | 'eyedropper' | 'select' | 'rectangle' | 'ellipse' | 'line' | 'clone' | 'wand';
+export type ToolType = 'move' | 'crop' | 'brush' | 'text' | 'eraser' | 'fill' | 'gradient' | 'eyedropper' | 'select' | 'rectangle' | 'ellipse' | 'line' | 'clone' | 'wand';
 
 export type ShapeMode = 'fill' | 'stroke';
 

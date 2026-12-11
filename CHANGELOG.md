@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Separate project recovery copies, a recovery chooser and warnings when closing or replacing unsaved work.
+- Library coverage reports, an [architecture guide](docs/architecture.md) and browser tests for multiple tabs, print layouts, keyboard and touch input, and interrupted offline updates.
+- Two-color linear gradients, brush and eraser hardness, opacity and optional pen pressure for size.
+- Paintable layer masks with Hide and Reveal controls, collapsible mobile panels and keyboard navigation for dialogs.
+- A layered PSD fixture, production browser checks, screenshots, a [user guide](docs/user-guide.md) and [deployment instructions](docs/deployment.md).
+
+### Changed
+- Gaussian Blur and Sharpen use a worker for larger layers when available.
+- Seven languages now cover editor settings, dialogs, tooltips and app diagnostics.
+- Updated the build and test toolchain while retaining the supported Node.js versions and browser targets.
+
+### Fixed
+- Restoring or discarding a recovery copy checks for newer edits from another tab. Starting fresh leaves other copies intact.
+- Merge Down respects masks and opacity and blocks combinations that depend on the layers below. Active-layer resizing preserves the layer's aspect ratio.
+- Print starts after the popup image loads under the app's content security policy. Keyboard layer rename restores focus on Enter or Escape.
+- JPEG import uses the browser's image orientation once. Vignette now shades opposite corners equally.
+- Projects with empty or overlong layer names can reopen. Downloads enforce the same 80 MiB limit as project loading.
+- Switching from drawing to pinch zoom cancels the provisional stroke. Alt-click sets the Clone Stamp source, and shifted redo and paste shortcuts work with uppercase keys.
+- Layered PSD import respects stacking order, opacity and raster mask coverage.
+- Single and batch exports check output signatures and disable WebP when the browser lacks an encoder.
+
 ## [0.9.0-rc.1] - 2026-07-10
 
 ### Added — Security and Community Readiness

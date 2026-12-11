@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium, firefox, webkit } from 'playwright';
+import { preview } from 'vite';
+
+const name = process.argv[2] ?? 'chromium';
+const engines = { chromium, chrome: chromium, msedge: chromium, webkit, firefox };
+assert(Object.hasOwn(engines, name));
+const context = await engines[name].launchPersistentContext('', {
+  channel: ['chrome', 'msedge'].includes(name) ? name : undefined, locale: 'en-US', acceptDownloads: true,
+});
+const server = await preview({ preview: { host: '127.0.0.1', port: 0 }, logLevel: 'error' });
+const errors = [];
+const button = (page, label) => page.getByRole('button', { name: label, exact: true });
+const beforeUnloadGuard = page => page.evaluate(() =>
+  !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+const dimensions = page => page.locator('footer span').first().innerText();
+
+async function open() {
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(server.resolvedUrls.local[0]);
+  return page;
+}
+
+async function make(page, size) {
+  await button(page, 'New').click();
+  for (const field of await page.getByRole('dialog').locator('input[type=number]').all()) {
+    await field.fill(String(size));
+  }
+  await button(page, 'Create').click();
+  assert.equal(await beforeUnloadGuard(page), false);
+  await button(page, 'Add Layer').click();
+  await button(page, 'Gradient').click();
+  await button(page, 'Apply Gradient').click();
+  assert.equal(await beforeUnloadGuard(page), true);
+}
+
+// Real IndexedDB operations complete independently of the simulated browser clock.
+async function records(page) {
+  return page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('900image');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const request = db.transaction('projects').objectStore('projects').getAll();
+        request.onsuccess = () => resolve(request.result.map(record => ({
+          width: record.canvasWidth, savedAt: record.savedAt, layers: record.layers.length,
+        })).sort((a, b) => a.width - b.width));
+        request.onerror = () => reject(request.error);
+      });
+    } finally { db.close(); }
+  });
+}
+
+async function waitForRecords(page, expected) {
+  const end = Date.now() + 10000;
+  while (Date.now() < end) {
+    const entries = await records(page);
+    if (expected(entries)) return entries;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail('Unexpected recovery copies: ' + JSON.stringify(await records(page)));
+}
+
+async function confirm(page, action, accept = false) {
+  const pending = page.waitForEvent('dialog').then(async prompt => {
+    assert.equal(prompt.type(), 'confirm');
+    if (accept) await prompt.accept();
+    else await prompt.dismiss();
+  });
+  await Promise.all([pending, action()]);
+}
+
+async function pick(page, label, file) {
+  const chooser = page.waitForEvent('filechooser');
+  await button(page, label).click();
+  await (await chooser).setFiles(file);
+}
+
+async function download(page) {
+  const file = page.waitForEvent('download');
+  await button(page, 'Save').click();
+  const data = await readFile(await (await file).path());
+  assert.equal(await beforeUnloadGuard(page), false);
+  return data;
+}
+
+try {
+  const start = Date.now();
+  await context.clock.install({ time: new Date(start) });
+  await context.clock.pauseAt(new Date(start + 2000));
+  const first = await open();
+  await context.clock.fastForward(5000);
+  const second = await open();
+  await make(first, 601);
+  await make(second, 702);
+  await context.clock.fastForward(26000);
+  await waitForRecords(first, entries => entries.some(entry => entry.width === 601));
+  await context.clock.fastForward(5000);
+  const copies = await waitForRecords(second, entries => entries.length === 2);
+  assert.deepEqual(copies.map(entry => entry.width), [601, 702]);
+  await context.clock.fastForward(30000);
+  assert.deepEqual(await records(first), copies, 'An idle tab must not rewrite recovery data');
+  assert(await beforeUnloadGuard(first), 'Autosave must not silently clear the close warning');
+  await first.close();
+  await second.close();
+
+  const page = await open();
+  const chooser = page.locator('#autosave-entry');
+  await chooser.waitFor();
+  assert.equal(await chooser.locator('option').count(), 2);
+  await button(page, 'Start fresh').click();
+  assert.deepEqual(await records(page), copies);
+  await button(page, 'Recover projects').click();
+  await chooser.selectOption({ index: 1 });
+  assert.match(await page.locator('#autosave-details').innerText(), /601/);
+  await button(page, 'Restore').click();
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.match(await dimensions(page), /601/);
+  assert(await beforeUnloadGuard(page));
+  const data = await download(page);
+  assert.equal(JSON.parse(data).canvasWidth, 601);
+
+  // A canceled replacement keeps the current document and the input reusable.
+  await button(page, 'Add Layer').click();
+  await button(page, 'New').click();
+  await confirm(page, () => button(page, 'Create').click());
+  await button(page, 'Cancel').click();
+  await confirm(page, () => pick(page, 'Open', join(process.cwd(), 'release-fixtures', 'layered-12x10.psd')));
+  const file = { name: 'recovery.json', mimeType: 'application/json', buffer: data };
+  await confirm(page, () => pick(page, 'Load', file));
+  assert.equal(await page.locator('aside [draggable=true]').count(), 2);
+  assert(await beforeUnloadGuard(page));
+  await confirm(page, () => pick(page, 'Load', file), true);
+  await page.waitForFunction(() => document.querySelectorAll('aside [draggable=true]').length === 1);
+  assert.equal(await beforeUnloadGuard(page), false);
+
+  await button(page, 'Recover projects').click();
+  await chooser.selectOption({ index: 0 });
+  assert.match(await page.locator('#autosave-details').innerText(), /702/);
+  await confirm(page, () => button(page, 'Discard').click());
+  assert.deepEqual(await records(page), copies);
+  await confirm(page, () => button(page, 'Discard').click(), true);
+  await chooser.waitFor({ state: 'detached' });
+  assert.deepEqual(await records(page), [copies[0]]);
+  await button(page, 'Restore').click();
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.match(await dimensions(page), /601/);
+  assert.deepEqual(errors, []);
+  console.log(name, 'independent autosaves, idle tabs, selective restore/discard and replacement guards passed');
+} finally {
+  await context.close();
+  await server.close();
+}

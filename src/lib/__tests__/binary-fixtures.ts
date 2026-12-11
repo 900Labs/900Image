@@ -16,9 +16,12 @@ export const RASTER_FIXTURES: RasterFixture[] = fixtureManifest.fixtures.flatMap
 });
 
 export function minimalFlatPsd(): Uint8Array {
-  const fixture = fixtureManifest.fixtures.find(({ name }) => name === 'red-2x2.psd');
-  if (!fixture) throw new Error('PSD release fixture is missing.');
-  return decodeBase64(fixture.base64);
+  return getPsdFixture('red-2x2.psd');
+}
+
+export function layeredPsdFile(): File {
+  const name = 'layered-12x10.psd';
+  return new File([bytesToArrayBuffer(getPsdFixture(name))], name, { type: 'image/vnd.adobe.photoshop' });
 }
 
 export function fixtureFile(fixture: RasterFixture): File {
@@ -40,6 +43,12 @@ export function bytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 function decodeBase64(value: string): Uint8Array {
   const binary = atob(value);
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+}
+
+function getPsdFixture(name: string): Uint8Array {
+  const fixture = fixtureManifest.fixtures.find((fixture) => fixture.name === name);
+  if (!fixture) throw new Error(`PSD release fixture is missing: ${name}`);
+  return decodeBase64(fixture.base64);
 }
 
 function isRasterMimeType(value: string): value is RasterFixture['mimeType'] {

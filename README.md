@@ -39,7 +39,11 @@ Modern creative software is essential infrastructure, but subscription pricing, 
 | **Local-first architecture** | Images and projects stay in the browser. There is no backend, account, telemetry, analytics, or upload pipeline. The installed PWA works offline after its first load. |
 | **Community-maintained** | The roadmap, contribution process, security policy, and technical decisions live in this repository so anyone can inspect, improve, and adapt the tool. |
 
-900Image is currently at **v0.9.0-rc.1**: useful today, actively hardened, and in release-candidate testing on the way to a community-ready v1.0. See the [roadmap](ROADMAP.md) for the remaining work.
+The published prerelease is [v0.9.0-rc.1](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.1). This branch targets **v0.9.0-rc.2**. Stable release remains blocked pending the [remaining validation](docs/release/0.9.0-rc.2-validation-matrix.md).
+
+[User guide](docs/user-guide.md) · [Self-hosting](docs/deployment.md) · [Roadmap](ROADMAP.md)
+
+![900Image editing a layered sunset landscape with a navigator, filters and layer controls](docs/images/editor.png)
 
 ## Privacy in one sentence
 
@@ -51,16 +55,17 @@ Your images never leave your browser. 900Image has no server component and makes
 - Add, delete, duplicate, rename, and reorder layers (drag-and-drop)
 - 12 blend modes (normal, multiply, screen, overlay, darken, lighten, color-dodge, color-burn, hard-light, soft-light, difference, exclusion)
 - Per-layer opacity, visibility toggle, and blend mode
-- **Layer masks** — Paint black/white to hide/reveal parts of a layer
+- **Layer masks** — Select **Paint mask** and use **Hide** or **Reveal** without changing the image pixels
 - **Adjustment layers** — Non-destructive adjustments that affect all layers below; re-editable at any time
-- Merge down and flatten all
+- Merge down with mask and opacity compositing, or flatten all layers
 - Layer thumbnails with live updates
 
 ### Tools
 - **Move** — Drag layers to reposition
 - **Crop** — Interactive crop with live preview
-- **Brush** — Continuous strokes with color and size control
-- **Eraser** — Erase with brush-style strokes
+- **Brush** — Color, size, hardness, opacity and optional pen pressure for size
+- **Eraser** — Erase with the same size, hardness, opacity and pressure controls
+- **Gradient** — Drag a two-color linear gradient or choose an angle and apply it to the layer or selection
 - **Fill (Paint Bucket)** — Flood fill with tolerance slider
 - **Eyedropper** — Sample colors from the canvas
 - **Clone Stamp** — Alt+click to set source, paint to clone
@@ -77,7 +82,7 @@ Your images never leave your browser. 900Image has no server component and makes
 
 ### Filters
 - Grayscale, sepia, invert
-- Gaussian blur, sharpen
+- Gaussian blur and sharpen use a worker on layers of 262,144 pixels or more when available
 - One-click presets with live preview
 
 ### Transform
@@ -86,26 +91,27 @@ Your images never leave your browser. 900Image has no server component and makes
 - Free rotate by arbitrary angle (canvas or active layer)
 
 ### Export & Output
-- **Export** — PNG, JPEG, WebP with quality control and optional resize-on-export
+- **Export** — PNG, JPEG and browser-supported WebP with optional resizing
 - **Batch Processing** — Apply resize, format conversion, and adjustments to multiple images at once
 - **Print** — Paper size selection (A4, Letter, Legal, etc.), orientation, fit mode, margins, live preview
 - **PSD Import** — Import Photoshop files with layers, opacity, supported blend modes, and masks preserved where the PSD data maps to browser canvas features (via ag-psd)
 
 ### Project Management
 - **Save/Load** — Serialize projects to JSON files with layers, masks, and adjustment-layer metadata
-- **Autosave** — Automatic saving to IndexedDB every 30 seconds with session recovery prompt
+- **Recovery** — Separate local copies for open projects, a recovery chooser and warnings for unsaved work
 - **Project-file validation** — Imported projects must embed PNG layer data and cannot reference external image URLs
 
 ### UX
 - **Undo/Redo** — Memory-budgeted history with up to 50 steps
-- **Navigator** — Minimap overview with click-to-jump
+- **Navigator** — Click the minimap on wider screens to jump across the canvas
 - **Zoom controls** — Zoom in/out, actual size, fit to screen
 - **Grid** — Toggle grid overlay with configurable size and snap-to-grid for pointer-based crop, selection, move, drawing, shape, and text placement tools
 - **Status bar** — Cursor coordinates, canvas dimensions, layer count, zoom level
 - **Image info** — Dimensions, file size estimate, layer count
 - **Toast notifications** — Non-blocking success/error messages
 - **Keyboard shortcuts** — Full tool and action shortcuts
-- **Internationalization in progress** — Language switcher and core translation dictionaries for English, Spanish, French, Portuguese, Arabic (RTL), Hindi, and Swahili; some advanced editor panels still use English labels
+- **Languages** — English, Spanish, French, Portuguese, Arabic (RTL), Hindi and Swahili. Native-speaker review is pending.
+- **Mobile layout** — Collapse **Editor panels** to enlarge the canvas. Scroll the tool and status bars horizontally.
 
 ### Privacy & Offline
 - **Progressive Web App** — Works fully offline after first load
@@ -134,7 +140,7 @@ Your images never leave your browser. 900Image has no server component and makes
 ```bash
 git clone https://github.com/900Labs/900Image.git
 cd 900Image
-npm install
+npm ci
 npm run dev
 ```
 
@@ -157,15 +163,31 @@ npm run check
 
 ```bash
 npm run test
+npm run test:coverage
 ```
+
+Run the production [browser checks](docs/release/0.9.0-rc.2-validation-matrix.md) for a specific browser after installing its test binary.
+
+```bash
+npm run build
+npm run fixtures:release
+npx playwright install chromium
+npm run test:browser -- chromium
+npm run test:recovery -- chromium
+npm run test:layers -- chromium
+npm run test:input -- chromium
+npm run test:upgrade -- chromium
+```
+
+See the [architecture guide](docs/architecture.md) for the document model, recovery rules, image processing and test coverage.
 
 ## Usage
 
 1. **Open an image** — Click "Open" or drag and drop an image file onto the canvas. PSD files are also supported.
 2. **Edit** — Use the toolbar tools, apply adjustments/filters, or work with layers
 3. **Layers** — Add blank layers, duplicate, reorder by dragging, toggle visibility, adjust opacity, change blend modes, add masks, or create adjustment layers
-4. **Export** — Click "Export" to save as PNG, JPEG, or WebP. Use "Batch" to process multiple images. Use "Print" for physical output.
-5. **Save project** — Use "Save Project" to serialize your work to a JSON file for later editing
+4. **Export** — Click "Export" to save as PNG, JPEG, or WebP where supported. Use "Batch" to process multiple images. Use "Print" for physical output.
+5. **Save project** — Use "Save" to serialize your work to a JSON file for later editing
 
 ### Keyboard Shortcuts
 
@@ -176,6 +198,7 @@ npm run test
 | `B` | Brush tool |
 | `E` | Eraser tool |
 | `G` | Fill (paint bucket) tool |
+| `D` | Linear gradient |
 | `I` | Eyedropper tool |
 | `S` | Clone stamp tool |
 | `T` | Text tool |
@@ -205,18 +228,18 @@ Designed for older hardware and low-bandwidth environments:
 
 - No virtual DOM runtime (Svelte 5 compiles to direct DOM updates)
 - Canvas 2D API (works on any GPU/driver, no WebGL required)
-- Initial editor bundle: ~65KB gzipped; PSD import loads as an optional ~89KB gzipped chunk
-- All processing client-side — no network calls after initial load
+- The main editor script is about 100 kB gzipped. The optional PSD parser adds about 84 kB gzipped.
+- Editing runs locally. The service worker caches static assets and checks for app updates.
 - Resource guardrails protect lower-memory devices:
   - Maximum canvas/layer size: 8,192px per side and 16,000,000 total pixels
-  - Maximum image file: 50MB
-  - Maximum PSD file: 100MB
-  - Maximum project file: 80MB
+  - Maximum image file: 50 MiB
+  - Maximum PSD file: 100 MiB
+  - Maximum project file: 80 MiB
   - Maximum layers: 40
   - Maximum batch size: 50 files
-  - Maximum retained decoded document pixels: 256MB RGBA-equivalent
-  - Maximum retained batch output: 256MB
-  - Undo history is capped at 50 steps and 256MB; snapshots that cannot fit are skipped before pixel copies are allocated
+  - Maximum retained decoded document pixels: 256 MiB RGBA-equivalent
+  - Maximum retained batch output: 256 MiB
+  - Undo history is capped at 50 steps and 256 MiB; snapshots that cannot fit are skipped before pixel copies are allocated
 
 ## Project Structure
 
