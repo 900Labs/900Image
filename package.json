@@ -38,6 +38,7 @@
     "test:browser": "node scripts/browser-smoke.mjs",
     "test:recovery": "node scripts/recovery-smoke.mjs",
     "test:layers": "node scripts/layered-output.mjs",
+    "test:adjustments": "node scripts/adjustment-smoke.mjs",
     "test:input": "node scripts/input-smoke.mjs",
     "test:upgrade": "node scripts/offline-upgrade.mjs",
     "test:coverage": "vitest run --coverage"

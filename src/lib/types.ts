@@ -12,6 +12,8 @@ export type BlendMode =
   | 'difference'
   | 'exclusion';
 
+export type AdjustmentVersion = 1 | 2;
+
 export interface Layer {
   id: string;
   name: string;
@@ -30,6 +32,7 @@ export interface Layer {
   maskCtx: CanvasRenderingContext2D | null;
   maskEnabled: boolean;
   isAdjustment: boolean;
+  adjustmentVersion: AdjustmentVersion;
   adjustmentValues: AdjustmentValues | null;
 }
 

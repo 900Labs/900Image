@@ -85,6 +85,9 @@ export const fr: Record<string, string> = {
   'adjustments.reset': 'Réinitialiser',
   'adjustments.commit': 'Appliquer',
   'adjustments.advanced': 'Réglages avancés',
+  'adjustments.originalControls': 'Ce calque conserve le comportement d’origine des réglages {highlights}, {shadows} et {vibrance} pour préserver l’apparence de l’image.',
+  'adjustments.updateControls': 'Mettre à jour les réglages',
+  'adjustments.updateHint': 'La mise à jour peut modifier l’apparence de l’image. Utilisez Annuler pour revenir à l’état précédent.',
 
   'filters.title': 'Filtres',
   'filters.grayscale': 'Niveaux de Gris',
@@ -162,6 +165,7 @@ export const fr: Record<string, string> = {
   'imageInfo.short': 'Infos',
   'imageInfo.visibleLayers': 'Calques visibles',
 
+  'toast.projectSavedV2': 'Téléchargement de la version 2 lancé. Les anciens éditeurs ne peuvent pas ouvrir les projets avec les réglages mis à jour.',
   'toast.projectSaved': 'Projet enregistré avec succès',
   'toast.projectLoaded': 'Projet chargé avec succès',
   'toast.saveFailed': 'Échec de l\'enregistrement du projet',

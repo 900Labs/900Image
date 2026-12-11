@@ -85,6 +85,9 @@ export const es: Record<string, string> = {
   'adjustments.reset': 'Restablecer',
   'adjustments.commit': 'Aplicar',
   'adjustments.advanced': 'Avanzados',
+  'adjustments.originalControls': 'Esta capa conserva el comportamiento original de {highlights}, {shadows} y {vibrance} para mantener el aspecto de la imagen.',
+  'adjustments.updateControls': 'Actualizar controles',
+  'adjustments.updateHint': 'La actualización puede cambiar el aspecto de la imagen. Usa Deshacer para volver al estado anterior.',
 
   'filters.title': 'Filtros',
   'filters.grayscale': 'Escala de Grises',
@@ -162,6 +165,7 @@ export const es: Record<string, string> = {
   'imageInfo.short': 'Info',
   'imageInfo.visibleLayers': 'Capas visibles',
 
+  'toast.projectSavedV2': 'Se inició la descarga de la versión 2. Los editores anteriores no pueden abrir proyectos con controles actualizados.',
   'toast.projectSaved': 'Proyecto guardado correctamente',
   'toast.projectLoaded': 'Proyecto cargado correctamente',
   'toast.saveFailed': 'Error al guardar el proyecto',

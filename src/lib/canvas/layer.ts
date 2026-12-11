@@ -43,6 +43,7 @@ export function createLayer(
     maskCtx: null,
     maskEnabled: false,
     isAdjustment: false,
+    adjustmentVersion: 2,
     adjustmentValues: null,
   };
 }
@@ -85,6 +86,7 @@ export function duplicateLayer(layer: Layer, name?: string): Layer {
   copy.visible = layer.visible;
   copy.blendMode = layer.blendMode;
   copy.isAdjustment = layer.isAdjustment;
+  copy.adjustmentVersion = layer.adjustmentVersion;
   copy.adjustmentValues = layer.adjustmentValues ? { ...layer.adjustmentValues } : null;
   if (layer.mask && layer.maskCtx) {
     const maskCanvas = document.createElement('canvas');
