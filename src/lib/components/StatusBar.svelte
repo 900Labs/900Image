@@ -18,7 +18,7 @@
 
 <svelte:window onmousemove={onMouseMove} />
 
-<footer class="flex items-center gap-3 px-3 py-1 bg-surface-dark border-t border-surface-lighter text-xs text-gray-500">
+<footer class="flex shrink-0 items-center gap-3 overflow-x-auto whitespace-nowrap px-3 py-1 bg-surface-dark border-t border-surface-lighter text-xs text-gray-500">
   <span>{editor.width} × {editor.height}px</span>
 
   <div class="flex items-center gap-1">
@@ -59,6 +59,6 @@
 
   <LanguageSwitcher />
   <span>X: {mouseX} Y: {mouseY}</span>
-  <span>{editor.layers.length} layers</span>
+  <span>{editor.layers.length} {editor.layers.length === 1 ? 'layer' : 'layers'}</span>
   <span class="text-gray-600">900Image — Open Source Image Editor</span>
 </footer>

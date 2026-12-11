@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { validateProjectFile } from '../utils/project';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { importProject, loadProjectFile, type ProjectFile, validateProjectFile } from '../utils/project';
 import { LIMITS } from '../utils/limits';
+import { bytesToDataUrl, RASTER_FIXTURES } from './binary-fixtures';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 function pngDataUrl(width: number, height: number): string {
   const bytes = new Uint8Array(24);
@@ -52,10 +57,32 @@ describe('project validation', () => {
     expect(project.layers[0].dataUrl.startsWith('data:image/png;base64,')).toBe(true);
   });
 
+  it('loads a project JSON file containing a complete PNG fixture', async () => {
+    const project = validProject();
+    project.canvasWidth = 2;
+    project.canvasHeight = 2;
+    project.layers[0].width = 2;
+    project.layers[0].height = 2;
+    project.layers[0].dataUrl = bytesToDataUrl(RASTER_FIXTURES[0].bytes, 'image/png');
+    const file = new File([JSON.stringify(project)], 'fixture.900image.json', { type: 'application/json' });
+
+    await expect(loadProjectFile(file)).resolves.toMatchObject({ canvasWidth: 2, canvasHeight: 2 });
+  });
+
   it('rejects external project layer URLs', () => {
     const project = validProject();
     project.layers[0].dataUrl = 'https://example.com/tracker.png';
     expect(() => validateProjectFile(project)).toThrow(/embedded PNG/);
+  });
+
+  it('rejects external project layer URLs before constructing an image', async () => {
+    const project = validProject();
+    project.layers[0].dataUrl = 'https://example.com/tracker.png';
+    const imageConstructor = vi.fn();
+    vi.stubGlobal('Image', imageConstructor);
+
+    await expect(importProject(project as unknown as ProjectFile)).rejects.toThrow(/embedded PNG/);
+    expect(imageConstructor).not.toHaveBeenCalled();
   });
 
   it('rejects embedded images whose dimensions do not match metadata', () => {

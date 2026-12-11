@@ -174,7 +174,7 @@
 <ErrorBoundary>
   <input bind:this={projectFileInput} type="file" accept=".json" class="hidden" onchange={handleProjectFileChange} />
 
-  <div class="flex flex-col h-screen w-screen bg-surface text-gray-200">
+  <div class="flex flex-col h-screen h-dvh w-screen bg-surface text-gray-200">
     <Toolbar
       onexport={() => { showExport = true; }}
       onresize={() => { showResize = true; }}
@@ -186,13 +186,13 @@
       onloadproject={handleLoadProject}
     />
 
-    <div class="flex flex-1 overflow-hidden">
-      <div class="flex-1 relative overflow-hidden">
+    <div class="flex flex-col md:flex-row flex-1 min-h-0 overflow-hidden">
+      <div class="flex-1 min-h-0 relative overflow-hidden">
         <CanvasArea />
         <Navigator />
       </div>
 
-      <div class="w-64 bg-surface-light border-l border-surface-lighter overflow-y-auto flex flex-col">
+      <div class="w-full h-64 shrink-0 md:w-64 md:h-auto bg-surface-light border-t md:border-t-0 md:border-l border-surface-lighter overflow-y-auto flex flex-col">
         {#if editor.tool === 'brush' || editor.tool === 'eraser' || editor.tool === 'clone'}
           <BrushSettings />
         {/if}

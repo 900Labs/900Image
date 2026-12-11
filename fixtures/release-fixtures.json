@@ -1,0 +1,24 @@
+{
+  "fixtures": [
+    {
+      "name": "red-2x2.png",
+      "mimeType": "image/png",
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAEElEQVR4nGP8wwACLGCSAQANBAECv1AVswAAAABJRU5ErkJggg=="
+    },
+    {
+      "name": "red-2x2.jpg",
+      "mimeType": "image/jpeg",
+      "base64": "/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABgEBAQAAAAAAAAAAAAAAAAAABgcQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAACAAIDASIAAhEAAxEA/9oADAMBAAIRAxEAPwCLAE1/f//Z"
+    },
+    {
+      "name": "red-2x2.webp",
+      "mimeType": "image/webp",
+      "base64": "UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoCAAIAAgA0JaACdLoB+AADsAD+8Oj3/yC5YXXI1/8gP+MqfGVP+PIAAAA="
+    },
+    {
+      "name": "red-2x2.psd",
+      "mimeType": "image/vnd.adobe.photoshop",
+      "base64": "OEJQUwABAAAAAAAAAAMAAAACAAAAAgAIAAMAAAAAAAAAAAAAAAAAAP////8AAAAAAAAAAA=="
+    }
+  ]
+}
