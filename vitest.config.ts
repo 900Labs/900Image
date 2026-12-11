@@ -3,7 +3,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { fileURLToPath } from 'url';
 
 export default defineConfig({
-  plugins: [svelte({ hot: false })],
+  plugins: [svelte({ compilerOptions: { hmr: false } })],
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/lib/__tests__/setup.ts'],
