@@ -1,6 +1,6 @@
-# First Open Source Release Checklist
+# Release Checklist
 
-Use this checklist before tagging the first public release.
+Use this checklist before tagging a release. [RC2 validation](docs/release/0.9.0-rc.2-validation-matrix.md) tracks current evidence. Stable promotion remains blocked.
 
 ## Required Local Checks
 
@@ -9,7 +9,12 @@ npm ci
 npm run check
 npm run test
 npm run build
+npm run fixtures:release
+npx playwright install chromium firefox webkit
+npm run test:browser -- chromium firefox webkit
 ```
+
+Use `npm run test:browser -- msedge` with an installed Microsoft Edge. Use `chrome` for installed Google Chrome.
 
 Run `npm audit --omit=dev` only when you are comfortable sending dependency metadata to the npm registry, preferably after the repository is public.
 
@@ -22,7 +27,7 @@ Run `npm audit --omit=dev` only when you are comfortable sending dependency meta
 - Verify undo/redo for brush, eraser, move, shape, crop, resize, rotate, layer settings, filters, and adjustments.
 - Verify save/load preserves layers, masks, and adjustment-layer metadata.
 - Verify autosave restore and discard.
-- Verify PNG, JPEG, WebP export and print paths.
+- Check PNG, JPEG, WebP and print. Verify that unsupported WebP export is disabled and no mislabeled file downloads.
 - Verify offline reload after the first successful PWA load.
 - Verify the production deployment serves the documented CSP header, or at minimum preserves the CSP meta tag from `index.html`.
 - Smoke test current Chrome, Firefox, Safari, and Edge.

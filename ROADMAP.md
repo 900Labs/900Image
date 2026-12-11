@@ -1,45 +1,30 @@
-# 900Image — Post-MVP Roadmap to Public Release
+# 900Image roadmap
 
-## Current State (v0.9.0-rc.1)
+The published prerelease is [v0.9.0-rc.1](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.1). This branch targets **v0.9.0-rc.2**. Stable release is blocked. Merging the [validation suite](https://github.com/900Labs/900Image/pull/6) did not waive device testing.
 
-### What works
-- **Layers**: add, delete, duplicate, rename, reorder (drag), visibility, opacity, 12 blend modes, merge down, flatten all
-- **Layer masks**: paint black/white to hide/reveal, mask thumbnail, toggle on/off
-- **Adjustment layers**: non-destructive adjustments affecting layers below, re-editable
-- **Tools**: move, crop, brush (color + size), eraser, fill bucket (tolerance), eyedropper, clone stamp, text (font, size, color, bold, italic), rectangle/ellipse/line shapes (stroke/fill, width, corner radius), rectangle selection, magic wand (tolerance)
-- **Copy/Cut/Paste**: internal clipboard + external paste from system clipboard
-- **Adjustments**: brightness, contrast, saturation, hue, temperature, vibrance, exposure, highlights, shadows (live preview, reset, commit)
-- **Filters**: grayscale, sepia, invert, Gaussian blur, sharpen
-- **Transform**: resize canvas (aspect lock), rotate 90° CW/CCW, free rotate by arbitrary angle (canvas or layer)
-- **Export**: PNG, JPEG, WebP with quality + resize-on-export + flatten option
-- **Batch processing**: resize, format conversion, adjustments on multiple images
-- **Print**: paper sizes, orientation, fit mode, margins, live preview
-- **PSD import**: layers, opacity, blend modes, masks preserved (via ag-psd)
-- **Project save/load**: validated JSON serialization + IndexedDB autosave with session recovery; projects embed PNG layer data and cannot reference external images
-- **Resource guardrails**: canvas, file, layer, aggregate decoded-memory, adjustment-work, batch-output, parser, text, and pre-allocation history limits for low-memory devices
-- **Undo/redo**: memory-budgeted snapshot history, up to 50 steps (including brush/eraser/clone strokes, layer settings, moves, shapes, and adjustments)
-- **Navigator**: minimap with click-to-jump
-- **Zoom controls**: zoom in/out, actual size, fit to screen (buttons + keyboard)
-- **Grid**: toggle grid overlay, configurable size, snap-to-grid
-- **Image info**: dimensions, file size estimate, layer count
-- **Toast notifications**: non-blocking success/error messages
-- **i18n**: 7 languages (English, Spanish, French, Portuguese, Arabic RTL, Hindi, Swahili)
-- **Accessibility**: all a11y warnings resolved (labels, ARIA roles, keyboard handlers, self-closing tags)
-- **Tests**: 119 tests across 15 test files (math, filters, adjustments, viewport, flood fill, magic wand, renderer, batch, PSD/project validation, history, i18n, toast)
-- **PWA**: offline caching, installable
-- **Keyboard shortcuts**: full tool shortcuts + actions (undo/redo, export, save, copy/cut/paste, zoom, grid)
-- **CI**: GitHub Actions (type check + build + test)
+## Changes under review for RC2
 
-### Remaining gaps for v1.0 public release
-- Cross-browser/mobile testing verification is still manual and not documented with screenshots
-- Responsive layout can be improved for narrow phones and small tablets
-- No gradient tool
-- No brush hardness/opacity/pressure sensitivity
-- No Web Worker for heavy filter operations
-- No screenshots/GIFs in README
-- Optional heavy parsers should stay code-split so the initial editor bundle remains small
+- Reopen projects with legacy layer names. Keep project downloads within the loader’s size limit. Verify IndexedDB recovery after the app goes offline.
+- Cancel provisional drawing when a pinch begins. Restore Alt-click sampling, redo and paste in place.
+- Paint layer masks, draw linear gradients, and adjust brush and eraser hardness, opacity and pen pressure.
+- Preserve PSD stacking, opacity and raster masks. Verify exported image signatures and explain when WebP is unavailable.
+- Move Gaussian Blur and Sharpen to a worker for layers of at least 262,144 pixels. Keep a synchronous fallback and reject stale results.
+- Improve small-screen layout, keyboard focus and seven-language coverage. See the [user guide](docs/user-guide.md) and [deployment guide](docs/deployment.md).
 
----
+## Next in order
+
+1. Review the [compatible tooling update](https://github.com/900Labs/900Image/pull/12) and editor changes. Require clean checks on the final combined revision.
+2. Complete the [RC2 validation matrix](docs/release/0.9.0-rc.2-validation-matrix.md). Prioritize physical iOS Safari and Android Chrome, native desktop pickers, installed PWA use, printing and recovery on real devices.
+3. Measure peak decoder memory with constrained browser processes. Compare realistic images near the 16 MP limit on older hardware, including worker fallback and undo.
+4. Finish native-speaker review, real pen testing and assistive-technology checks. Triage failures before proposing another tag.
+5. Apply the [release checklist](RELEASE_CHECKLIST.md) and record a separate decision before any stable promotion.
+
+## Planning history
+
+The following phases preserve the original scope and design ideas. Some details remain proposals. Use the [user guide](docs/user-guide.md) for implemented workflows and the validation matrix for tested behavior.
+
+<details>
+<summary>Original feature phases and later extensions</summary>
 
 ## Phase 1: Core Tool Gaps (v0.2.0) — ✅ COMPLETED
 *Goal: Cover the basic toolset users expect from any image editor.*
@@ -138,7 +123,7 @@
 
 ---
 
-## Phase 3: Shapes & Drawing (v0.4.0) — ✅ COMPLETED (except gradient tool)
+## Phase 3 — Shapes and drawing (v0.4.0, extended in RC2)
 *Goal: Basic vector shape tools for design work.*
 
 ### 3.1 Rectangle Tool
@@ -178,10 +163,10 @@
 *Goal: Users can save and resume work. UX is polished.*
 
 ### 4.1 Project Save/Load (JSON)
-- `editor.exportProject()` — serialize layers (base64 image data + metadata) to JSON
-- `editor.importProject(json)` — deserialize and restore
-- Save to file (`900image-project.json`) or localStorage (auto-save)
-- Auto-save to IndexedDB every 30 seconds
+- `editor.saveProject()` serializes layers, masks and adjustment metadata to JSON.
+- `editor.loadProject(file)` validates the project and restores the editor state.
+- Save Project downloads `900image-project-<timestamp>.json`.
+- Autosave writes the current project to IndexedDB every 30 seconds when the document has layers.
 - "Recover previous session" prompt on startup
 
 ### 4.2 Clipboard Paste (External)
@@ -222,7 +207,7 @@
 
 ---
 
-## Phase 5: Polish & Hardening (v0.6.0) — ✅ PARTIALLY COMPLETED (a11y, tests, i18n, toasts, limits, project validation, and error fallback done; mobile verification and worker perf pending)
+## Phase 5 — Polish and hardening (ongoing)
 *Goal: Production-quality, accessible, tested, ready for public repo.*
 
 ### 5.1 Error Handling
@@ -285,7 +270,7 @@
 - Svelte i18n setup (svelte-i18n or lightweight custom)
 - Extract all user-facing strings
 - English (default), Spanish, French, Portuguese, Arabic (RTL), Hindi, Swahili
-- Language switcher in toolbar/settings
+- Language switcher in the status bar
 - Aligns with 900 Labs mission (developing economies focus)
 
 **Files to create/modify:**
@@ -299,7 +284,7 @@
 
 ---
 
-## Phase 6: Advanced Features (v0.7.0+) — ✅ COMPLETED (6.1–6.8 all done)
+## Phase 6 — Advanced feature goals (v0.7.0 onward)
 *Goal: Feature parity with miniPaint's core offering.*
 
 ### 6.1 Free Rotate / Arbitrary Angle
@@ -320,8 +305,8 @@
 - Enables selective editing (adjustments/filters on selection only)
 
 ### 6.4 Layer Masks
-- Add mask to layer (white = visible, black = hidden)
-- Paint on mask with brush tool
+- Add a mask to a pixel layer and select Hide or Reveal
+- Enable Paint mask and brush on the mask without changing the image
 - Mask thumbnail in LayerPanel
 - Toggle mask on/off
 
@@ -350,82 +335,17 @@
 
 ---
 
-## Release Checklist (for v1.0.0 public release)
 
-### Repository
-- [ ] Clean git history, conventional commits
-- [ ] `CHANGELOG.md` with all versions
-- [ ] `CODE_OF_CONDUCT.md`
-- [ ] `SECURITY.md`
-- [ ] `SUPPORT.md` (where to report issues, how to get help)
-- [ ] GitHub repo settings: description, topics, homepage URL
-- [ ] GitHub Releases with built assets
-- [ ] GitHub Actions CI: check + build + test on PR
-- [ ] GitHub Actions CD: auto-deploy to GitHub Pages on main push
-- [ ] Issue templates (bug report, feature request)
-- [ ] Pull request template
-- [ ] Discussions enabled
-- [ ] Project board for issues
+</details>
 
-### Documentation
-- [ ] README with screenshots/GIFs
-- [ ] User guide (docs/ or wiki)
-- [ ] Keyboard shortcuts reference
-- [ ] Architecture overview for contributors
-- [ ] Deployment guide (GitHub Pages, Netlify, self-host)
-- [ ] Changelog
+## Readiness for v1.0
 
-### Code Quality
-- [ ] All tests passing (80%+ coverage)
-- [ ] `npm run check` passes with no errors
-- [ ] `npm run build` passes with no warnings
-- [ ] No `console.log` in production code
-- [ ] No hardcoded values (magic numbers documented)
-- [ ] Consistent code style (Prettier + ESLint)
-- [ ] All a11y warnings resolved
-
-### Testing
-- [ ] Cross-browser: Chrome, Firefox, Safari, Edge
-- [ ] Mobile: iOS Safari, Android Chrome
-- [ ] Large images near the documented 16MP limit performance test
-- [ ] Offline mode verified (service worker)
-- [ ] PWA install verified on desktop and mobile
-- [ ] Export quality verified (PNG/JPEG/WebP)
-
-### 900 Labs Alignment
-- [ ] GPL-3.0-or-later license
-- [ ] No telemetry, no analytics, no external requests
-- [ ] Works fully offline
-- [ ] Initial editor bundle < 150KB gzipped
-- [ ] Runs on 5-year-old hardware
-- [ ] Consistent with 900Invoice/900Word branding
-- [ ] Listed on 900 Labs website
-
----
-
-## Effort Estimates
-
-| Phase | Scope | Est. Effort | Priority |
-|-------|-------|-------------|----------|
-| 1 | Core tool gaps (eraser, fill, eyedropper, selection, copy/paste, flip, merge) | 2-3 days | High |
-| 2 | Filter & adjustment expansion | 1-2 days | High |
-| 3 | Shapes & drawing | 2-3 days | Medium |
-| 4 | Project persistence & UX | 2-3 days | High |
-| 5 | Polish & hardening (a11y, tests, mobile, i18n) | 3-5 days | High |
-| 6 | Advanced features (masks, PSD, magic wand, clone stamp) | 5-10 days | Medium |
-
-**Total to v1.0:** ~15-25 days of focused development
-
----
-
-## Recommended Sequence
-
-1. **Phase 1** (core tools) — users can't do basic editing without these
-2. **Phase 5.1-5.2** (error handling + a11y) — fix the most visible quality issues early
-3. **Phase 4.1** (project save/load) — critical for real use
-4. **Phase 2** (filters) — quick wins, high perceived value
-5. **Phase 4.2-4.5** (clipboard, zoom, navigator, grid) — UX completeness
-6. **Phase 5.3-5.5** (mobile, tests, performance) — hardening
-7. **Phase 3** (shapes) — nice-to-have, expand creative capability
-8. **Phase 5.8** (i18n) — align with 900 Labs mission
-9. **Phase 6** (advanced) — post-v1, drive adoption
+- [x] Contributor and support documents, security reporting, issue and pull request templates, and GPL-3.0-or-later licensing
+- [x] Automated type checks, tests, PWA build and repeatable browser workflows
+- [x] Screenshots, keyboard reference, user guide and root-path deployment instructions
+- [x] Initial editor script below 150 kB gzipped with a separate lazy PSD parser
+- [ ] Verify desktop and mobile workflows, offline installation, export fidelity and printing
+- [ ] Document constrained memory behavior and older-device performance
+- [ ] Review accessibility with assistive technology and verify translations with native speakers
+- [ ] Document architecture, measure library coverage against the 80% target and review project settings
+- [ ] Confirm deployment, distribution assets and final release notes
