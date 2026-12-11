@@ -174,9 +174,37 @@ async function verify(name) {
     await button('Paint mask').waitFor();
     const restored = await save();
     assert.equal(restored.layers[0].maskDataUrl, hidden.layers[0].maskDataUrl);
+    // A linear ramp can survive a symmetric blur unchanged. Add a sharp alpha edge,
+    // then verify that the filter softens it even on engines without gradient dithering.
+    await top('Eraser').click();
+    await canvas.click();
+    const sample = async () => {
+      const project = await save();
+      return page.evaluate(async dataUrl => {
+        const image = new Image();
+        image.src = dataUrl;
+        await image.decode();
+        const surface = document.createElement('canvas');
+        surface.width = image.width;
+        surface.height = image.height;
+        const ctx = surface.getContext('2d');
+        ctx.drawImage(image, 0, 0);
+        const row = ctx.getImageData(0, 300, 600, 1).data;
+        const alpha = row.filter((_, i) => i % 4 === 3);
+        return {
+          dark: row[4 * 10], light: row[4 * 590], center: alpha[300],
+          partial: alpha.filter(value => value > 0 && value < 255).length,
+        };
+      }, project.layers[0].dataUrl);
+    };
+    const sharp = await sample();
+    assert(sharp.dark < 20 && sharp.light > 235, 'Gradient should span the layer');
+    assert.equal(sharp.center, 0, 'Eraser should make a transparent center');
     await button('Gaussian Blur').click();
     await page.waitForFunction(() => document.querySelector('button[title="Gaussian Blur"]')?.disabled === false);
-    assert.notEqual((await save()).layers[0].dataUrl, restored.layers[0].dataUrl);
+    const blurred = await sample();
+    console.log(name, 'partial alpha pixels on the center line', sharp.partial, '->', blurred.partial);
+    assert(blurred.partial > sharp.partial, 'Blur should soften the erased edge');
     await openLayered();
     assert.deepEqual(errors, []);
     console.log(name, 'project, masks, undo, redo, offline recovery, blur and PSD passed', workers);

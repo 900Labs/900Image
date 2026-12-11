@@ -36,10 +36,10 @@ The PWA plugin uses automatic service-worker updates and precaches built HTML, J
 
 After publishing, open the deployed site online, confirm the service worker installs, then reload once with the network unavailable to check the cached app shell. An already-open tab may still show its previous version. Close or reload existing clients and reopen the site when checking a release update. Test upgrades from the previous deployed build as well as a fresh install.
 
-Blur and sharpen use a module web worker for images at or above 512 × 512 pixels. The CSP must allow same-origin module workers. When worker startup is unavailable, the editor runs the filter on the main thread. Browser resource limits still apply to large canvas operations.
+Blur and sharpen use a module web worker for layers with at least 262,144 pixels. The CSP must allow same-origin module workers. When worker startup is unavailable, the editor runs the filter on the main thread. Browser resource limits still apply to large canvas operations.
 
 WebP export uses the browser's canvas encoder. The export and batch interfaces detect encoder support and disable WebP when the browser cannot produce valid WebP data. Include a WebP export check in browser release validation.
 
 ## Release checks
 
-Before promoting a build, run the local checks above and consult the [v0.9.0-rc.1 release validation matrix](release/0.9.0-rc.1-validation-matrix.md) for historical browser and device coverage. Confirm the deployed HTML preserves CSP, the root path serves assets and the manifest, supported imports and exports work, and offline reload succeeds after an online visit. Validate the current build on its target browsers and physical mobile devices before describing those surfaces as supported.
+Before promoting a build, run the local checks above and consult the [RC2 validation matrix](release/0.9.0-rc.2-validation-matrix.md) for browser and device coverage. Confirm the deployed HTML preserves CSP, the root path serves assets and the manifest, supported imports and exports work, and offline reload succeeds after an online visit. Validate the current build on its target browsers and physical mobile devices before describing those surfaces as supported.
