@@ -146,15 +146,15 @@ export function noise(data: Uint8ClampedArray, _w: number, _h: number, intensity
 }
 
 export function vignette(data: Uint8ClampedArray, width: number, height: number, strength: number = 0.5): void {
-  const cx = width / 2;
-  const cy = height / 2;
-  const maxDist = Math.sqrt(cx * cx + cy * cy);
+  const cx = (width - 1) / 2;
+  const cy = (height - 1) / 2;
+  const maxDistSquared = cx * cx + cy * cy;
+  if (!maxDistSquared) return;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const dx = x - cx;
       const dy = y - cy;
-      const dist = Math.sqrt(dx * dx + dy * dy) / maxDist;
-      const factor = 1 - Math.pow(dist, 2) * strength;
+      const factor = 1 - (dx * dx + dy * dy) / maxDistSquared * strength;
       const idx = (y * width + x) * 4;
       data[idx] = clamp(data[idx] * factor);
       data[idx + 1] = clamp(data[idx + 1] * factor);

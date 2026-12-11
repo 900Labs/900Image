@@ -4,8 +4,8 @@
   import { toast } from '../stores/toast.svelte';
   import { getErrorMessage, validateCanvasSize } from '../utils/limits';
 
-  interface Props { onclose?: () => void; }
-  let { onclose }: Props = $props();
+  interface Props { onclose?: () => void; canReplace?: () => boolean; }
+  let { onclose, canReplace }: Props = $props();
 
   let width = $state(1920);
   let height = $state(1080);
@@ -22,6 +22,7 @@
   function apply() {
     try {
       validateCanvasSize(width, height, 'New canvas');
+      if (canReplace && !canReplace()) return;
       editor.newCanvas(width, height);
       onclose?.();
     } catch (error) {

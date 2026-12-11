@@ -3,7 +3,6 @@ import { editor } from '../stores/editor.svelte';
 import { downloadProject, exportProject, importProject, loadProjectFile, type ProjectFile, validateProjectFile } from '../utils/project';
 import { getErrorMessage, LIMITS } from '../utils/limits';
 import { i18n } from '../utils/i18n.svelte';
-import { clearAutosave, loadAutosave } from '../utils/storage';
 import { bytesToDataUrl, RASTER_FIXTURES } from './binary-fixtures';
 
 afterEach(() => {
@@ -134,63 +133,6 @@ describe('project download size', () => {
     expect(getErrorMessage(oversizeDownload.mock.results[0].value)).toBe('Le fichier de projet est trop volumineux.');
     expect(createObjectURL).toHaveBeenCalledOnce();
     expect(click).toHaveBeenCalledOnce();
-  });
-});
-
-describe('autosave recovery', () => {
-  it('recovers a legacy empty name and preserves the stored record when a later read fails', async () => {
-    const project = validProject();
-    const layer = { ...project.layers[0], name: '', width: 2, height: 2, dataUrl: pngFixture };
-    project.layers[0] = layer;
-    let storedProject: unknown = project;
-    let readFails = false;
-    const deleteRecord = vi.fn(() => { storedProject = undefined; });
-    const transaction = vi.fn(() => {
-      const tx = {
-        oncomplete: undefined as (() => void) | undefined,
-        objectStore: () => ({
-          get: () => {
-            const request = {
-              result: storedProject,
-              error: new Error('IndexedDB read failed'),
-              onsuccess: undefined as (() => void) | undefined,
-              onerror: undefined as (() => void) | undefined,
-            };
-            queueMicrotask(() => (readFails ? request.onerror : request.onsuccess)?.());
-            return request;
-          },
-          delete: () => {
-            deleteRecord();
-            queueMicrotask(() => tx.oncomplete?.());
-          },
-        }),
-      };
-      return tx;
-    });
-    vi.stubGlobal('indexedDB', {
-      open: () => {
-        const request = {
-          result: { transaction },
-          onsuccess: undefined as (() => void) | undefined,
-        };
-        queueMicrotask(() => request.onsuccess?.());
-        return request;
-      },
-    });
-
-    await expect(loadAutosave()).resolves.toMatchObject({ layers: [{ name: 'Layer' }] });
-    expect(layer.name).toBe('');
-
-    layer.dataUrl = 'https://example.com/image.png';
-    await expect(loadAutosave()).resolves.toBeNull();
-    readFails = true;
-    await expect(loadAutosave()).resolves.toBeNull();
-    expect(deleteRecord).not.toHaveBeenCalled();
-    expect(storedProject).toBe(project);
-
-    await clearAutosave();
-    expect(deleteRecord).toHaveBeenCalledOnce();
-    expect(storedProject).toBeUndefined();
   });
 });
 

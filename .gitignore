@@ -7,3 +7,4 @@ release-fixtures
 .env.*
 !.env.example
 /wiki/
+/coverage/

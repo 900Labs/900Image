@@ -8,10 +8,9 @@ import { FILTER_PRESETS } from '../filters/presets';
 import { floodFill, hexToRgba } from '../canvas/floodfill';
 import { magicWandSelect } from '../canvas/magic-wand';
 import { getGradientAxis, getGradientBounds } from '../canvas/gradient';
-import { loadImageFromFile, getEXIFOrientation, applyEXIFOrientation } from '../utils/image';
+import { loadImageFromFile } from '../utils/image';
 import { importPsdFromFile } from '../utils/psd-import';
 import { exportProject, importProject, downloadProject, loadProjectFile, type ProjectFile } from '../utils/project';
-import { saveAutosave, loadAutosave, clearAutosave } from '../utils/storage';
 import { i18n } from '../utils/i18n.svelte';
 import { toast } from './toast.svelte';
 import {
@@ -41,6 +40,7 @@ interface LayerSnapshot {
 }
 
 interface HistorySnapshot {
+  documentId: number;
   layers: LayerSnapshot[];
   activeLayerId: string | null;
   canvasWidth: number;
@@ -88,13 +88,24 @@ class EditorStore {
   wandTolerance = $state(32);
   adjustments = $state<AdjustmentValues>({ brightness: 0, contrast: 0, saturation: 0, hue: 0, temperature: 0, vibrance: 0, exposure: 0, highlights: 0, shadows: 0 });
   needsRender = $state(0);
+  isDirty = $state(false);
+  changeVersion = $state(0);
+  documentVersion = $state(0);
+  private documentId = 0;
+  private nextDocumentId = 0;
   pendingFilter = $state<WorkerFilterId | null>(null);
 
   viewport = new Viewport();
 
   private filterGeneration = 0;
   private shapePreviewActive = $state(false);
-  private gestureHistory: { token: symbol; snapshot: HistorySnapshot; layer: Layer; layers: Layer[] } | null = null;
+  private strokeInProgress = $state(false);
+  private adjustmentUpdatePending = $state(false);
+  private flushAdjustmentUpdate: (() => void) | null = null;
+  private opacityPreviewId = $state<string | null>(null);
+  private opacityPreviewOriginal = 1;
+  private finalizingPreviews = false;
+  private gestureHistory = $state.raw<{ token: symbol; snapshot: HistorySnapshot; layer: Layer; layers: Layer[]; wasDirty: boolean; lastVersion: number } | null>(null);
   private history: HistorySnapshot[] = [];
   private historyIndex = -1;
   private historyBytes = 0;
@@ -109,6 +120,7 @@ class EditorStore {
 
   set activeLayerId(id: string | null) {
     if (this.selectedLayerId !== id) {
+      this.flushAdjustmentUpdate?.();
       this.maskPaintLayerId = null;
       this.invalidatePendingFilter();
     }
@@ -136,12 +148,55 @@ class EditorStore {
     this.needsRender++;
   }
 
+  get isDocumentEditPending(): boolean {
+    // Live adjustment pixels are stored outside Svelte state. Track their revision.
+    void this.changeVersion;
+    return this.strokeInProgress || this.adjustmentUpdatePending || !!this.gestureHistory || this.shapePreviewActive || (!!this.opacityPreviewId && this.layers.some((layer) => layer.id === this.opacityPreviewId))
+      || this.layers.some((layer) => !!(layer as LayerWithOriginal)._originalImageData);
+  }
+
+  registerAdjustmentUpdateFlusher(flush: (() => void) | null): void {
+    this.flushAdjustmentUpdate = flush;
+  }
+
+  setAdjustmentUpdatePending(pending: boolean): void {
+    if (this.adjustmentUpdatePending !== pending) this.changeVersion++;
+    this.adjustmentUpdatePending = pending;
+  }
+
   beginStroke(): void {
+    this.strokeInProgress = true;
     this.invalidatePendingFilter();
-    this.pushHistory();
+    this.pushHistory(false);
+  }
+
+  endStroke(): void {
+    this.strokeInProgress = false;
+  }
+
+  markDocumentChanged(): void {
+    this.changeVersion++;
+    this.isDirty = true;
+  }
+
+  markGestureChanged(token: symbol | null): void {
+    this.markDocumentChanged();
+    if (token && this.gestureHistory?.token === token) this.gestureHistory.lastVersion = this.changeVersion;
+  }
+
+  private replaceDocument(dirty: boolean): void {
+    this.documentId = ++this.nextDocumentId;
+    this.documentVersion++;
+    this.changeVersion++;
+    this.isDirty = dirty;
+  }
+
+  private assertUnchanged(version: number): void {
+    if (version !== this.changeVersion || this.isDocumentEditPending) throw new Error(i18n.t('autosave.pendingEdits'));
   }
 
   setShapePreviewActive(active: boolean): void {
+    if (this.shapePreviewActive !== active) this.changeVersion++;
     this.shapePreviewActive = active;
     if (active) this.invalidatePendingFilter();
   }
@@ -167,7 +222,7 @@ class EditorStore {
     this.updateHistoryFlags();
     const token = Symbol('gesture');
     this.invalidatePendingFilter();
-    this.gestureHistory = { token, snapshot: this.captureSnapshot(), layer: this.activeLayer, layers: [...this.layers] };
+    this.gestureHistory = { token, snapshot: this.captureSnapshot(), layer: this.activeLayer, layers: [...this.layers], wasDirty: this.isDirty, lastVersion: this.changeVersion };
     return token;
   }
 
@@ -186,6 +241,10 @@ class EditorStore {
     if (commit) {
       this.appendHistorySnapshot(gesture.snapshot);
     } else {
+      if (this.changeVersion === gesture.lastVersion) {
+        this.changeVersion++;
+        this.isDirty = gesture.wasDirty;
+      }
       const saved = gesture.snapshot.layers.find((layer) => layer.id === gesture.layer.id);
       if (!saved) return;
       gesture.layer.ctx.putImageData(saved.data, 0, 0);
@@ -204,7 +263,7 @@ class EditorStore {
 
   newCanvas(width: number, height: number): void {
     validateCanvasSize(width, height, 'New canvas');
-    this.pushHistory();
+    this.pushHistory(false);
     this.width = width;
     this.height = height;
     this.layers = [];
@@ -213,45 +272,45 @@ class EditorStore {
     this.viewport.fitToScreen();
     this.zoom = this.viewport.zoom;
     this.adjustments = { brightness: 0, contrast: 0, saturation: 0, hue: 0, temperature: 0, vibrance: 0, exposure: 0, highlights: 0, shadows: 0 };
+    this.replaceDocument(false);
     this.triggerRender();
   }
 
   async addImageLayer(file: File): Promise<void> {
+    const version = this.changeVersion;
     const img = await loadImageFromFile(file);
-    const orientation = await getEXIFOrientation(file);
+    this.assertUnchanged(version);
 
-    let sourceCanvas: HTMLCanvasElement;
-    if (orientation !== 1) {
-      sourceCanvas = applyEXIFOrientation(img, orientation);
-    } else {
-      sourceCanvas = document.createElement('canvas');
-      sourceCanvas.width = img.width;
-      sourceCanvas.height = img.height;
-      sourceCanvas.getContext('2d')!.drawImage(img, 0, 0);
-    }
-    validateCanvasSize(sourceCanvas.width, sourceCanvas.height, 'Image layer');
+    // The browser decoder already applies the JPEG's EXIF orientation.
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    validateCanvasSize(width, height, 'Image layer');
     validateLayerCount(this.layers.length + 1);
-    this.validateDocumentAddition(sourceCanvas.width, sourceCanvas.height);
+    this.validateDocumentAddition(width, height);
 
-    if (!this.hasImage) {
-      this.width = sourceCanvas.width;
-      this.height = sourceCanvas.height;
+    const wasEmpty = !this.hasImage;
+    if (wasEmpty) {
+      this.width = width;
+      this.height = height;
       this.viewport.setCanvasSize(this.width, this.height);
       this.viewport.fitToScreen();
       this.zoom = this.viewport.zoom;
     }
 
     this.pushHistory();
-    const layer = createLayer(sourceCanvas.width, sourceCanvas.height, file.name.replace(/\.[^/.]+$/, ''));
-    layer.ctx.drawImage(sourceCanvas, 0, 0);
+    const layer = createLayer(width, height, file.name.replace(/\.[^/.]+$/, ''));
+    layer.ctx.drawImage(img, 0, 0);
     updateThumbnail(layer);
     this.layers = [...this.layers, layer];
     this.activeLayerId = layer.id;
+    if (wasEmpty) this.replaceDocument(true);
     this.triggerRender();
   }
 
   async loadPsd(file: File): Promise<void> {
+    const version = this.changeVersion;
     const result = await importPsdFromFile(file);
+    this.assertUnchanged(version);
     validateCanvasSize(result.width, result.height, 'PSD canvas');
     validateLayerCount(result.layers.length);
     this.validateDocumentLayers(result.layers, 'PSD');
@@ -263,6 +322,7 @@ class EditorStore {
     this.viewport.setCanvasSize(this.width, this.height);
     this.viewport.fitToScreen();
     this.zoom = this.viewport.zoom;
+    this.replaceDocument(true);
     this.triggerRender();
   }
 
@@ -378,7 +438,25 @@ class EditorStore {
     this.triggerRender();
   }
 
+  private finishPendingPreviews(): void {
+    if (this.finalizingPreviews) return;
+    this.finalizingPreviews = true;
+    try {
+      this.flushAdjustmentUpdate?.();
+      if (this.opacityPreviewId) {
+        const id = this.opacityPreviewId;
+        const layer = this.layers.find((item) => item.id === id);
+        if (layer) this.commitLayerOpacity(id, layer.opacity, this.opacityPreviewOriginal);
+        else this.opacityPreviewId = null;
+      }
+      if ((this.activeLayer as LayerWithOriginal | null)?._originalImageData) this.commitAdjustments();
+    } finally {
+      this.finalizingPreviews = false;
+    }
+  }
+
   setActiveLayer(id: string): void {
+    if (id !== this.activeLayerId) this.finishPendingPreviews();
     if (this.gestureHistory && id !== this.activeLayerId) this.endGestureHistory(this.gestureHistory.token, true);
     this.activeLayerId = id;
   }
@@ -397,9 +475,15 @@ class EditorStore {
 
   previewLayerOpacity(id: string, opacity: number): void {
     const layer = this.layers.find((l) => l.id === id);
+    if (layer && this.opacityPreviewId !== id) {
+      this.finishPendingPreviews();
+      this.opacityPreviewId = id;
+      this.opacityPreviewOriginal = layer.opacity;
+    }
     if (layer) {
       const nextOpacity = this.normalizeOpacity(opacity);
       if (layer.opacity === nextOpacity) return;
+      this.changeVersion++;
       layer.opacity = nextOpacity;
       this.layers = [...this.layers];
       this.triggerRender();
@@ -407,6 +491,7 @@ class EditorStore {
   }
 
   commitLayerOpacity(id: string, opacity: number, previousOpacity?: number): void {
+    if (this.opacityPreviewId === id) this.opacityPreviewId = null;
     const layer = this.layers.find((l) => l.id === id);
     if (layer) {
       const nextOpacity = this.normalizeOpacity(opacity);
@@ -456,6 +541,7 @@ class EditorStore {
   }
 
   setTool(tool: ToolType): void {
+    if (tool !== this.tool) this.finishPendingPreviews();
     const redrawGradient = this.tool !== tool && (this.tool === 'gradient' || tool === 'gradient');
     this.tool = tool;
     if (tool !== 'select' && tool !== 'gradient') this.selectionRect = null;
@@ -623,25 +709,53 @@ class EditorStore {
     this.triggerRender();
   }
 
+  get mergeDownUnsafe(): boolean {
+    const index = this.layers.findIndex((layer) => layer.id === this.activeLayerId);
+    if (index < 1) return false;
+    const bottom = this.layers[index - 1];
+    const top = this.layers[index];
+    if (index > 1) {
+      return bottom.isAdjustment || top.isAdjustment || bottom.blendMode !== 'normal' || top.blendMode !== 'normal';
+    }
+    if (bottom.isAdjustment || top.isAdjustment) {
+      const outside = [bottom, top].some((layer) => layer.x < 0 || layer.y < 0
+        || layer.x + layer.width > this.width || layer.y + layer.height > this.height);
+      return outside || this.layers.slice(index + 1).some((layer) => layer.isAdjustment);
+    }
+    return false;
+  }
+
+  get canMergeDown(): boolean {
+    const index = this.layers.findIndex((layer) => layer.id === this.activeLayerId);
+    return index >= 1 && !this.mergeDownUnsafe && !this.isDocumentEditPending;
+  }
+
   mergeDown(): void {
-    if (!this.activeLayerId) return;
-    const idx = this.layers.findIndex((l) => l.id === this.activeLayerId);
-    if (idx <= 0) return;
-    this.pushHistory();
-    const top = this.layers[idx];
-    const bottom = this.layers[idx - 1];
-    const merged = createLayer(bottom.width, bottom.height, bottom.name, bottom.x, bottom.y);
-    merged.ctx.drawImage(bottom.canvas, 0, 0);
-    merged.ctx.save();
-    merged.ctx.globalAlpha = top.opacity;
-    merged.ctx.globalCompositeOperation = top.blendMode as GlobalCompositeOperation;
-    merged.ctx.drawImage(top.canvas, top.x - bottom.x, top.y - bottom.y);
-    merged.ctx.restore();
-    merged.opacity = bottom.opacity;
-    merged.visible = bottom.visible;
-    merged.blendMode = bottom.blendMode;
+    if (!this.canMergeDown) return;
+    const index = this.layers.findIndex((layer) => layer.id === this.activeLayerId);
+    const bottom = this.layers[index - 1];
+    const top = this.layers[index];
+    const remaining = this.layers.filter((_, i) => i !== index - 1 && i !== index);
+    const hasAdjustment = bottom.isAdjustment || top.isAdjustment;
+    const left = hasAdjustment ? 0 : Math.floor(Math.min(0, bottom.x, top.x));
+    const topEdge = hasAdjustment ? 0 : Math.floor(Math.min(0, bottom.y, top.y));
+    const right = hasAdjustment ? this.width : Math.ceil(Math.max(this.width, bottom.x + bottom.width, top.x + top.width));
+    const bottomEdge = hasAdjustment ? this.height : Math.ceil(Math.max(this.height, bottom.y + bottom.height, top.y + top.height));
+    const mergedWidth = right - left;
+    const mergedHeight = bottomEdge - topEdge;
+    let decodedBytes = 0;
+    for (const layer of remaining) {
+      decodedBytes = addDecodedPixelBytes(decodedBytes, layer.width, layer.height, 'Merged document');
+      if (layer.mask) decodedBytes = addDecodedPixelBytes(decodedBytes, layer.width, layer.height, 'Merged document');
+    }
+    addDecodedPixelBytes(decodedBytes, mergedWidth, mergedHeight, 'Merged document');
+
+    const merged = createLayer(mergedWidth, mergedHeight, bottom.name, left, topEdge);
+    const pair = [bottom, top].map((layer) => ({ ...layer, x: layer.x - left, y: layer.y - topEdge }));
+    renderComposite(merged.ctx, pair, mergedWidth, mergedHeight);
     updateThumbnail(merged);
-    this.layers = [...this.layers.slice(0, idx - 1), merged, ...this.layers.slice(idx + 1)];
+    this.pushHistory();
+    this.layers = [...this.layers.slice(0, index - 1), merged, ...this.layers.slice(index + 1)];
     this.activeLayerId = merged.id;
     this.triggerRender();
   }
@@ -1105,6 +1219,7 @@ class EditorStore {
     if (!layer._originalImageData) {
       layer._originalImageData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
     }
+    this.changeVersion++;
     const adjusted = applyAdjustments(layer._originalImageData, adj);
     layer.ctx.putImageData(adjusted, 0, 0);
     layer.revision++;
@@ -1116,6 +1231,7 @@ class EditorStore {
     if (!this.activeLayer) return;
     const layer = this.activeLayer as LayerWithOriginal;
     if (layer._originalImageData) {
+      this.changeVersion++;
       layer.ctx.putImageData(layer._originalImageData, 0, 0);
       layer._originalImageData = null;
       layer.revision++;
@@ -1131,9 +1247,9 @@ class EditorStore {
     if (layer._originalImageData) {
       const adjusted = layer.ctx.getImageData(0, 0, layer.width, layer.height);
       layer.ctx.putImageData(layer._originalImageData, 0, 0);
+      layer._originalImageData = null;
       this.pushHistory();
       layer.ctx.putImageData(adjusted, 0, 0);
-      layer._originalImageData = null;
       layer.revision++;
       updateThumbnail(layer);
       this.triggerRender();
@@ -1187,14 +1303,20 @@ class EditorStore {
   }
 
   async saveProject(): Promise<void> {
+    if (this.isDocumentEditPending) throw new Error(i18n.t('autosave.finishEdit'));
+    const version = this.changeVersion;
+    const document = this.documentVersion;
     const project = await exportProject(this.layers, this.width, this.height, this.activeLayerId);
     downloadProject(project);
+    if (version === this.changeVersion && document === this.documentVersion) this.isDirty = false;
   }
 
   async loadProject(file: File): Promise<void> {
+    const version = this.changeVersion;
     const project = await loadProjectFile(file);
     const result = await importProject(project);
-    this.pushHistory();
+    this.assertUnchanged(version);
+    this.pushHistory(false);
     this.layers = result.layers;
     this.width = result.width;
     this.height = result.height;
@@ -1202,21 +1324,20 @@ class EditorStore {
     this.viewport.setCanvasSize(this.width, this.height);
     this.viewport.fitToScreen();
     this.zoom = this.viewport.zoom;
+    this.replaceDocument(false);
     this.triggerRender();
   }
 
-  async autosave(): Promise<boolean> {
-    if (!this.hasImage || this.layers.length === 0) return true;
-    const project = await exportProject(this.layers, this.width, this.height, this.activeLayerId);
-    return await saveAutosave(project);
-  }
-
-  async checkAutosave(): Promise<ProjectFile | null> {
-    return await loadAutosave();
+  async recoverySnapshot(): Promise<ProjectFile | null> {
+    if (!this.hasImage || !this.layers.length || this.isDocumentEditPending) return null;
+    return exportProject(this.layers, this.width, this.height, this.activeLayerId);
   }
 
   async restoreAutosave(project: ProjectFile): Promise<void> {
+    const version = this.changeVersion;
     const result = await importProject(project);
+    this.assertUnchanged(version);
+    this.pushHistory(false);
     this.layers = result.layers;
     this.width = result.width;
     this.height = result.height;
@@ -1224,12 +1345,8 @@ class EditorStore {
     this.viewport.setCanvasSize(this.width, this.height);
     this.viewport.fitToScreen();
     this.zoom = this.viewport.zoom;
-    this.pushHistory();
+    this.replaceDocument(true);
     this.triggerRender();
-  }
-
-  async discardAutosave(): Promise<void> {
-    await clearAutosave();
   }
 
   render(ctx: CanvasRenderingContext2D, vw: number, vh: number): void {
@@ -1260,7 +1377,9 @@ class EditorStore {
     ctx.strokeRect(cx - 0.5, cy - 0.5, cw + 1, ch + 1);
   }
 
-  private pushHistory(): void {
+  private pushHistory(changed = true): void {
+    if (!this.finalizingPreviews) this.finishPendingPreviews();
+    if (changed) this.markDocumentChanged();
     if (this.gestureHistory) this.endGestureHistory(this.gestureHistory.token, true);
     if (!this.prepareHistoryCapture()) return;
     this.appendHistorySnapshot(this.captureSnapshot());
@@ -1283,6 +1402,7 @@ class EditorStore {
 
   private captureSnapshot(): HistorySnapshot {
     return {
+      documentId: this.documentId,
       layers: this.layers.map((l) => ({
         id: l.id,
         name: l.name,
@@ -1313,6 +1433,7 @@ class EditorStore {
     this.redoStack.push(current);
     this.redoBytes += this.estimateSnapshotBytes(current);
     this.trimRedo();
+    this.markDocumentChanged();
     this.restoreHistory(this.historyIndex);
     this.historyIndex--;
     this.updateHistoryFlags();
@@ -1331,6 +1452,7 @@ class EditorStore {
     this.historyBytes = this.history.reduce((sum, snapshot) => sum + this.estimateSnapshotBytes(snapshot), 0);
     this.history.push(beforeRedo);
     this.historyBytes += this.estimateSnapshotBytes(beforeRedo);
+    this.markDocumentChanged();
     this.restoreSnapshot(next);
     this.trimHistory();
     this.updateHistoryFlags();
@@ -1343,6 +1465,10 @@ class EditorStore {
   }
 
   private restoreSnapshot(snap: HistorySnapshot): void {
+    if (this.documentId !== snap.documentId) {
+      this.documentId = snap.documentId;
+      this.documentVersion++;
+    }
     this.layers = snap.layers.map((s) => {
       const layer = createLayer(s.width, s.height, s.name, s.x, s.y);
       layer.id = s.id;

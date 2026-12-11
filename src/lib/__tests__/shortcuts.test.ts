@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, waitFor, within } from '@testing-library/svelte';
 import App from '../../App.svelte';
 import { editor } from '../stores/editor.svelte';
+import * as storage from '../utils/storage';
 
 describe('editor keyboard and mobile controls', () => {
   beforeEach(() => {
-    vi.spyOn(editor, 'checkAutosave').mockResolvedValue(null);
+    vi.spyOn(storage, 'listAutosaves').mockResolvedValue([]);
     editor.setTool('move');
   });
 
@@ -96,21 +97,24 @@ describe('editor keyboard and mobile controls', () => {
   });
 
   it('focuses Restore first, keeps Tab in recovery, and preserves autosave on Escape', async () => {
-    vi.mocked(editor.checkAutosave).mockResolvedValue({
+    vi.mocked(storage.listAutosaves).mockResolvedValue([
+      { key: 'autosave', savedAt: 0, canvasWidth: 2, canvasHeight: 2, layerCount: 0 },
+    ]);
+    vi.spyOn(storage, 'loadAutosave').mockResolvedValue({
       version: 1, canvasWidth: 2, canvasHeight: 2, layers: [], activeLayerId: null, savedAt: 0,
     });
     const restore = vi.spyOn(editor, 'restoreAutosave').mockResolvedValue();
-    const discard = vi.spyOn(editor, 'discardAutosave').mockResolvedValue();
+    const discard = vi.spyOn(storage, 'clearAutosave').mockResolvedValue(true);
     const { findByRole, queryByRole, getByRole } = render(App);
     const recovery = await findByRole('dialog', { name: 'Recover Previous Session?' });
     const restoreButton = within(recovery).getByRole('button', { name: 'Restore' });
-    const discardButton = within(recovery).getByRole('button', { name: 'Discard' });
+    const skipButton = within(recovery).getByRole('button', { name: 'Start fresh' });
     expect(recovery).toHaveAttribute('aria-modal', 'true');
     expect(restoreButton).toHaveFocus();
 
     await fireEvent.keyDown(restoreButton, { key: 'Tab' });
-    expect(discardButton).toHaveFocus();
-    await fireEvent.keyDown(discardButton, { key: 'Tab', shiftKey: true });
+    expect(skipButton).toHaveFocus();
+    await fireEvent.keyDown(skipButton, { key: 'Tab', shiftKey: true });
     expect(restoreButton).toHaveFocus();
     await fireEvent.keyDown(restoreButton, { key: 'Escape' });
     await fireEvent.keyDown(window, { key: 'b' });

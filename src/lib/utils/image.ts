@@ -99,44 +99,50 @@ export function getEXIFOrientation(file: File): Promise<number> {
           if (marker === 0xffe1) {
             const segmentLength = view.getUint16(offset);
             offset += 2;
+            const segmentEnd = offset + segmentLength - 2;
 
-            if (segmentLength < 8 || offset + segmentLength - 2 > view.byteLength) {
+            if (segmentLength < 8 || segmentEnd > view.byteLength) {
               resolve(1);
               return;
             }
 
-            if (view.getUint32(offset) !== 0x45786966) {
+            if (view.getUint32(offset) !== 0x45786966 || view.getUint16(offset + 4) !== 0) {
+              offset = segmentEnd;
+              continue;
+            }
+
+            const tiffStart = offset + 6;
+            if (tiffStart + 8 > segmentEnd) {
               resolve(1);
               return;
             }
 
-            offset += 6;
-            if (offset + 8 > view.byteLength) {
+            const byteOrder = view.getUint16(tiffStart);
+            const little = byteOrder === 0x4949;
+            if ((!little && byteOrder !== 0x4d4d) || view.getUint16(tiffStart + 2, little) !== 42) {
+              resolve(1);
+              return;
+            }
+            const ifdOffset = view.getUint32(tiffStart + 4, little);
+            const ifdStart = tiffStart + ifdOffset;
+
+            if (ifdOffset < 8 || ifdStart + 2 > segmentEnd) {
               resolve(1);
               return;
             }
 
-            const little = view.getUint16(offset) === 0x4949;
-            offset += 2;
-            const ifdOffset = view.getUint32(offset + 4, little);
-            offset += ifdOffset;
-
-            if (offset + 2 > view.byteLength) {
-              resolve(1);
-              return;
-            }
-
-            const entries = view.getUint16(offset, little);
-            offset += 2;
+            const entries = view.getUint16(ifdStart, little);
             for (let i = 0; i < entries; i++) {
-              const entryOffset = offset + i * 12;
-              if (entryOffset + 12 > view.byteLength) break;
+              const entryOffset = ifdStart + 2 + i * 12;
+              if (entryOffset + 12 > segmentEnd) break;
               const tag = view.getUint16(entryOffset, little);
               if (tag === 0x0112) {
-                resolve(view.getUint16(entryOffset + 8, little));
+                const orientation = view.getUint16(entryOffset + 8, little);
+                resolve(orientation >= 1 && orientation <= 8 ? orientation : 1);
                 return;
               }
             }
+            offset = segmentEnd;
           } else if ((marker & 0xff00) !== 0xff00) {
             break;
           } else {
@@ -186,7 +192,7 @@ export function applyEXIFOrientation(
     case 4: ctx.scale(1, -1); ctx.translate(0, -h); break;
     case 5: ctx.rotate(Math.PI / 2); ctx.scale(1, -1); break;
     case 6: ctx.rotate(Math.PI / 2); ctx.translate(0, -h); break;
-    case 7: ctx.rotate(Math.PI / 2); ctx.scale(-1, 1); ctx.translate(-w, 0); ctx.translate(0, h); break;
+    case 7: ctx.rotate(Math.PI / 2); ctx.scale(-1, 1); ctx.translate(-w, -h); break;
     case 8: ctx.rotate(-Math.PI / 2); ctx.translate(-w, 0); break;
   }
 

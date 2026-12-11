@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { editor } from './lib/stores/editor.svelte';
   import Toolbar from './lib/components/Toolbar.svelte';
   import CanvasArea from './lib/components/CanvasArea.svelte';
@@ -27,15 +27,20 @@
   import PrintDialog from './lib/components/PrintDialog.svelte';
   import { toast } from './lib/stores/toast.svelte';
   import { i18n } from './lib/utils/i18n.svelte';
-  import type { ProjectFile } from './lib/utils/project';
+  import { RecoverySession } from './lib/utils/recovery';
+  import { clearAutosave, listAutosaves, loadAutosave, type AutosaveEntry } from './lib/utils/storage';
   import { getErrorMessage } from './lib/utils/limits';
 
   type Dialog = 'export' | 'resize' | 'new' | 'rotate' | 'batch' | 'print' | 'info';
 
   let panelsOpen = $state(true);
   let dialog = $state<Dialog | null>(null);
-  let autosaveProject = $state<ProjectFile | null>(null);
-  const activeDialog = $derived(autosaveProject ? 'autosave' : dialog);
+  const recovery = new RecoverySession();
+  let entries = $state.raw<AutosaveEntry[] | null>(null);
+  let recoveryBusy = $state(false);
+  let returning = $state(false);
+  let checkId = 0;
+  const activeDialog = $derived(entries ? 'autosave' : dialog);
   let dialogHost: HTMLDivElement;
   let canvas: HTMLElement;
   let previousFocus: HTMLElement | null = null;
@@ -77,7 +82,7 @@
   }
 
   $effect(() => {
-    if (!activeDialog) return;
+    if (!activeDialog || recoveryBusy) return;
     const panel = dialogPanel();
     if (!panel) return;
     panel.setAttribute('aria-modal', 'true');
@@ -94,6 +99,7 @@
       e.preventDefault();
       e.stopPropagation();
       if (activeDialog !== 'autosave') closeDialog();
+      else if (returning && !recoveryBusy) closeRecovery();
     } else if (e.key === 'Tab') {
       if (!panel) return;
       const stops = dialogTabStops(panel);
@@ -152,13 +158,21 @@
       .catch((error) => toast.error(`${i18n.t('toast.saveFailed')}: ${getErrorMessage(error)}`));
   }
 
+  function confirmReplacement(): boolean {
+    if (editor.isDocumentEditPending) {
+      toast.error(i18n.t('autosave.finishEdit'));
+      return false;
+    }
+    return !editor.isDirty || window.confirm(i18n.t('autosave.replaceConfirm'));
+  }
+
   function handleLoadProject() {
     projectFileInput.click();
   }
 
   async function handleProjectFileChange(e: Event) {
     const input = e.target as HTMLInputElement;
-    if (input.files && input.files.length > 0) {
+    if (input.files && input.files.length > 0 && !activeDialog && confirmReplacement()) {
       try {
         await editor.loadProject(input.files[0]);
         toast.success(i18n.t('toast.projectLoaded'));
@@ -169,73 +183,107 @@
     input.value = '';
   }
 
-  let autosaveTimer: ReturnType<typeof setInterval> | null = null;
-  let autosaveCheckId = 0;
-
-  async function checkAutosave() {
-    const checkId = ++autosaveCheckId;
-    const project = await editor.checkAutosave();
-    if (checkId !== autosaveCheckId) return;
-    if (project) {
-      if (!activeDialog) rememberFocus();
-      autosaveProject = project;
-    } else startAutosave();
-  }
-
-  function stopAutosave() {
-    if (autosaveTimer) {
-      clearInterval(autosaveTimer);
-      autosaveTimer = null;
+  async function checkRecovery(manual = false) {
+    const request = ++checkId;
+    const version = editor.changeVersion;
+    try {
+      const available = await listAutosaves();
+      if (request !== checkId || activeDialog || (!manual && (!available.length || version !== editor.changeVersion))) return;
+      rememberFocus();
+      returning = manual;
+      entries = available;
+    } catch (error) {
+      if (request === checkId) toast.error(`${i18n.t('toast.checkFailed')} ${getErrorMessage(error)}`);
     }
   }
 
-  function startAutosave() {
-    stopAutosave();
-    autosaveTimer = setInterval(() => {
-      editor.autosave()
-        .then((ok) => {
-          if (ok) autosaveFailureShown = false;
-          else if (!autosaveFailureShown) {
-            autosaveFailureShown = true;
-            toast.error(i18n.t('toast.autosaveFailed'));
-          }
-        })
-        .catch((error) => {
-          if (!autosaveFailureShown) {
-            autosaveFailureShown = true;
-            toast.error(`${i18n.t('toast.autosaveFailed')} ${getErrorMessage(error)}`);
-          }
-        });
-    }, 30000);
+  function closeRecovery() {
+    entries = null;
+    void restoreFocus();
   }
 
-  async function handleRestoreAutosave() {
-    if (autosaveProject) {
-      try {
-        await editor.restoreAutosave(autosaveProject);
-      } catch (error) {
-        toast.error(`${i18n.t('toast.restoreFailed')} ${getErrorMessage(error)}`);
+  async function handleRestoreAutosave(entry: AutosaveEntry) {
+    if (recoveryBusy || !confirmReplacement()) return;
+    recoveryBusy = true;
+    const version = editor.changeVersion;
+    try {
+      const project = await loadAutosave(entry.key, entry.savedAt);
+      if (!project) {
+        toast.error(i18n.t('autosave.changed'));
+        entries = await listAutosaves();
         return;
       }
+      if (version !== editor.changeVersion) throw new Error(i18n.t('autosave.pendingEdits'));
+      await editor.restoreAutosave(project);
+      recovery.resume(editor, entry);
+      closeRecovery();
+    } catch (error) {
+      toast.error(`${i18n.t('toast.restoreFailed')} ${getErrorMessage(error)}`);
+    } finally {
+      recoveryBusy = false;
     }
-    autosaveProject = null;
-    void restoreFocus();
-    startAutosave();
   }
 
-  function handleDiscardAutosave() {
-    editor.discardAutosave();
-    autosaveProject = null;
-    void restoreFocus();
-    startAutosave();
+  async function handleDiscardAutosave(entry: AutosaveEntry) {
+    if (recoveryBusy || !window.confirm(i18n.t('autosave.discardConfirm'))) return;
+    recoveryBusy = true;
+    try {
+      if (!await clearAutosave(entry.key, entry.savedAt)) {
+        toast.error(i18n.t('autosave.discardFailed'));
+        entries = await listAutosaves();
+        return;
+      }
+      recovery.discarded(editor, entry);
+      entries = entries?.filter(item => item.key !== entry.key) ?? [];
+      if (entries.length === 0) closeRecovery();
+    } catch (error) {
+      toast.error(`${i18n.t('toast.checkFailed')} ${getErrorMessage(error)}`);
+    } finally {
+      recoveryBusy = false;
+    }
   }
 
+  async function checkpoint() {
+    if (entries || !editor.layers.length) return;
+    try {
+      if (await recovery.checkpoint(editor)) {
+        autosaveFailureShown = false;
+        return;
+      }
+    } catch (error) {
+      if (!autosaveFailureShown) toast.error(`${i18n.t('toast.autosaveFailed')} ${getErrorMessage(error)}`);
+      autosaveFailureShown = true;
+      return;
+    }
+    if (!autosaveFailureShown) toast.error(i18n.t('toast.autosaveFailed'));
+    autosaveFailureShown = true;
+  }
+
+  // Register only while necessary. Browser policy controls whether the native
+  // prompt can be shown, and a final asynchronous write is never guaranteed.
   $effect(() => {
-    checkAutosave()
-      .catch((error) => toast.error(`${i18n.t('toast.checkFailed')} ${getErrorMessage(error)}`));
+    if (!editor.isDirty && !editor.isDocumentEditPending) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  });
+
+  onMount(() => {
+    void checkRecovery();
+    const timer = setInterval(checkpoint, 30000);
+    function saveWhenHidden() {
+      if (document.visibilityState === 'hidden') void checkpoint();
+    }
+    document.addEventListener('visibilitychange', saveWhenHidden);
+    window.addEventListener('pagehide', checkpoint);
     return () => {
-      autosaveCheckId++;
-      stopAutosave();
+      checkId++;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', saveWhenHidden);
+      window.removeEventListener('pagehide', checkpoint);
     };
   });
 </script>
@@ -256,6 +304,9 @@
       onprint={() => openDialog('print')}
       onsaveproject={handleSaveProject}
       onloadproject={handleLoadProject}
+      onrecover={() => checkRecovery(true)}
+      canReplace={confirmReplacement}
+      blocked={!!activeDialog}
     />
 
     <div class="flex flex-col md:flex-row flex-1 min-h-0 overflow-hidden">
@@ -303,14 +354,15 @@
 </ErrorBoundary>
 
 <div bind:this={dialogHost} role="presentation" onkeydown={(event) => event.stopPropagation()}>
-  {#if autosaveProject}
-    <AutosaveDialog project={autosaveProject} onrestore={handleRestoreAutosave} ondiscard={handleDiscardAutosave} />
+  {#if entries}
+    <AutosaveDialog {entries} {returning} busy={recoveryBusy} onrestore={handleRestoreAutosave}
+      ondiscard={handleDiscardAutosave} onskip={closeRecovery} />
   {:else if dialog === 'export'}
     <ExportDialog onclose={() => closeDialog('export')} />
   {:else if dialog === 'resize'}
     <ResizeDialog onclose={() => closeDialog('resize')} />
   {:else if dialog === 'new'}
-    <NewCanvasDialog onclose={() => closeDialog('new')} />
+    <NewCanvasDialog canReplace={confirmReplacement} onclose={() => closeDialog('new')} />
   {:else if dialog === 'rotate'}
     <RotateDialog onclose={() => closeDialog('rotate')} />
   {:else if dialog === 'batch'}

@@ -218,6 +218,7 @@
   }
 
   function resetGesture(rollback: boolean) {
+    editor.endStroke();
     if (touchHistory) {
       editor.endGestureHistory(touchHistory, !rollback);
       touchHistory = null;
@@ -474,9 +475,14 @@
         x: rawCanvasPos.x - dragStart.x,
         y: rawCanvasPos.y - dragStart.y,
       });
-      editor.activeLayer.x = Math.round(nextLayerPos.x);
-      editor.activeLayer.y = Math.round(nextLayerPos.y);
-      editor.triggerRender();
+      const x = Math.round(nextLayerPos.x);
+      const y = Math.round(nextLayerPos.y);
+      if (editor.activeLayer.x !== x || editor.activeLayer.y !== y) {
+        editor.activeLayer.x = x;
+        editor.activeLayer.y = y;
+        editor.markDocumentChanged();
+        editor.triggerRender();
+      }
       return;
     }
 
@@ -577,6 +583,7 @@
     }, point, brushStroke.last);
     brushStroke.last = point;
     if (!painted) return;
+    editor.markGestureChanged(touchHistory);
     if (!paintingMask) layer.revision++;
     editor.triggerRender();
   }
@@ -608,6 +615,7 @@
       layer.ctx.restore();
     }
 
+    editor.markGestureChanged(touchHistory);
     layer.revision++;
     editor.triggerRender();
   }

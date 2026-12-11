@@ -27,6 +27,10 @@ async function verify(name) {
     const errors = [];
     const workers = [];
     page.on('pageerror', err => errors.push(err.message));
+    page.on('dialog', dialog => {
+      if (dialog.type() !== 'confirm' && dialog.type() !== 'beforeunload') errors.push(dialog.message());
+      return dialog.accept();
+    });
     page.on('worker', worker => workers.push(worker.url()));
     const button = (label, area = page) => area.getByRole('button', { name: label, exact: true });
     const top = label => button(label, page.locator('header'));
@@ -101,6 +105,28 @@ async function verify(name) {
     assert.deepEqual([width, height], [12, 10]);
     assert(blend.every((v, i) => Math.abs(v - [117, 73, 130, 255][i]) <= 2));
     assert.deepEqual(masked, [200, 40, 30, 255]);
+    // Merge the masked, half-opacity layer down onto its base, and verify
+    // every output pixel as well as the editable state following Undo.
+    await page.getByText('Blue overlay', { exact: true }).click();
+    await button('Merge Down').click();
+    await waitForLayers(2);
+    const merged = await exportImage('PNG');
+    const changed = await page.evaluate(async images => {
+      const [before, after] = await Promise.all(images.map(async encoded => {
+        const image = new Image();
+        image.src = 'data:image/png;base64,' + encoded;
+        await image.decode();
+        const ctx = document.createElement('canvas').getContext('2d');
+        ctx.drawImage(image, 0, 0);
+        return ctx.getImageData(0, 0, 12, 10).data;
+      }));
+      return before.filter((value, i) => value !== after[i]).length;
+    }, [png, merged].map(data => data.toString('base64')));
+    assert.equal(changed, 0, 'Merge Down must preserve the masked composite');
+    await page.keyboard.press('Control+z');
+    await waitForLayers(3);
+    const separated = await save();
+    assert.equal(separated.layers[1].maskDataUrl, psd.layers[1].maskDataUrl);
     await exportImage('JPEG');
     const webp = await page.evaluate(() => document.createElement('canvas').toDataURL('image/webp').startsWith('data:image/webp;'));
     if (webp) {
@@ -154,11 +180,11 @@ async function verify(name) {
         request.onsuccess = () => resolve(request.result);
       });
       const stored = await new Promise(resolve => {
-        const request = db.transaction('projects').objectStore('projects').get('autosave');
+        const request = db.transaction('projects').objectStore('projects').getAll();
         request.onsuccess = () => resolve(request.result);
       });
       db.close();
-      return stored?.layers[0]?.maskDataUrl === mask;
+      return stored.some(project => project.layers[0]?.maskDataUrl === mask);
     }, hidden.layers[0].maskDataUrl);
     const deadline = Date.now() + 65000;
     while (!await hasAutosave()) {

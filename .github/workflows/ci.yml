@@ -24,8 +24,8 @@ jobs:
       - name: Type check
         run: npm run check
 
-      - name: Test
-        run: npm run test
+      - name: Test with library coverage
+        run: npm run test:coverage
 
       - name: Build
         run: npm run build
@@ -49,3 +49,9 @@ jobs:
       - run: npm run fixtures:release
       - run: npx playwright install --with-deps ${{ matrix.browser }}
       - run: npm run test:browser -- ${{ matrix.browser }}
+      - run: npm run test:recovery -- ${{ matrix.browser }}
+      - run: npm run test:layers -- ${{ matrix.browser }}
+      - if: matrix.browser == 'chromium'
+        run: npm run test:input -- chromium
+      - if: matrix.browser == 'chromium'
+        run: npm run test:upgrade -- chromium

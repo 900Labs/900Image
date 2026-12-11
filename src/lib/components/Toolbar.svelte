@@ -20,12 +20,15 @@
     onnewcanvas?: () => void;
     onsaveproject?: () => void;
     onloadproject?: () => void;
+    onrecover?: () => void;
+    canReplace?: () => boolean;
+    blocked?: boolean;
     onrotate?: () => void;
     onbatch?: () => void;
     onprint?: () => void;
   }
 
-  let { onexport, onresize, onnewcanvas, onsaveproject, onloadproject, onrotate, onbatch, onprint }: Props = $props();
+  let { onexport, onresize, onnewcanvas, onsaveproject, onloadproject, onrotate, onbatch, onprint, onrecover, canReplace, blocked }: Props = $props();
 
   const tools: { id: ToolType; shortcut: string; icon: string }[] = [
     { id: 'move', shortcut: 'V', icon: '↖' },
@@ -65,7 +68,7 @@
 
   async function handleDrop(e: DragEvent) {
     e.preventDefault();
-    if (e.dataTransfer?.files) {
+    if (!blocked && e.dataTransfer?.files) {
       await loadFiles(Array.from(e.dataTransfer.files));
     }
   }
@@ -83,7 +86,8 @@
     }
 
     for (const file of selectedFiles) {
-      if (editor.layers.length >= LIMITS.maxLayers) {
+      if (blocked || (isPsdFile(file) && canReplace && !canReplace())) break;
+      if (!isPsdFile(file) && editor.layers.length >= LIMITS.maxLayers) {
         toast.error(i18n.t('toast.importLayerLimit', { limit: LIMITS.maxLayers }));
         break;
       }
@@ -219,19 +223,28 @@
 
   <input bind:this={fileInput} type="file" accept={fileAccept} multiple class="hidden" onchange={handleFileChange} />
 
+  {#if editor.isDirty}<span id="unsaved-status" hidden>{i18n.t('autosave.unsaved')}</span>{/if}
   <button class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors" onclick={openFile}>{i18n.t('action.open')}</button>
   <button class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors" onclick={() => onnewcanvas?.()}>{i18n.t('action.new')}</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={() => onsaveproject?.()}
     disabled={!editor.hasImage}
+    aria-describedby={editor.isDirty ? 'unsaved-status' : undefined}
     title={i18n.t('shortcut.hint', { label: i18n.t('action.saveProject'), shortcut: 'Ctrl+S' })}
-  >{i18n.t('action.save')}</button>
+  >{i18n.t('action.save')}{#if editor.isDirty}<span aria-hidden="true" class="text-accent"> •</span>{/if}</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors"
     onclick={() => onloadproject?.()}
     title={i18n.t('action.loadProject')}
   >{i18n.t('action.load')}</button>
+  <button
+    class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400"
+    title={i18n.t('autosave.recover')}
+    aria-label={i18n.t('autosave.recover')}
+    aria-haspopup="dialog"
+    onclick={() => onrecover?.()}
+  >↺</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={() => onresize?.()}

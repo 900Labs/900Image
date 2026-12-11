@@ -35,14 +35,21 @@
     "fixtures:release": "node scripts/generate-release-fixtures.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:browser": "node scripts/browser-smoke.mjs"
+    "test:browser": "node scripts/browser-smoke.mjs",
+    "test:recovery": "node scripts/recovery-smoke.mjs",
+    "test:layers": "node scripts/layered-output.mjs",
+    "test:input": "node scripts/input-smoke.mjs",
+    "test:upgrade": "node scripts/offline-upgrade.mjs",
+    "test:coverage": "vitest run --coverage"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.0",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/svelte": "^5.4.2",
     "@tsconfig/svelte": "^5.0.4",
+    "@vitest/coverage-v8": "4.1.11",
     "autoprefixer": "^10.5.4",
+    "fake-indexeddb": "6.2.9",
     "jsdom": "^28.1.0",
     "playwright": "1.62.0",
     "postcss": "^8.5.26",

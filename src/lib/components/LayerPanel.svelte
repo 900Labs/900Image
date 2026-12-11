@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { editor } from '../stores/editor.svelte';
   import { i18n } from '../utils/i18n.svelte';
-  import { LIMITS } from '../utils/limits';
+  import { LIMITS, getErrorMessage } from '../utils/limits';
+  import { toast } from '../stores/toast.svelte';
   import { BLEND_MODES } from '../types';
   import type { Layer } from '../types';
 
@@ -39,6 +41,14 @@
     const fromIndex = parseInt(e.dataTransfer?.getData('text/plain') ?? '-1');
     if (fromIndex >= 0) {
       editor.moveLayer(fromIndex, targetIndex);
+    }
+  }
+
+  function mergeDown() {
+    try {
+      editor.mergeDown();
+    } catch (error) {
+      toast.error(getErrorMessage(error));
     }
   }
 
@@ -110,11 +120,15 @@
       >☀</button>
       <button
         class="px-2 py-0.5 rounded text-xs hover:bg-surface-lighter text-gray-400 disabled:opacity-30"
-        onclick={() => editor.mergeDown()}
-        disabled={!editor.activeLayerId || editor.layers.findIndex((l) => l.id === editor.activeLayerId) <= 0}
-        title={i18n.t('layer.mergeDown')}
+        onclick={mergeDown}
+        disabled={!editor.canMergeDown}
+        title={i18n.t(editor.mergeDownUnsafe ? 'layer.mergeUnsafe' : 'layer.mergeDown')}
         aria-label={i18n.t('layer.mergeDown')}
+        aria-describedby={editor.mergeDownUnsafe ? 'merge-down-unsafe' : undefined}
       >⬇</button>
+      {#if editor.mergeDownUnsafe}
+        <span id="merge-down-unsafe" class="sr-only">{i18n.t('layer.mergeUnsafe')}</span>
+      {/if}
       <button
         class="px-2 py-0.5 rounded text-xs hover:bg-surface-lighter text-gray-400 disabled:opacity-30"
         onclick={() => editor.flattenAll()}
@@ -176,10 +190,15 @@
               use:focusName
               class="w-full bg-surface-dark text-xs px-1 py-0.5 rounded outline-none"
               onblur={commitEdit}
-              onkeydown={(e) => {
+              onkeydown={async (e) => {
                 e.stopPropagation();
+                if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return;
+                e.preventDefault();
+                const row = e.currentTarget.closest<HTMLElement>('[draggable=true]');
                 if (e.key === 'Enter') commitEdit();
-                if (e.key === 'Escape') editingId = null;
+                else editingId = null;
+                await tick();
+                if (!editingId && row?.isConnected) row.focus({ preventScroll: true });
               }}
             />
           {:else}

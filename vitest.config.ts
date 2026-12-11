@@ -8,6 +8,12 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./src/lib/__tests__/setup.ts'],
     include: ['src/lib/__tests__/**/*.test.ts'],
+    coverage: {
+      provider: 'v8',
+      include: ['src/lib/**/*.ts'],
+      exclude: ['src/lib/__tests__/**', 'src/lib/components/**', '**/*.d.ts'],
+      reporter: ['text', 'json-summary', 'html'],
+    },
   },
   resolve: {
     conditions: ['browser'],

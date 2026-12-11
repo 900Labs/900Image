@@ -21,25 +21,24 @@
   let aspectLock = $state(true);
   let filename = $state('export');
 
-  let originalRatio = 0;
+  let sourceWidth = $derived(!flatten && editor.activeLayer ? editor.activeLayer.width : editor.width);
+  let sourceHeight = $derived(!flatten && editor.activeLayer ? editor.activeLayer.height : editor.height);
+  let sourceRatio = $derived(sourceHeight > 0 ? sourceWidth / sourceHeight : 0);
 
   $effect(() => {
-    if (editor.width > 0 && editor.height > 0) {
-      originalRatio = editor.width / editor.height;
-      if (resizeWidth === 0) resizeWidth = editor.width;
-      if (resizeHeight === 0) resizeHeight = editor.height;
-    }
+    resizeWidth = sourceWidth;
+    resizeHeight = sourceHeight;
   });
 
   function onWidthChange() {
-    if (aspectLock && originalRatio > 0) {
-      resizeHeight = Math.round(resizeWidth / originalRatio);
+    if (aspectLock && sourceRatio > 0 && resizeWidth > 0) {
+      resizeHeight = Math.max(1, Math.round(resizeWidth / sourceRatio));
     }
   }
 
   function onHeightChange() {
-    if (aspectLock && originalRatio > 0) {
-      resizeWidth = Math.round(resizeHeight * originalRatio);
+    if (aspectLock && sourceRatio > 0 && resizeHeight > 0) {
+      resizeWidth = Math.max(1, Math.round(resizeHeight * sourceRatio));
     }
   }
 
