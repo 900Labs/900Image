@@ -109,10 +109,26 @@ async function verifyKeyboard(page) {
   await exportDialog.waitFor({ state: 'hidden' });
 }
 
+async function touchToolbar(page, label) {
+  const control = headerButton(page, label);
+  // The phone toolbar scrolls horizontally. Finish the scroll before dispatching
+  // the next touch, including when a canvas gesture has just released capture.
+  await control.evaluate(async element => {
+    element.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'instant' });
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await control.tap();
+}
+
 async function savedPixels(page, x = 90, y = 80) {
-  const download = page.waitForEvent('download');
-  await headerButton(page, 'Save').tap();
-  const project = JSON.parse(await readFile(await (await download).path(), 'utf8'));
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    touchToolbar(page, 'Save'),
+  ]).catch(async error => {
+    const alerts = await page.getByRole('alert').allTextContents();
+    throw new Error('Touch save failed. Editor messages: ' + JSON.stringify(alerts), { cause: error });
+  });
+  const project = JSON.parse(await readFile(await download.path(), 'utf8'));
   assert.equal(project.canvasWidth, imageSize.width);
   assert.equal(project.canvasHeight, imageSize.height);
   assert.equal(project.layers.length, 1);
@@ -156,13 +172,13 @@ async function verifyTouch(page, viewport) {
   });
   assert.deepEqual(layout, { stacked: true, scrollHeader: true, scrollFooter: true, pageWidth: viewport.width });
 
-  await headerButton(page, 'New').tap();
+  await touchToolbar(page, 'New');
   const dialog = page.getByRole('dialog', { name: 'New Canvas' });
   await dialog.getByRole('spinbutton', { name: 'Width' }).fill(String(imageSize.width));
   await dialog.getByRole('spinbutton', { name: 'Height' }).fill(String(imageSize.height));
   await button(dialog, 'Create').tap();
   await button(page, 'Add Layer').tap();
-  await headerButton(page, 'Brush').tap();
+  await touchToolbar(page, 'Brush');
   const canvas = page.locator('main canvas').first();
   const bounds = await canvas.boundingBox();
   const center = { x: Math.round(bounds.x + bounds.width / 2), y: Math.round(bounds.y + bounds.height / 2) };
@@ -181,7 +197,7 @@ async function verifyTouch(page, viewport) {
     const painted = await savedPixels(page);
     assert.deepEqual(painted.pixels, brushPixel);
 
-    await headerButton(page, 'Undo').tap();
+    await touchToolbar(page, 'Undo');
     const undone = await savedPixels(page);
     assert.deepEqual(undone.pixels, [0, 0, 0, 0]);
 
@@ -199,7 +215,7 @@ async function verifyTouch(page, viewport) {
     await touch('touchEnd');
     assert.equal((await savedPixels(page)).dataUrl, undone.dataUrl, 'Pinch must remove provisional pixels');
     assert(await headerButton(page, 'Redo').isEnabled(), 'Pinch must preserve redo');
-    await headerButton(page, 'Redo').tap();
+    await touchToolbar(page, 'Redo');
     assert.equal((await savedPixels(page)).dataUrl, painted.dataUrl, 'Redo must restore the committed stroke');
   } finally {
     await session.detach();
