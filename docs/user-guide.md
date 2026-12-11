@@ -22,6 +22,18 @@ On a pixel layer, choose **Add layer mask**, turn on **Paint mask**, then select
 
 The editor accepts up to 50 MiB per raster image, 100 MiB per PSD, 8,192 pixels on either canvas side, and 16 million canvas pixels. A document can have up to 40 layers. The shared decoded image memory budget is 256 MiB. Imports or edits that exceed a guardrail are rejected or stopped with a message.
 
+## Adjust light and color
+
+Select a layer and expand **Advanced**. **Highlights** changes bright areas and **Shadows** changes dark areas. Move either slider right to lighten or left to darken. **Vibrance** increases color intensity most in muted colors. Move it left to reduce color. Zero leaves the image unchanged.
+
+On a pixel layer, choose **Apply** to commit the preview or **Reset** to discard it. Use an adjustment layer to keep the sliders editable.
+
+When an older layer already uses one of these three controls, the editor keeps its original rendering. To try the corrected controls, select that layer and choose **Update controls**. The slider values stay the same but the picture may change. Choose **Undo** to restore the previous appearance. Other layers keep their own settings.
+
+### Sharing with an older editor
+
+Keep a copy of the original project before updating. A live adjustment layer with a nonzero corrected Highlights, Shadows or Vibrance setting requires project version 2, even if the layer is hidden. Older versions of 900Image cannot open those files. Other projects still save as version 1. Export a flattened PNG to share the visible result without editable layers.
+
 ## Save, recover, and export
 
 Use **Save** or Ctrl+S on Windows and Linux, or Command+S on macOS, to download a project JSON file. Use **Load** to reopen one. Project files embed PNG data for their layers. Project files have an 80 MiB limit on both save and load. If a save exceeds it, the editor warns you and cancels the download. Reduce the project size before trying again. A flattened image export can preserve the visible result, but it loses editable layers.

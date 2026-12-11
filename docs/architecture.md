@@ -33,7 +33,18 @@ History snapshots include pixel data, masks, layer metadata, active layer, and c
 
 ## Saving and recovery
 
-`src/lib/utils/project.ts` serializes editable version 1 JSON. The editor tracks document replacements separately from edits. It rejects a delayed import if the user has edited the document while decoding. Starting a project download clears the unsaved indicator only for the same document and change version. Browsers cannot guarantee the download completed. Recovery and image export leave the unsaved indicator alone.
+`src/lib/utils/project.ts` serializes editable JSON. The editor tracks document replacements separately from edits. It rejects a delayed import if the user has edited the document while decoding. Starting a project download clears the unsaved indicator only for the same document and change version. Browsers cannot guarantee the download completed. Recovery and image export leave the unsaved indicator alone.
+
+### Adjustment compatibility
+
+The renderer passes each layer's `adjustmentVersion` to `applyAdjustments`. Version 1 preserves the original arithmetic, channel rounding and filter order. Version 2 uses signed tone changes weighted by luminance and a color boost that decreases with the existing RGB range. New layers and direct pixel edits use version 2. Duplication, transforms and history preserve the layer version. Updating a legacy layer is an explicit, undoable edit.
+
+| Project file | Read and write rules |
+|---|---|
+| Version 1 | No layer version fields. On import, a live layer with nonzero Highlights, Shadows or Vibrance retains the original rendering. All other layers can use the current controls without changing the saved image. |
+| Version 2 | Every adjustment layer must carry numeric `adjustmentVersion` 1 or 2. Raster layers omit it. The writer selects this format when any corrected layer uses one of the three controls, including hidden layers. Older readers reject this format. |
+
+Keep the rendering version outside `adjustmentValues`. Both rendering and resource checks use the slider values to detect whether an adjustment has an effect. Downloads and IndexedDB snapshots use the same project serializer. The IndexedDB schema version is independent of the file version.
 
 `App.svelte` requests a checkpoint every 30 seconds, on becoming hidden and on page exit. `RecoverySession` in `src/lib/utils/recovery.ts` serializes overlapping requests, skips unchanged documents and waits for edits to be committed before saving. A final asynchronous write can be interrupted. The browser controls whether the close warning appears.
 
