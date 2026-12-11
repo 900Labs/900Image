@@ -57,7 +57,7 @@ Your images never leave your browser. 900Image has no server component and makes
 - Per-layer opacity, visibility toggle, and blend mode
 - **Layer masks** — Select **Paint mask** and use **Hide** or **Reveal** without changing the image pixels
 - **Adjustment layers** — Non-destructive adjustments that affect all layers below; re-editable at any time
-- Merge down and flatten all
+- Merge down with mask and opacity compositing, or flatten all layers
 - Layer thumbnails with live updates
 
 ### Tools
@@ -98,7 +98,7 @@ Your images never leave your browser. 900Image has no server component and makes
 
 ### Project Management
 - **Save/Load** — Serialize projects to JSON files with layers, masks, and adjustment-layer metadata
-- **Autosave** — Automatic saving to IndexedDB every 30 seconds with session recovery prompt
+- **Recovery** — Separate local copies for open projects, a recovery chooser and warnings for unsaved work
 - **Project-file validation** — Imported projects must embed PNG layer data and cannot reference external image URLs
 
 ### UX
@@ -163,6 +163,7 @@ npm run check
 
 ```bash
 npm run test
+npm run test:coverage
 ```
 
 Run the production [browser checks](docs/release/0.9.0-rc.2-validation-matrix.md) for a specific browser after installing its test binary.
@@ -172,7 +173,13 @@ npm run build
 npm run fixtures:release
 npx playwright install chromium
 npm run test:browser -- chromium
+npm run test:recovery -- chromium
+npm run test:layers -- chromium
+npm run test:input -- chromium
+npm run test:upgrade -- chromium
 ```
+
+See the [architecture guide](docs/architecture.md) for the document model, recovery rules, image processing and test coverage.
 
 ## Usage
 
@@ -221,7 +228,7 @@ Designed for older hardware and low-bandwidth environments:
 
 - No virtual DOM runtime (Svelte 5 compiles to direct DOM updates)
 - Canvas 2D API (works on any GPU/driver, no WebGL required)
-- The main editor script is about 94 kB gzipped. The optional PSD parser adds about 84 kB gzipped.
+- The main editor script is about 100 kB gzipped. The optional PSD parser adds about 84 kB gzipped.
 - Editing runs locally. The service worker caches static assets and checks for app updates.
 - Resource guardrails protect lower-memory devices:
   - Maximum canvas/layer size: 8,192px per side and 16,000,000 total pixels

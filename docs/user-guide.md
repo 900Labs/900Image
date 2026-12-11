@@ -6,7 +6,9 @@
 
 Choose **Open** or drag files onto the editor. Supported raster formats are PNG, JPEG, WebP, GIF, and BMP. You can also import PSD files. PSD support depends on whether the file's layers, masks, and blend modes map to browser canvas features.
 
-Each imported image becomes a layer. Use the layer panel to select, reorder, rename, duplicate, hide, or change the opacity of layers. Add masks and adjustment layers from the layer controls. Select a tool from the toolbar or use its shortcut below. Brush, eraser, fill, selection, text, shape, crop, and move tools act on the canvas. Clone Stamp uses Alt-click to set its source.
+Each imported raster image becomes a layer. Opening a PSD replaces the document. Use the layer panel to select, reorder, rename, duplicate, hide, or change the opacity of layers. Add masks and adjustment layers from the layer controls. Select a tool from the toolbar or use its shortcut below. Brush, eraser, fill, selection, text, shape, crop, and move tools act on the canvas. Clone Stamp uses Alt-click to set its source.
+
+**Merge Down** combines the active layer and the layer below, baking their masks and opacity into the result. It can be unavailable when combining the pair would change how other layers render. Save a project before flattening if you want to keep masks and adjustments editable.
 
 On a phone, use the **Editor panels** control below the canvas to show or hide tool settings and layer controls. The Navigator minimap is hidden on narrow screens. One finger uses the selected tool. Drag with two fingers to zoom and pan. The canvas captures touch gestures, so use **Editor panels** to reach its settings. On desktop, hold Alt and drag with other tools to pan. With Clone Stamp selected on an active layer, Alt-click sets the sample point. Middle mouse drag also pans.
 
@@ -24,9 +26,21 @@ The editor accepts up to 50 MiB per raster image, 100 MiB per PSD, 8,192 pixels 
 
 Use **Save** or Ctrl+S on Windows and Linux, or Command+S on macOS, to download a project JSON file. Use **Load** to reopen one. Project files embed PNG data for their layers. Project files have an 80 MiB limit on both save and load. If a save exceeds it, the editor warns you and cancels the download. Reduce the project size before trying again. A flattened image export can preserve the visible result, but it loses editable layers.
 
-The editor also writes an autosave to this browser's IndexedDB about every 30 seconds. On a later visit, it offers to restore a valid autosave or discard it. Autosave depends on browser storage remaining available. Clearing site data, using private browsing, or browser storage limits can remove or prevent it, so save a project file for important work. Autosaves are local to the same browser profile and site origin.
+The dot beside **Save** marks unsaved changes. Finish or reset an active edit first. The editor asks before replacing unsaved work with a new canvas, a PSD, a project file or a recovered project. Your browser may also warn when you leave. The dot clears when the editor starts the project download. If you cancel the browser's save dialog, download the file again before leaving.
 
-Choose **Export** to create PNG, JPEG, or WebP output. You can set quality, resize the result, and choose a flattened image or the active layer. Choose **Print** for paper size, orientation, fit, and margins. Batch processing accepts multiple images for resize, format conversion, and adjustments.
+### Recover a project
+
+The editor checks for changes about every 30 seconds and tries again when the page becomes hidden. Each open project with layers gets its own recovery copy in this browser profile on this site. A second tab can edit independently. If two tabs edit the same recovered copy, their changes are saved separately.
+
+1. Reopen the editor or choose **Recover projects** in the toolbar.
+2. Select a copy by date, dimensions and layer count, then choose **Restore**. Use **Save** to download a portable backup.
+3. Choose **Start fresh** to leave all copies in place. To free space, select an unwanted copy, choose **Discard** and confirm. Only that copy is removed.
+
+Recovery copies stay in IndexedDB even after a project download. Private browsing, clearing site data or a full storage quota can prevent recovery. A final save when closing the tab is never guaranteed. Keep a project file for important work.
+
+### Export and print
+
+Choose **Export** to create PNG, JPEG, or WebP output. Flatten to include the visible composite, including masks and adjustments. Active-layer export uses the layer's raw pixels and its own aspect ratio when resizing. Choose **Print** for paper size, orientation, fit, and margins. Allow the print popup if the browser blocks it. Batch processing accepts multiple images for resize, format conversion, and adjustments.
 
 WebP export depends on the browser's canvas encoder. When the browser cannot produce a valid WebP, the format is disabled with a message. PNG and JPEG remain available when their encoders work.
 

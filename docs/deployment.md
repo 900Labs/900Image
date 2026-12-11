@@ -28,7 +28,9 @@ Hosting below a path such as `/editor/` is not configured. Changing only the hos
 
 The editor processes image data locally. Its production code may fetch same-origin app assets and the service worker may read cached same-origin resources. Do not add analytics, remote image services, or external runtime dependencies without revisiting the privacy statement and CSP.
 
-Autosaves use IndexedDB under the deployed site origin and are attempted about every 30 seconds. Browser storage quotas can reject an autosave, and changing the domain or scheme creates a different origin with a separate storage area. Users should download project JSON files for portable backups before changing hosts or browser profiles. The editor reports autosave failures in the interface.
+Recovery copies live in IndexedDB under the deployed site origin. The editor checks each open project for changes about every 30 seconds and when leaving the page. A changed host, port or scheme creates a separate storage area. Ask users to download project JSON files before changing origins or browser profiles. The editor reports failed writes, including storage quota failures. Users can discard individual copies through **Recover projects**. Clearing site data also deletes recovery data.
+
+Run `npm run test:upgrade -- chromium` after installing the Playwright browser to check interrupted installation, retry and cold offline recovery. The test uses two marked builds of the current code. Also test the actual upgrade from the deployed version on a staging origin.
 
 ## Cache and PWA updates
 

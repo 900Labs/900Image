@@ -24,6 +24,8 @@ Please follow our [Code of Conduct](CODE_OF_CONDUCT.md). For vulnerabilities, us
 
 ## Pull Request Process
 
+Read the [architecture guide](docs/architecture.md) for editor state, persistence and resource limits. Run `npm run test:coverage` for the library report. Use the [browser workflows](docs/release/0.9.0-rc.2-validation-matrix.md) for changes involving pixels, recovery, input or service workers.
+
 1. Create a feature branch from `main`
 2. Make your changes with clear, focused commits
 3. Ensure `npm run check`, `npm run test`, and `npm run build` pass

@@ -7,11 +7,15 @@ Use this checklist before tagging a release. [RC2 validation](docs/release/0.9.0
 ```bash
 npm ci
 npm run check
-npm run test
+npm run test:coverage
 npm run build
 npm run fixtures:release
 npx playwright install chromium firefox webkit
 npm run test:browser -- chromium firefox webkit
+npm run test:layers -- chromium firefox webkit
+npm run test:recovery -- chromium
+npm run test:input -- chromium
+npm run test:upgrade -- chromium
 ```
 
 Use `npm run test:browser -- msedge` with an installed Microsoft Edge. Use `chrome` for installed Google Chrome.
@@ -26,7 +30,8 @@ Run `npm audit --omit=dev` only when you are comfortable sending dependency meta
 - Confirm a project file containing an external layer URL is rejected before any network request is made.
 - Verify undo/redo for brush, eraser, move, shape, crop, resize, rotate, layer settings, filters, and adjustments.
 - Verify save/load preserves layers, masks, and adjustment-layer metadata.
-- Verify autosave restore and discard.
+- Edit two projects in separate tabs and reopen both. Discard one recovery copy and check that the other survives. Check the warning before leaving or replacing unsaved work.
+- In an existing installation, verify that an upgrade preserves earlier recovery copies. Try a network interruption, a retry and an offline restart.
 - Check PNG, JPEG, WebP and print. Verify that unsupported WebP export is disabled and no mislabeled file downloads.
 - Verify offline reload after the first successful PWA load.
 - Verify the production deployment serves the documented CSP header, or at minimum preserves the CSP meta tag from `index.html`.

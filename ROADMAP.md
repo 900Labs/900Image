@@ -2,9 +2,11 @@
 
 The published prerelease is [v0.9.0-rc.1](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.1). This branch targets **v0.9.0-rc.2**. Stable release is blocked. Merging the [validation suite](https://github.com/900Labs/900Image/pull/6) did not waive device testing.
 
-## Changes under review for RC2
+## Changes in the RC2 candidate
 
 - Reopen projects with legacy layer names. Keep project downloads within the loader’s size limit. Verify IndexedDB recovery after the app goes offline.
+- Protect unsaved edits, keep separate recovery copies across tabs and recover from an interrupted offline upgrade.
+- Preserve masked pixels during safe layer merges. Verify layered PNG and JPEG exports, active-layer sizing, print layouts, keyboard handling and simulated touch input.
 - Cancel provisional drawing when a pinch begins. Restore Alt-click sampling, redo and paste in place.
 - Paint layer masks, draw linear gradients, and adjust brush and eraser hardness, opacity and pen pressure.
 - Preserve PSD stacking, opacity and raster masks. Verify exported image signatures and explain when WebP is unavailable.
@@ -13,7 +15,7 @@ The published prerelease is [v0.9.0-rc.1](https://github.com/900Labs/900Image/re
 
 ## Next in order
 
-1. Review the [compatible tooling update](https://github.com/900Labs/900Image/pull/12) and editor changes. Require clean checks on the final combined revision.
+1. Review the combined candidate with the [RC2 validation matrix](docs/release/0.9.0-rc.2-validation-matrix.md). Reproduce the Highlights and Shadows jump near zero and the weak, reversed Vibrance response. Test a correction that preserves the appearance of saved adjustment layers.
 2. Complete the [RC2 validation matrix](docs/release/0.9.0-rc.2-validation-matrix.md). Prioritize physical iOS Safari and Android Chrome, native desktop pickers, installed PWA use, printing and recovery on real devices.
 3. Follow up the nine constrained raster checks with realistic images near the 16 MP limit on older hardware, including worker fallback and undo.
 4. Finish native-speaker review, real pen testing and assistive-technology checks. Triage failures before proposing another tag.
@@ -348,5 +350,6 @@ The following phases preserve the original scope and design ideas. Some details 
 - [x] Record constrained rejection measurements for PNG, JPEG and WebP across three engines
 - [ ] Verify older-device performance on realistic documents
 - [ ] Review accessibility with assistive technology and verify translations with native speakers
-- [ ] Document architecture, measure library coverage against the 80% target and review project settings
+- [x] Document [architecture](docs/architecture.md) and measure [library coverage](docs/release/0.9.0-rc.2-validation-matrix.md) against the 80% target
+- [ ] Improve branch coverage and review project settings
 - [ ] Confirm deployment, distribution assets and final release notes
