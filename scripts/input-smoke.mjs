@@ -193,6 +193,9 @@ async function verifyTouch(page, viewport) {
 
   try {
     await stroke(0);
+    // Hold the finger still before lifting. A single instantaneous 32px move
+    // and release can suppress the next tap's click in Linux Chromium.
+    await page.waitForTimeout(150);
     await touch('touchEnd');
     const painted = await savedPixels(page);
     assert.deepEqual(painted.pixels, brushPixel);
