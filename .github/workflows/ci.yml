@@ -29,3 +29,23 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit, msedge]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm run build
+      - run: npm run fixtures:release
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npm run test:browser -- ${{ matrix.browser }}

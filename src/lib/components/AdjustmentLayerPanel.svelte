@@ -1,20 +1,21 @@
 <script lang="ts">
+  import { i18n } from '../utils/i18n.svelte';
   import { editor } from '../stores/editor.svelte';
   import type { AdjustmentValues } from '../types';
 
-  const basicSliders: { key: keyof AdjustmentValues; label: string; min: number; max: number }[] = [
-    { key: 'brightness', label: 'Brightness', min: -100, max: 100 },
-    { key: 'contrast', label: 'Contrast', min: -100, max: 100 },
-    { key: 'saturation', label: 'Saturation', min: -100, max: 100 },
-    { key: 'exposure', label: 'Exposure', min: -100, max: 100 },
+  const basicSliders: { key: keyof AdjustmentValues; min: number; max: number }[] = [
+    { key: 'brightness', min: -100, max: 100 },
+    { key: 'contrast', min: -100, max: 100 },
+    { key: 'saturation', min: -100, max: 100 },
+    { key: 'exposure', min: -100, max: 100 },
   ];
 
-  const advancedSliders: { key: keyof AdjustmentValues; label: string; min: number; max: number }[] = [
-    { key: 'hue', label: 'Hue', min: -180, max: 180 },
-    { key: 'temperature', label: 'Temperature', min: -100, max: 100 },
-    { key: 'vibrance', label: 'Vibrance', min: -100, max: 100 },
-    { key: 'highlights', label: 'Highlights', min: -100, max: 100 },
-    { key: 'shadows', label: 'Shadows', min: -100, max: 100 },
+  const advancedSliders: { key: keyof AdjustmentValues; min: number; max: number }[] = [
+    { key: 'hue', min: -180, max: 180 },
+    { key: 'temperature', min: -100, max: 100 },
+    { key: 'vibrance', min: -100, max: 100 },
+    { key: 'highlights', min: -100, max: 100 },
+    { key: 'shadows', min: -100, max: 100 },
   ];
 
   let showAdvanced = $state(false);
@@ -36,19 +37,19 @@
 
 <div class="border-t border-surface-lighter">
   <div class="px-3 py-2 flex items-center justify-between">
-    <span class="text-xs font-semibold uppercase tracking-wide text-gray-500">Adjustment Layer</span>
+    <span class="text-xs font-semibold uppercase tracking-wide text-gray-500">{i18n.t('layer.adjustment')}</span>
     <button
       class="px-2 py-0.5 rounded text-xs hover:bg-surface-lighter text-gray-400"
       onclick={reset}
-    >Reset</button>
+    >{i18n.t('adjustments.reset')}</button>
   </div>
 
   <div class="px-3 pb-3 space-y-2">
     {#if editor.activeLayer?.adjustmentValues}
       {#each basicSliders as s}
         <div>
-          <label class="text-xs text-gray-500 flex justify-between">
-            <span>{s.label}</span>
+          <label class="text-xs text-gray-400 flex flex-wrap gap-y-2 justify-between">
+            <span>{i18n.t(`adjustments.${s.key}`)}</span>
             <span>{editor.activeLayer.adjustmentValues[s.key]}</span>
             <input
               type="range"
@@ -66,14 +67,14 @@
         class="text-xs text-gray-500 hover:text-gray-300 transition-colors w-full text-left pt-1"
         onclick={() => showAdvanced = !showAdvanced}
       >
-        {showAdvanced ? '▼' : '▶'} Advanced
+        {showAdvanced ? '▼' : '▶'} {i18n.t('adjustments.advanced')}
       </button>
 
       {#if showAdvanced}
         {#each advancedSliders as s}
           <div>
-            <label class="text-xs text-gray-500 flex justify-between">
-              <span>{s.label}</span>
+            <label class="text-xs text-gray-400 flex flex-wrap gap-y-2 justify-between">
+              <span>{i18n.t(`adjustments.${s.key}`)}</span>
               <span>{editor.activeLayer.adjustmentValues[s.key]}</span>
               <input
                 type="range"

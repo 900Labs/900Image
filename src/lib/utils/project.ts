@@ -1,6 +1,6 @@
 import type { AdjustmentValues, BlendMode, Layer } from '../types';
 import { BLEND_MODES } from '../types';
-import { createLayer, updateThumbnail } from '../canvas/layer';
+import { createLayer, normalizeLayerName, updateThumbnail } from '../canvas/layer';
 import {
   LIMITS,
   UserFacingError,
@@ -53,12 +53,13 @@ export async function exportProject(
 
   const layerData: ProjectLayerData[] = [];
   for (const layer of layers) {
-    validateCanvasSize(layer.width, layer.height, `Layer "${layer.name}"`);
+    const name = normalizeLayerName(layer.name);
+    validateCanvasSize(layer.width, layer.height, `Layer "${name}"`);
     const dataUrl = canvasToPngDataUrl(layer.canvas);
     const maskDataUrl = layer.mask ? canvasToPngDataUrl(layer.mask) : null;
     layerData.push({
       id: layer.id,
-      name: layer.name,
+      name,
       dataUrl,
       width: layer.width,
       height: layer.height,
@@ -130,6 +131,9 @@ export async function importProject(project: ProjectFile): Promise<{
 
 export function downloadProject(project: ProjectFile): void {
   const blob = new Blob([JSON.stringify(project)], { type: 'application/json' });
+  if (blob.size > LIMITS.maxProjectFileBytes) {
+    throw new UserFacingError('Project file is too large.');
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -214,7 +218,9 @@ function validateProjectLayer(layer: unknown, index: number): ProjectLayerData {
   if (!isRecord(layer)) throw new UserFacingError(`Layer ${index + 1} is invalid.`);
 
   const id = readLimitedString(layer.id, `Layer ${index + 1} id`, MAX_ID_LENGTH);
-  const name = readLimitedString(layer.name, `Layer ${index + 1} name`, LIMITS.maxLayerNameLength);
+  // Older saves could contain an empty or overlong name written by the editor.
+  if (typeof layer.name !== 'string') throw new UserFacingError(`Layer ${index + 1} name is invalid.`);
+  const name = normalizeLayerName(layer.name);
   const width = readPositiveInteger(layer.width, `Layer "${name}" width`);
   const height = readPositiveInteger(layer.height, `Layer "${name}" height`);
   validateCanvasSize(width, height, `Layer "${name}"`);

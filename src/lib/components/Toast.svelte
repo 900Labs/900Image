@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { i18n } from '../utils/i18n.svelte';
   import { toast } from '../stores/toast.svelte';
   import { fade, fly } from 'svelte/transition';
 </script>
@@ -15,7 +16,7 @@
       <button
         class="ml-2 opacity-60 hover:opacity-100"
         onclick={() => toast.dismiss(t.id)}
-        aria-label="Dismiss notification"
+        aria-label={i18n.t('toast.dismiss')}
       >×</button>
     </div>
   {/each}

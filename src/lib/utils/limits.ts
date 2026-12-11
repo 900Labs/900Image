@@ -1,3 +1,5 @@
+import { localizeDiagnostic } from './diagnostics';
+
 export const LIMITS = {
   maxCanvasDimension: 8192,
   maxCanvasPixels: 16_000_000,
@@ -45,8 +47,12 @@ export class ResourceLimitError extends UserFacingError {
 }
 
 export function getErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return String(error || 'Unexpected error');
+  if (error instanceof Error && error.message) {
+    // Image decoding predates UserFacingError and uses one known, app-written message.
+    const appImageError = error.constructor === Error && error.message === 'Unable to load image file.';
+    return error instanceof UserFacingError || appImageError ? localizeDiagnostic(error.message) : error.message;
+  }
+  return error ? String(error) : localizeDiagnostic('Unexpected error');
 }
 
 export function formatBytes(bytes: number): string {

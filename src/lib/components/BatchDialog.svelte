@@ -1,7 +1,11 @@
 <script lang="ts">
+  import { i18n } from '../utils/i18n.svelte';
   import { defaultBatchOptions, processImageFile, type BatchOptions, type BatchResult } from '../utils/batch';
+  import { supportsCanvasWebP, WEBP_UNAVAILABLE_MESSAGE } from '../utils/canvas-encoder';
+  import { localizeDiagnostic } from '../utils/diagnostics';
   import {
     LIMITS,
+    formatBytes,
     SUPPORTED_IMAGE_EXTENSIONS,
     SUPPORTED_IMAGE_MIME_TYPES,
     isSupportedImageFile,
@@ -16,6 +20,7 @@
   let results = $state<BatchResult[]>([]);
   let progress = $state(0);
   const fileAccept = [...SUPPORTED_IMAGE_MIME_TYPES, ...SUPPORTED_IMAGE_EXTENSIONS].join(',');
+  const supportsWebP = supportsCanvasWebP();
 
   function handleFileSelect(e: Event) {
     const input = e.target as HTMLInputElement;
@@ -32,21 +37,22 @@
   }
 
   async function processAll() {
+    const batchOptions = { ...options };
     processing = true;
     results = [];
     progress = 0;
     let retainedOutputBytes = 0;
     for (let i = 0; i < files.length; i++) {
-      let result = await processImageFile(files[i], options);
+      let result = await processImageFile(files[i], batchOptions);
       if (result.success && retainedOutputBytes + result.blob.size > LIMITS.maxBatchOutputBytes) {
         result = {
           filename: result.filename,
           blob: new Blob([]),
           success: false,
-          error: 'Batch output memory limit reached.',
+          error: i18n.t('batch.memoryLimit'),
         };
         results = [...results, result];
-        toast.error('Batch stopped after reaching the 256 MB output memory limit. Download the current results before processing more files.');
+        toast.error(i18n.t('batch.stoppedAtLimit', { limit: formatBytes(LIMITS.maxBatchOutputBytes) }));
         break;
       }
       if (result.success) retainedOutputBytes += result.blob.size;
@@ -56,9 +62,9 @@
     processing = false;
     const failed = results.filter((result) => !result.success).length;
     if (failed > 0) {
-      toast.error(`${failed} file${failed === 1 ? '' : 's'} failed during batch processing.`);
+      toast.error(i18n.t('batch.failed', { count: failed }));
     } else {
-      toast.success('Batch processing complete');
+      toast.success(i18n.t('batch.complete'));
     }
   }
 
@@ -82,11 +88,11 @@
     const supportedFiles = nextFiles.filter(isSupportedImageFile);
     const skippedUnsupported = nextFiles.length - supportedFiles.length;
     if (skippedUnsupported > 0) {
-      toast.error(`${skippedUnsupported} unsupported file${skippedUnsupported === 1 ? '' : 's'} skipped.`);
+      toast.error(i18n.t('toast.skippedUnsupported', { count: skippedUnsupported }));
     }
     if (supportedFiles.length > LIMITS.maxBatchFiles) {
       files = supportedFiles.slice(0, LIMITS.maxBatchFiles);
-      toast.error(`Batch limit is ${LIMITS.maxBatchFiles} files. Extra files were skipped.`);
+      toast.error(i18n.t('batch.fileLimit', { count: LIMITS.maxBatchFiles }));
       return;
     }
     files = supportedFiles;
@@ -102,19 +108,19 @@
   <div
     class="bg-surface-light rounded-lg shadow-xl w-full max-w-2xl max-h-[85vh] overflow-y-auto p-5"
     role="dialog"
-    aria-label="Batch Processing"
+    aria-label={i18n.t('batch.title')}
     tabindex="-1"
     onclick={(e) => e.stopPropagation()}
     onkeydown={(e) => e.stopPropagation()}
   >
     <div class="flex items-center justify-between mb-4">
-      <h2 class="text-lg font-semibold">Batch Processing</h2>
-      <button class="text-gray-400 hover:text-gray-200 text-xl" onclick={onclose}>✕</button>
+      <h2 class="text-lg font-semibold">{i18n.t('batch.title')}</h2>
+      <button class="text-gray-400 hover:text-gray-200 text-xl" onclick={onclose} aria-label={i18n.t('dialog.close')}>✕</button>
     </div>
 
     <div class="space-y-4">
       <div>
-        <span class="text-xs font-semibold uppercase tracking-wide text-gray-500 block mb-2">Files ({files.length})</span>
+        <span class="text-xs font-semibold uppercase tracking-wide text-gray-500 block mb-2">{i18n.t('batch.files', { count: files.length })}</span>
         <div
           class="border-2 border-dashed border-surface-lighter rounded-lg p-4 text-center text-sm text-gray-500"
           role="button"
@@ -124,7 +130,7 @@
         >
           <input type="file" accept={fileAccept} multiple class="hidden" onchange={handleFileSelect} id="batch-file-input" />
           <label for="batch-file-input" class="cursor-pointer hover:text-gray-300">
-            Click to select files or drag & drop here
+            {i18n.t('batch.chooseFiles')}
           </label>
         </div>
         {#if files.length > 0}
@@ -132,7 +138,7 @@
             {#each files as file, i}
               <div class="flex items-center justify-between text-xs text-gray-400 px-2 py-1 rounded hover:bg-surface-lighter">
                 <span class="truncate">{file.name}</span>
-                <button class="text-gray-500 hover:text-red-400 ml-2" onclick={() => removeFile(i)}>✕</button>
+                <button class="text-gray-500 hover:text-red-400 ml-2" onclick={() => removeFile(i)} aria-label={i18n.t('batch.removeFile', { name: file.name })}>✕</button>
               </div>
             {/each}
           </div>
@@ -142,26 +148,26 @@
       <div class="border-t border-surface-lighter pt-4">
         <label class="flex items-center gap-2 text-sm mb-2">
           <input type="checkbox" bind:checked={options.resizeEnabled} class="accent-accent" />
-          <span>Resize</span>
+          <span>{i18n.t('export.resize')}</span>
         </label>
         {#if options.resizeEnabled}
           <div class="grid grid-cols-2 gap-3 mb-2">
             <div>
               <label class="text-xs text-gray-500">
-                Width
+                {i18n.t('dialog.width')}
                 <input type="number" bind:value={options.resizeWidth} class="w-full bg-surface-dark text-sm px-2 py-1 rounded mt-1" />
               </label>
             </div>
             <div>
               <label class="text-xs text-gray-500">
-                Height
+                {i18n.t('dialog.height')}
                 <input type="number" bind:value={options.resizeHeight} class="w-full bg-surface-dark text-sm px-2 py-1 rounded mt-1" />
               </label>
             </div>
           </div>
           <label class="flex items-center gap-2 text-xs text-gray-500">
             <input type="checkbox" bind:checked={options.maintainAspect} class="accent-accent" />
-            <span>Maintain aspect ratio</span>
+            <span>{i18n.t('dialog.lockAspect')}</span>
           </label>
         {/if}
       </div>
@@ -169,22 +175,22 @@
       <div class="border-t border-surface-lighter pt-4">
         <label class="flex items-center gap-2 text-sm mb-2">
           <input type="checkbox" bind:checked={options.adjustmentsEnabled} class="accent-accent" />
-          <span>Adjustments</span>
+          <span>{i18n.t('adjustments.title')}</span>
         </label>
         {#if options.adjustmentsEnabled}
           <div class="space-y-2">
             <div>
-              <label class="text-xs text-gray-500 flex justify-between"><span>Brightness</span><span>{options.brightness}</span>
+              <label class="text-xs text-gray-500 flex justify-between"><span>{i18n.t('adjustments.brightness')}</span><span>{options.brightness}</span>
                 <input type="range" min="-100" max="100" bind:value={options.brightness} class="w-full" />
               </label>
             </div>
             <div>
-              <label class="text-xs text-gray-500 flex justify-between"><span>Contrast</span><span>{options.contrast}</span>
+              <label class="text-xs text-gray-500 flex justify-between"><span>{i18n.t('adjustments.contrast')}</span><span>{options.contrast}</span>
                 <input type="range" min="-100" max="100" bind:value={options.contrast} class="w-full" />
               </label>
             </div>
             <div>
-              <label class="text-xs text-gray-500 flex justify-between"><span>Saturation</span><span>{options.saturation}</span>
+              <label class="text-xs text-gray-500 flex justify-between"><span>{i18n.t('adjustments.saturation')}</span><span>{options.saturation}</span>
                 <input type="range" min="-100" max="100" bind:value={options.saturation} class="w-full" />
               </label>
             </div>
@@ -193,25 +199,32 @@
       </div>
 
       <div class="border-t border-surface-lighter pt-4">
-        <span class="text-xs font-semibold uppercase tracking-wide text-gray-500 block mb-2">Output</span>
+        <span class="text-xs font-semibold uppercase tracking-wide text-gray-500 block mb-2">{i18n.t('batch.output')}</span>
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="text-xs text-gray-500">
-              Format
-              <select bind:value={options.format} class="w-full bg-surface-dark text-sm px-2 py-1 rounded mt-1">
+              {i18n.t('export.format')}
+              <select
+                bind:value={options.format}
+                class="w-full bg-surface-dark text-sm px-2 py-1 rounded mt-1"
+                aria-describedby={supportsWebP ? undefined : 'batch-webp-note'}
+              >
                 <option value="jpeg">JPEG</option>
                 <option value="png">PNG</option>
-                <option value="webp">WebP</option>
+                <option value="webp" disabled={!supportsWebP}>WebP</option>
               </select>
             </label>
           </div>
           <div>
             <label class="text-xs text-gray-500">
-              Quality: {options.quality}%
+              {i18n.t('export.qualityValue', { value: options.quality })}
               <input type="range" min="10" max="100" bind:value={options.quality} class="w-full mt-1" />
             </label>
           </div>
         </div>
+        {#if !supportsWebP}
+          <p id="batch-webp-note" class="mt-2 text-xs text-gray-400">{localizeDiagnostic(WEBP_UNAVAILABLE_MESSAGE, i18n.locale)}</p>
+        {/if}
       </div>
 
       {#if processing}
@@ -226,18 +239,24 @@
       {#if results.length > 0}
         <div class="border-t border-surface-lighter pt-4">
           <div class="flex items-center justify-between mb-2">
-            <span class="text-xs font-semibold uppercase tracking-wide text-gray-500">Results ({results.filter(r => r.success).length}/{results.length})</span>
+            <span class="text-xs font-semibold uppercase tracking-wide text-gray-500">{i18n.t('batch.results', { success: results.filter(r => r.success).length, total: results.length })}</span>
             <button
               class="px-3 py-1 rounded text-xs bg-accent text-surface-dark hover:bg-accent-hover"
               onclick={downloadAll}
               disabled={results.filter(r => r.success).length === 0}
-            >Download All</button>
+            >{i18n.t('batch.downloadAll')}</button>
           </div>
           <div class="space-y-1 max-h-32 overflow-y-auto">
             {#each results as result}
               <div class="flex items-center justify-between text-xs px-2 py-1 rounded {result.success ? 'text-gray-400' : 'text-red-400'}">
-                <span class="truncate">{result.filename}</span>
-                <span>{result.success ? '✓' : '✕'}</span>
+                <div class="min-w-0">
+                  <p class="truncate">{result.filename}</p>
+                  {#if result.error}
+                    <p class="break-words">{result.error}</p>
+                  {/if}
+                </div>
+                <span aria-hidden="true">{result.success ? '✓' : '✕'}</span>
+                <span class="sr-only">{i18n.t(result.success ? 'batch.succeeded' : 'batch.fileFailed')}</span>
               </div>
             {/each}
           </div>
@@ -250,12 +269,12 @@
           onclick={processAll}
           disabled={files.length === 0 || processing}
         >
-          {processing ? 'Processing...' : 'Process'}
+          {i18n.t(processing ? 'batch.processing' : 'batch.process')}
         </button>
         <button
           class="px-4 py-2 rounded hover:bg-surface-lighter text-gray-400 text-sm"
           onclick={onclose}
-        >Close</button>
+        >{i18n.t('dialog.close')}</button>
       </div>
     </div>
   </div>

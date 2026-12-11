@@ -47,14 +47,9 @@ export async function loadAutosave(): Promise<ProjectFile | null> {
       req.onsuccess = () => resolve(req.result ?? null);
       req.onerror = () => reject(req.error);
     });
-    if (!rawProject) return null;
-    try {
-      return validateProjectFile(rawProject);
-    } catch {
-      await clearAutosave();
-      return null;
-    }
+    return rawProject === null ? null : validateProjectFile(rawProject);
   } catch {
+    // Keep the stored data available for a later recovery attempt or explicit discard.
     return null;
   }
 }

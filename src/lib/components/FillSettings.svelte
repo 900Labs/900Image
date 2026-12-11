@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { i18n } from '../utils/i18n.svelte';
   import { editor } from '../stores/editor.svelte';
 
   const swatches = [
@@ -22,12 +23,12 @@
 
 <div class="border-t border-surface-lighter">
   <div class="px-3 py-2">
-    <span class="text-xs font-semibold uppercase tracking-wide text-gray-500">Fill</span>
+    <span class="text-xs font-semibold uppercase tracking-wide text-gray-500">{i18n.t('tool.fill')}</span>
   </div>
   <div class="px-3 pb-3 space-y-3">
     <div>
       <span class="text-xs text-gray-500 flex items-center justify-between mb-1">
-        <span>Color</span>
+        <span>{i18n.t('brush.color')}</span>
         <span class="font-mono">{editor.brushColor}</span>
       </span>
       <div class="flex items-center gap-2 mt-1">
@@ -35,7 +36,7 @@
           type="color"
           value={editor.brushColor}
           oninput={onColorInput}
-          aria-label="Fill color"
+          aria-label={i18n.t('fill.color')}
           class="w-10 h-8 rounded cursor-pointer bg-transparent border border-surface-lighter"
         />
         <div class="grid grid-cols-6 gap-1 flex-1">
@@ -53,7 +54,7 @@
 
     <div>
       <label class="text-xs text-gray-500 flex items-center justify-between mb-1">
-        <span>Tolerance</span>
+        <span>{i18n.t('tool.tolerance')}</span>
         <span>{editor.fillTolerance}</span>
         <input
           type="range"
@@ -66,6 +67,6 @@
       </label>
     </div>
 
-    <p class="text-xs text-gray-600">Click on the canvas to fill an area with the selected color.</p>
+    <p class="text-xs text-gray-600">{i18n.t('fill.hint')}</p>
   </div>
 </div>

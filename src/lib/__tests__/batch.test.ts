@@ -1,5 +1,15 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { render, screen } from '@testing-library/svelte';
+import BatchDialog from '../components/BatchDialog.svelte';
 import { defaultBatchOptions, processImageFile, type BatchOptions, type BatchFormat } from '../utils/batch';
+import { WEBP_UNAVAILABLE_MESSAGE } from '../utils/canvas-encoder';
+import * as image from '../utils/image';
+import { bytesToDataUrl, fixtureFile, RASTER_FIXTURES } from './binary-fixtures';
+
+const png = RASTER_FIXTURES.find(({ mimeType }) => mimeType === 'image/png')!;
+const webp = RASTER_FIXTURES.find(({ mimeType }) => mimeType === 'image/webp')!;
+
+afterEach(() => vi.restoreAllMocks());
 
 describe('batch processing', () => {
   it('defaultBatchOptions has sensible defaults', () => {
@@ -46,5 +56,39 @@ describe('batch processing', () => {
 
     expect(result.success).toBe(false);
     expect(result.error).toMatch(/supported format/);
+  });
+
+  it('disables only the WebP option when the canvas probe falls back to PNG', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(bytesToDataUrl(png.bytes, png.mimeType));
+    render(BatchDialog, { onclose: vi.fn() });
+
+    expect(screen.getByRole('option', { name: 'WebP' })).toBeDisabled();
+    expect(screen.getByRole('option', { name: 'PNG' })).toBeEnabled();
+    expect(screen.getByRole('option', { name: 'JPEG' })).toBeEnabled();
+    expect(screen.getByRole('combobox', { name: 'Format' })).toHaveAccessibleDescription(WEBP_UNAVAILABLE_MESSAGE);
+  });
+
+  it('allows WebP when the canvas probe returns that MIME type', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(bytesToDataUrl(webp.bytes, webp.mimeType));
+    render(BatchDialog, { onclose: vi.fn() });
+
+    expect(screen.getByRole('option', { name: 'WebP' })).toBeEnabled();
+    expect(screen.queryByText(WEBP_UNAVAILABLE_MESSAGE)).not.toBeInTheDocument();
+  });
+
+  it('returns a failed result without a downloadable blob when WebP is substituted with PNG', async () => {
+    const img = new Image(2, 2);
+    vi.spyOn(image, 'loadImageFromFile').mockResolvedValue(img);
+    const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => {
+      callback(fixtureFile(png));
+    });
+
+    const result = await processImageFile(fixtureFile(png), { ...defaultBatchOptions, format: 'webp' });
+
+    expect(toBlob.mock.calls[0][1]).toBe('image/webp');
+    expect(result.success).toBe(false);
+    expect(result.blob.size).toBe(0);
+    expect(result.filename).toBe(png.name);
+    expect(result.error).toBe(WEBP_UNAVAILABLE_MESSAGE);
   });
 });

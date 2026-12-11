@@ -1,8 +1,9 @@
 import type { Layer } from '../types';
 import { flattenToCanvas } from '../canvas/renderer';
 import { UserFacingError, validateCanvasSize } from './limits';
+import { encodeCanvas, type CanvasImageFormat } from './canvas-encoder';
 
-export type ExportFormat = 'png' | 'jpeg' | 'webp';
+export type ExportFormat = CanvasImageFormat;
 
 export interface ExportOptions {
   format: ExportFormat;
@@ -44,9 +45,7 @@ export async function exportImage(
     canvas = resized;
   }
 
-  const mime = `image/${options.format}`;
-  const quality = options.format === 'png' ? undefined : options.quality / 100;
-  return canvasToBlob(canvas, mime, quality);
+  return encodeCanvas(canvas, options.format, options.quality);
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {
@@ -67,16 +66,4 @@ export function downloadDataUrl(dataUrl: string, filename: string): void {
 
 export function getExtension(format: ExportFormat): string {
   return format === 'jpeg' ? 'jpg' : format;
-}
-
-function canvasToBlob(canvas: HTMLCanvasElement, mime: string, quality?: number): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (!blob) {
-        reject(new UserFacingError('The browser could not encode this image.'));
-        return;
-      }
-      resolve(blob);
-    }, mime, quality);
-  });
 }

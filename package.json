@@ -1,6 +1,6 @@
 {
   "name": "900image",
-  "version": "0.9.0-rc.1",
+  "version": "0.9.0-rc.2",
   "description": "Browser-based image editor with layers, masks, filters, and export tools. Resize, crop, adjust, and composite images without installing desktop software or paying for subscriptions.",
   "type": "module",
   "license": "GPL-3.0-or-later",
@@ -34,7 +34,8 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "fixtures:release": "node scripts/generate-release-fixtures.mjs",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:browser": "node scripts/browser-smoke.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.0",
@@ -43,6 +44,7 @@
     "@tsconfig/svelte": "^5.0.4",
     "autoprefixer": "^10.5.4",
     "jsdom": "^28.1.0",
+    "playwright": "1.62.0",
     "postcss": "^8.5.26",
     "svelte": "^5.56.10",
     "svelte-check": "^4.7.6",

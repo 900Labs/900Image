@@ -5,6 +5,7 @@ import { pt } from '../locales/pt';
 import { ar } from '../locales/ar';
 import { hi } from '../locales/hi';
 import { sw } from '../locales/sw';
+import { setDiagnosticLocale } from './diagnostics';
 
 export type LocaleCode = 'en' | 'es' | 'fr' | 'pt' | 'ar' | 'hi' | 'sw';
 
@@ -35,20 +36,20 @@ class I18nStore {
 
   setLocale(code: LocaleCode): void {
     this.locale = code;
+    setDiagnosticLocale(code);
     if (typeof document !== 'undefined') {
       document.documentElement.dir = this.isRTL ? 'rtl' : 'ltr';
       document.documentElement.lang = code;
+      document.title = this.t('app.documentTitle');
     }
   }
 
   t(key: string, params?: Record<string, string | number>): string {
-    let str = this.dict[key] ?? en[key] ?? key;
-    if (params) {
-      for (const [k, v] of Object.entries(params)) {
-        str = str.replace(`{${k}}`, String(v));
-      }
-    }
-    return str;
+    const template = this.dict[key] ?? en[key] ?? key;
+    return params
+      ? template.replace(/\{(\w+)\}/g, (placeholder, name: string) =>
+        Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : placeholder)
+      : template;
   }
 }
 

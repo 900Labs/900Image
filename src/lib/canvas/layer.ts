@@ -1,6 +1,15 @@
 import type { Layer, BlendMode } from '../types';
 import { uuid } from '../utils/math';
-import { validateCanvasSize } from '../utils/limits';
+import { LIMITS, validateCanvasSize } from '../utils/limits';
+
+export function normalizeLayerName(name: string, suffix = ''): string {
+  const maxLength = LIMITS.maxLayerNameLength - suffix.length;
+  const base = name || 'Layer';
+  if (base.length <= maxLength) return base + suffix;
+
+  // Match the layer input's UTF-16 limit and keep surrogate pairs intact.
+  return base.slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, '') + suffix;
+}
 
 export function createLayer(
   width: number,
@@ -9,7 +18,8 @@ export function createLayer(
   x: number = 0,
   y: number = 0,
 ): Layer {
-  validateCanvasSize(width, height, name);
+  const layerName = normalizeLayerName(name);
+  validateCanvasSize(width, height, layerName);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -17,7 +27,7 @@ export function createLayer(
 
   return {
     id: uuid(),
-    name,
+    name: layerName,
     canvas,
     ctx,
     width,
@@ -68,7 +78,8 @@ export function updateThumbnail(layer: Layer, size: number = 48): void {
 }
 
 export function duplicateLayer(layer: Layer, name?: string): Layer {
-  const copy = createLayer(layer.width, layer.height, name ?? `${layer.name} copy`, layer.x, layer.y);
+  const copyName = name ?? normalizeLayerName(layer.name, ' copy');
+  const copy = createLayer(layer.width, layer.height, copyName, layer.x, layer.y);
   copy.ctx.drawImage(layer.canvas, 0, 0);
   copy.opacity = layer.opacity;
   copy.visible = layer.visible;

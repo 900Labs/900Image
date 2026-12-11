@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { i18n } from '../utils/i18n.svelte';
   import { editor } from '../stores/editor.svelte';
   import { toast } from '../stores/toast.svelte';
   import { getErrorMessage, validateCanvasSize } from '../utils/limits';
@@ -37,20 +38,20 @@
       editor.resizeCanvas(width, height);
       onclose?.();
     } catch (error) {
-      toast.error(`Resize failed: ${getErrorMessage(error)}`);
+      toast.error(i18n.t('toast.resizeFailed', { detail: getErrorMessage(error) }));
     }
   }
 </script>
 
 <div class="fixed inset-0 bg-black/50 flex items-center justify-center z-50" role="presentation" onclick={() => onclose?.()} onkeydown={(e) => e.key === 'Escape' && onclose?.()}>
-  <div class="bg-surface-light rounded-lg p-6 w-80 shadow-2xl" role="dialog" aria-label="Resize Canvas" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-    <h2 class="text-lg font-semibold mb-4">Resize Canvas</h2>
+  <div class="bg-surface-light rounded-lg p-6 w-80 shadow-2xl" role="dialog" aria-label={i18n.t('resize.title')} tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
+    <h2 class="text-lg font-semibold mb-4">{i18n.t('resize.title')}</h2>
 
     <div class="space-y-4">
       <div class="flex items-center gap-2">
         <div class="flex-1">
           <label class="text-xs text-gray-500 block mb-1">
-            Width
+            {i18n.t('dialog.width')}
             <input
               type="number"
               bind:value={width}
@@ -62,13 +63,14 @@
         <button
           class="mt-5 px-2 py-2 text-sm rounded hover:bg-surface-lighter {aspectLock ? 'text-accent' : 'text-gray-500'}"
           onclick={() => aspectLock = !aspectLock}
-          title="Lock aspect ratio"
+          title={i18n.t('dialog.lockAspect')}
+          aria-pressed={aspectLock}
         >
-          {aspectLock ? 'Lock' : 'Free'}
+          {i18n.t(aspectLock ? 'dialog.locked' : 'dialog.unlocked')}
         </button>
         <div class="flex-1">
           <label class="text-xs text-gray-500 block mb-1">
-            Height
+            {i18n.t('dialog.height')}
             <input
               type="number"
               bind:value={height}
@@ -78,15 +80,15 @@
           </label>
         </div>
       </div>
-      <p class="text-xs text-gray-600">Current: {editor.width} x {editor.height}px</p>
+      <p class="text-xs text-gray-600">{i18n.t('resize.current', { width: editor.width, height: editor.height })}</p>
     </div>
 
     <div class="flex gap-2 mt-6">
       <button class="flex-1 px-4 py-2 rounded bg-surface-dark hover:bg-surface-lighter text-gray-400 text-sm" onclick={() => onclose?.()}>
-        Cancel
+        {i18n.t('dialog.cancel')}
       </button>
       <button class="flex-1 px-4 py-2 rounded bg-accent text-surface-dark hover:bg-accent-hover font-medium text-sm" onclick={apply}>
-        Apply
+        {i18n.t('adjustments.commit')}
       </button>
     </div>
   </div>

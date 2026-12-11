@@ -35,6 +35,7 @@ export function printImage(
   orientation: Orientation,
   fitMode: FitMode,
   margin: number,
+  title = 'Print - 900Image',
 ): void {
   validateCanvasSize(width, height, 'Print');
   const canvas = flattenToCanvas(layers, width, height);
@@ -57,7 +58,7 @@ export function printImage(
     'img { width: ' + fit.w + 'mm; height: ' + fit.h + 'mm; ' + fitCss + ' }' +
     '</st' + 'yle>';
 
-  const html = '<!DOCTYPE html><html><head><title>Print - 900Image</title>' +
+  const html = '<!DOCTYPE html><html><head>' +
     styleTag +
     '</head><body>' +
     '<img src="' + dataUrl + '" onload="window.print();setTimeout(function(){window.close();},500);" />' +
@@ -68,5 +69,8 @@ export function printImage(
     throw new UserFacingError('The browser blocked the print window.');
   }
   printWindow.document.write(html);
+  printWindow.document.title = title;
+  printWindow.document.documentElement.lang = document.documentElement.lang;
+  printWindow.document.documentElement.dir = document.documentElement.dir;
   printWindow.document.close();
 }

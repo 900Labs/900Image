@@ -1,14 +1,18 @@
 import type { Layer, ToolType, AdjustmentValues, Rect, ShapeMode, Point } from '../types';
-import { createLayer, duplicateLayer, updateThumbnail, addMask, removeMask, toggleMask } from '../canvas/layer';
+import { createLayer, duplicateLayer, updateThumbnail, addMask, normalizeLayerName, removeMask, toggleMask } from '../canvas/layer';
 import { renderComposite, flattenToCanvas } from '../canvas/renderer';
 import { Viewport } from '../canvas/viewport';
 import { applyAdjustments } from '../filters/adjustments';
+import { runFilterInWorker, shouldUseFilterWorker, type WorkerFilterId } from '../filters/filter-worker';
+import { FILTER_PRESETS } from '../filters/presets';
 import { floodFill, hexToRgba } from '../canvas/floodfill';
 import { magicWandSelect } from '../canvas/magic-wand';
+import { getGradientAxis, getGradientBounds } from '../canvas/gradient';
 import { loadImageFromFile, getEXIFOrientation, applyEXIFOrientation } from '../utils/image';
 import { importPsdFromFile } from '../utils/psd-import';
 import { exportProject, importProject, downloadProject, loadProjectFile, type ProjectFile } from '../utils/project';
 import { saveAutosave, loadAutosave, clearAutosave } from '../utils/storage';
+import { i18n } from '../utils/i18n.svelte';
 import { toast } from './toast.svelte';
 import {
   LIMITS,
@@ -49,19 +53,27 @@ interface LayerWithOriginal extends Layer {
 
 class EditorStore {
   layers = $state<Layer[]>([]);
-  activeLayerId = $state<string | null>(null);
+  private selectedLayerId = $state<string | null>(null);
+  private maskPaintLayerId = $state<string | null>(null);
+  maskPaintEffect = $state<'hide' | 'reveal'>('hide');
   width = $state(0);
   height = $state(0);
   tool = $state<ToolType>('move');
   zoom = $state(1);
   brushColor = $state('#ffffff');
   brushSize = $state(10);
+  brushHardness = $state(1);
+  brushOpacity = $state(1);
+  usePenPressure = $state(false);
   textColor = $state('#ffffff');
   textFont = $state('Arial');
   textSize = $state(48);
   textBold = $state(false);
   textItalic = $state(false);
   fillTolerance = $state(32);
+  gradientStartColor = $state('#000000');
+  gradientEndColor = $state('#ffffff');
+  gradientAngle = $state(0);
   selectionRect = $state<Rect | null>(null);
   clipboard: ImageData | null = null;
   clipboardPos = { x: 0, y: 0 };
@@ -76,9 +88,13 @@ class EditorStore {
   wandTolerance = $state(32);
   adjustments = $state<AdjustmentValues>({ brightness: 0, contrast: 0, saturation: 0, hue: 0, temperature: 0, vibrance: 0, exposure: 0, highlights: 0, shadows: 0 });
   needsRender = $state(0);
+  pendingFilter = $state<WorkerFilterId | null>(null);
 
   viewport = new Viewport();
 
+  private filterGeneration = 0;
+  private shapePreviewActive = $state(false);
+  private gestureHistory: { token: symbol; snapshot: HistorySnapshot; layer: Layer; layers: Layer[] } | null = null;
   private history: HistorySnapshot[] = [];
   private historyIndex = -1;
   private historyBytes = 0;
@@ -87,8 +103,29 @@ class EditorStore {
   canUndo = $state(false);
   canRedo = $state(false);
 
+  get activeLayerId(): string | null {
+    return this.selectedLayerId;
+  }
+
+  set activeLayerId(id: string | null) {
+    if (this.selectedLayerId !== id) {
+      this.maskPaintLayerId = null;
+      this.invalidatePendingFilter();
+    }
+    this.selectedLayerId = id;
+  }
+
   get activeLayer(): Layer | null {
     return this.layers.find((l) => l.id === this.activeLayerId) ?? null;
+  }
+
+  get canApplyFilter(): boolean {
+    return !!this.activeLayer && !this.pendingFilter && !this.shapePreviewActive;
+  }
+
+  get isPaintingMask(): boolean {
+    const layer = this.activeLayer;
+    return !!layer?.maskCtx && layer.maskEnabled && layer.id === this.maskPaintLayerId;
   }
 
   get hasImage(): boolean {
@@ -100,7 +137,63 @@ class EditorStore {
   }
 
   beginStroke(): void {
+    this.invalidatePendingFilter();
     this.pushHistory();
+  }
+
+  setShapePreviewActive(active: boolean): void {
+    this.shapePreviewActive = active;
+    if (active) this.invalidatePendingFilter();
+  }
+
+  private invalidatePendingFilter(): void {
+    this.filterGeneration++;
+  }
+
+  beginGestureHistory(): symbol | null {
+    if (this.gestureHistory || !this.activeLayer) return null;
+    const bytes = this.estimateCurrentSnapshotBytes();
+    if (bytes > LIMITS.maxHistoryBytes) {
+      toast.info(i18n.t('toast.touchStrokeTooLarge'));
+      return null;
+    }
+    while (this.historyBytes + this.redoBytes + bytes > LIMITS.maxHistoryBytes && this.history.length > 0) {
+      this.historyBytes -= this.estimateSnapshotBytes(this.history.shift()!);
+      this.historyIndex = Math.max(-1, this.historyIndex - 1);
+    }
+    while (this.historyBytes + this.redoBytes + bytes > LIMITS.maxHistoryBytes && this.redoStack.length > 0) {
+      this.redoBytes -= this.estimateSnapshotBytes(this.redoStack.shift()!);
+    }
+    this.updateHistoryFlags();
+    const token = Symbol('gesture');
+    this.invalidatePendingFilter();
+    this.gestureHistory = { token, snapshot: this.captureSnapshot(), layer: this.activeLayer, layers: [...this.layers] };
+    return token;
+  }
+
+  isGestureHistoryActive(token: symbol): boolean {
+    const gesture = this.gestureHistory;
+    return !!gesture && gesture.token === token && this.activeLayer === gesture.layer
+      && this.layers.length === gesture.layers.length && this.layers.every((layer, i) => layer === gesture.layers[i]);
+  }
+
+  endGestureHistory(token: symbol, commit: boolean): void {
+    const gesture = this.gestureHistory;
+    if (!gesture || gesture.token !== token) return;
+    const valid = this.isGestureHistoryActive(token);
+    this.gestureHistory = null;
+    if (!valid) return;
+    if (commit) {
+      this.appendHistorySnapshot(gesture.snapshot);
+    } else {
+      const saved = gesture.snapshot.layers.find((layer) => layer.id === gesture.layer.id);
+      if (!saved) return;
+      gesture.layer.ctx.putImageData(saved.data, 0, 0);
+      if (saved.maskData && gesture.layer.maskCtx) gesture.layer.maskCtx.putImageData(saved.maskData, 0, 0);
+      gesture.layer.revision++;
+      updateThumbnail(gesture.layer);
+      this.triggerRender();
+    }
   }
 
   setViewportSize(w: number, h: number): void {
@@ -248,19 +341,31 @@ class EditorStore {
   }
 
   removeLayerMask(): void {
-    if (!this.activeLayer) return;
+    if (!this.activeLayer?.mask) return;
     this.pushHistory();
+    this.maskPaintLayerId = null;
     removeMask(this.activeLayer);
     this.layers = [...this.layers];
     this.triggerRender();
   }
 
   toggleLayerMask(): void {
-    if (!this.activeLayer) return;
+    if (!this.activeLayer?.mask) return;
     this.pushHistory();
     toggleMask(this.activeLayer);
+    if (!this.activeLayer.maskEnabled) this.maskPaintLayerId = null;
     this.layers = [...this.layers];
     this.triggerRender();
+  }
+
+  setMaskPainting(enabled: boolean): void {
+    const layer = this.activeLayer;
+    if (!enabled) {
+      this.maskPaintLayerId = null;
+    } else if (layer?.maskCtx && layer.maskEnabled && !layer.isAdjustment) {
+      this.setTool('brush');
+      this.maskPaintLayerId = layer.id;
+    }
   }
 
   moveLayer(from: number, to: number): void {
@@ -274,6 +379,7 @@ class EditorStore {
   }
 
   setActiveLayer(id: string): void {
+    if (this.gestureHistory && id !== this.activeLayerId) this.endGestureHistory(this.gestureHistory.token, true);
     this.activeLayerId = id;
   }
 
@@ -332,9 +438,10 @@ class EditorStore {
 
   renameLayer(id: string, name: string): void {
     const layer = this.layers.find((l) => l.id === id);
-    if (layer && layer.name !== name) {
+    const layerName = normalizeLayerName(name);
+    if (layer && layer.name !== layerName) {
       this.pushHistory();
-      layer.name = name;
+      layer.name = layerName;
     }
   }
 
@@ -349,8 +456,15 @@ class EditorStore {
   }
 
   setTool(tool: ToolType): void {
+    const redrawGradient = this.tool !== tool && (this.tool === 'gradient' || tool === 'gradient');
     this.tool = tool;
-    if (tool !== 'select') this.selectionRect = null;
+    if (tool !== 'select' && tool !== 'gradient') this.selectionRect = null;
+    if (tool !== 'brush' && tool !== 'eraser') this.maskPaintLayerId = null;
+    if (redrawGradient) this.triggerRender();
+  }
+
+  setGradientAngle(angle: number): void {
+    if (Number.isFinite(angle)) this.gradientAngle = ((Math.round(angle) % 360) + 360) % 360;
   }
 
   setFillTolerance(tolerance: number): void {
@@ -425,6 +539,14 @@ class EditorStore {
 
   setBrushSize(size: number): void {
     this.brushSize = size;
+  }
+
+  setBrushOpacity(opacity: number): void {
+    this.brushOpacity = this.normalizeOpacity(opacity);
+  }
+
+  setBrushHardness(hardness: number): void {
+    this.brushHardness = this.normalizeOpacity(hardness);
   }
 
   setTextColor(color: string): void {
@@ -626,6 +748,38 @@ class EditorStore {
     this.triggerRender();
   }
 
+  commitGradient(drag?: { layer: Layer; start: Point; end: Point }): void {
+    const layer = this.activeLayer;
+    if (!layer || layer.isAdjustment || (drag && drag.layer !== layer)) return;
+    const bounds = getGradientBounds(layer, this.selectionRect);
+    if (!bounds) return;
+
+    let axis = getGradientAxis(bounds, this.gradientAngle);
+    if (drag) {
+      if (drag.start.x === drag.end.x && drag.start.y === drag.end.y) return;
+      axis = {
+        start: { x: drag.start.x - layer.x, y: drag.start.y - layer.y },
+        end: { x: drag.end.x - layer.x, y: drag.end.y - layer.y },
+      };
+    }
+
+    const { start, end } = axis;
+    const { ctx } = layer;
+    const gradient = ctx.createLinearGradient(start.x, start.y, end.x, end.y);
+    gradient.addColorStop(0, this.gradientStartColor);
+    gradient.addColorStop(1, this.gradientEndColor);
+
+    this.pushHistory();
+    ctx.save();
+    ctx.fillStyle = gradient;
+    ctx.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
+    ctx.restore();
+    if (drag) this.setGradientAngle(Math.atan2(end.y - start.y, end.x - start.x) * 180 / Math.PI);
+    layer.revision++;
+    updateThumbnail(layer);
+    this.triggerRender();
+  }
+
   magicWandAt(x: number, y: number): void {
     if (!this.activeLayer) return;
     const layer = this.activeLayer;
@@ -651,7 +805,10 @@ class EditorStore {
     if (!this.activeLayer || !text) return;
     const lines = text.split('\n');
     if (text.length > LIMITS.maxTextLength || lines.length > LIMITS.maxTextLines) {
-      toast.error(`Text is limited to ${LIMITS.maxTextLength.toLocaleString()} characters and ${LIMITS.maxTextLines} lines.`);
+      toast.error(i18n.t('toast.textLimit', {
+        characters: LIMITS.maxTextLength.toLocaleString(i18n.locale),
+        lines: LIMITS.maxTextLines,
+      }));
       return;
     }
     this.pushHistory();
@@ -984,16 +1141,49 @@ class EditorStore {
     this.adjustments = { brightness: 0, contrast: 0, saturation: 0, hue: 0, temperature: 0, vibrance: 0, exposure: 0, highlights: 0, shadows: 0 };
   }
 
-  applyFilterPreset(filterFn: (data: Uint8ClampedArray, w: number, h: number) => void): void {
-    if (!this.activeLayer) return;
-    this.pushHistory();
+  async applyFilterPreset(id: string): Promise<'applied' | 'discarded' | 'skipped'> {
     const layer = this.activeLayer;
-    const imageData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
-    filterFn(imageData.data, imageData.width, imageData.height);
-    layer.ctx.putImageData(imageData, 0, 0);
-    layer.revision++;
-    updateThumbnail(layer);
-    this.triggerRender();
+    const preset = FILTER_PRESETS.find((candidate) => candidate.id === id);
+    if (!layer || !preset || !this.canApplyFilter || this.gestureHistory) return 'skipped';
+
+    const readPixels = () => layer.ctx.getImageData(0, 0, layer.width, layer.height);
+    let image = readPixels();
+    let usedWorker = false;
+    try {
+      if (shouldUseFilterWorker(id, layer.width, layer.height)) {
+        this.pendingFilter = id;
+        const generation = this.filterGeneration;
+        const revision = layer.revision;
+        const isCurrent = () =>
+          this.filterGeneration === generation && this.activeLayer === layer && layer.revision === revision;
+
+        const width = image.width;
+        const height = image.height;
+        const colorSpace = image.colorSpace;
+        const pixels = await runFilterInWorker(id, image).catch((error: unknown) => {
+          if (isCurrent()) throw error;
+          return null;
+        });
+        if (!isCurrent()) return 'discarded';
+        if (pixels) {
+          image = new ImageData(new Uint8ClampedArray(pixels), width, height, { colorSpace });
+          usedWorker = true;
+        } else if (image.data.byteLength === 0) {
+          // A worker startup error may arrive after the source buffer was transferred.
+          image = readPixels();
+        }
+      }
+
+      if (!usedWorker) preset.apply(image.data, image.width, image.height);
+      this.pushHistory();
+      layer.ctx.putImageData(image, 0, 0);
+      layer.revision++;
+      updateThumbnail(layer);
+      this.triggerRender();
+      return 'applied';
+    } finally {
+      this.pendingFilter = null;
+    }
   }
 
   async saveProject(): Promise<void> {
@@ -1071,21 +1261,21 @@ class EditorStore {
   }
 
   private pushHistory(): void {
+    if (this.gestureHistory) this.endGestureHistory(this.gestureHistory.token, true);
     if (!this.prepareHistoryCapture()) return;
+    this.appendHistorySnapshot(this.captureSnapshot());
+  }
 
+  private appendHistorySnapshot(snapshot: HistorySnapshot): void {
     if (this.historyIndex < this.history.length - 1) {
       this.historyBytes -= this.history
         .slice(this.historyIndex + 1)
-        .reduce((sum, snapshot) => sum + this.estimateSnapshotBytes(snapshot), 0);
+        .reduce((sum, item) => sum + this.estimateSnapshotBytes(item), 0);
       this.history = this.history.slice(0, this.historyIndex + 1);
     }
     this.clearRedo();
-
-    const snapshot = this.captureSnapshot();
-    const bytes = this.estimateSnapshotBytes(snapshot);
-
     this.history.push(snapshot);
-    this.historyBytes += bytes;
+    this.historyBytes += this.estimateSnapshotBytes(snapshot);
     this.historyIndex = this.history.length - 1;
     this.trimHistory();
     this.updateHistoryFlags();
@@ -1116,6 +1306,7 @@ class EditorStore {
   }
 
   undo(): void {
+    if (this.gestureHistory) this.endGestureHistory(this.gestureHistory.token, true);
     if (this.historyIndex < 0) return;
     if (!this.prepareHistoryCapture()) return;
     const current = this.captureSnapshot();
@@ -1128,6 +1319,7 @@ class EditorStore {
   }
 
   redo(): void {
+    if (this.gestureHistory) this.endGestureHistory(this.gestureHistory.token, true);
     const next = this.redoStack.pop();
     if (!next) return;
     if (!this.prepareHistoryCapture()) return;
@@ -1171,6 +1363,7 @@ class EditorStore {
       return layer;
     });
     this.activeLayerId = snap.activeLayerId;
+    if (!this.isPaintingMask) this.maskPaintLayerId = null;
     this.width = snap.canvasWidth;
     this.height = snap.canvasHeight;
     this.viewport.setCanvasSize(this.width, this.height);
@@ -1206,7 +1399,7 @@ class EditorStore {
     this.historyBytes = 0;
     this.clearRedo();
     this.updateHistoryFlags();
-    toast.info('Undo history was cleared because this document is too large to snapshot safely.');
+    toast.info(i18n.t('toast.historyCleared'));
     return false;
   }
 

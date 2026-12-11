@@ -6,3 +6,4 @@ release-fixtures
 .env
 .env.*
 !.env.example
+/wiki/

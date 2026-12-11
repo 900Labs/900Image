@@ -44,7 +44,7 @@ export function gaussianBlur(data: Uint8ClampedArray, width: number, height: num
   }
   for (let i = 0; i < kernel.length; i++) kernel[i] /= sum;
 
-  const temp = new Uint8ClampedArray(data);
+  const horizontal = new Uint8ClampedArray(data.length);
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -53,20 +53,19 @@ export function gaussianBlur(data: Uint8ClampedArray, width: number, height: num
         const nx = Math.min(width - 1, Math.max(0, x + k));
         const idx = (y * width + nx) * 4;
         const w = kernel[k + r];
-        rs += temp[idx] * w;
-        gs += temp[idx + 1] * w;
-        bs += temp[idx + 2] * w;
-        as += temp[idx + 3] * w;
+        rs += data[idx] * w;
+        gs += data[idx + 1] * w;
+        bs += data[idx + 2] * w;
+        as += data[idx + 3] * w;
       }
       const idx = (y * width + x) * 4;
-      data[idx] = rs;
-      data[idx + 1] = gs;
-      data[idx + 2] = bs;
-      data[idx + 3] = as;
+      horizontal[idx] = rs;
+      horizontal[idx + 1] = gs;
+      horizontal[idx + 2] = bs;
+      horizontal[idx + 3] = as;
     }
   }
 
-  const temp2 = new Uint8ClampedArray(data);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       let rs = 0, gs = 0, bs = 0, as = 0;
@@ -74,10 +73,10 @@ export function gaussianBlur(data: Uint8ClampedArray, width: number, height: num
         const ny = Math.min(height - 1, Math.max(0, y + k));
         const idx = (ny * width + x) * 4;
         const w = kernel[k + r];
-        rs += temp2[idx] * w;
-        gs += temp2[idx + 1] * w;
-        bs += temp2[idx + 2] * w;
-        as += temp2[idx + 3] * w;
+        rs += horizontal[idx] * w;
+        gs += horizontal[idx + 1] * w;
+        bs += horizontal[idx + 2] * w;
+        as += horizontal[idx + 3] * w;
       }
       const idx = (y * width + x) * 4;
       data[idx] = rs;
@@ -236,11 +235,13 @@ export interface FilterPreset {
   apply: (data: Uint8ClampedArray, width: number, height: number) => void;
 }
 
+export const gaussianBlurPreset: FilterFn = (data, width, height) => gaussianBlur(data, width, height, 3);
+
 export const FILTER_PRESETS: FilterPreset[] = [
   { id: 'grayscale', name: 'Grayscale', apply: grayscale },
   { id: 'sepia', name: 'Sepia', apply: sepia },
   { id: 'invert', name: 'Invert', apply: invert },
-  { id: 'blur', name: 'Gaussian Blur', apply: (d, w, h) => gaussianBlur(d, w, h, 3) },
+  { id: 'blur', name: 'Gaussian Blur', apply: gaussianBlurPreset },
   { id: 'sharpen', name: 'Sharpen', apply: sharpen },
   { id: 'pixelate', name: 'Pixelate', apply: (d, w, h) => pixelate(d, w, h, 8) },
   { id: 'noise', name: 'Noise', apply: (d, w, h) => noise(d, w, h, 30) },

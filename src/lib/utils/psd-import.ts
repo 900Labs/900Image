@@ -1,5 +1,5 @@
 import type { BlendMode, Layer } from '../types';
-import type { Layer as PsdLayer, Psd } from 'ag-psd';
+import type { Layer as PsdLayer, LayerMaskData, PixelData, Psd } from 'ag-psd';
 import { BLEND_MODES } from '../types';
 import { createLayer, updateThumbnail } from '../canvas/layer';
 import {
@@ -25,7 +25,7 @@ export async function importPsdFromFile(file: File): Promise<PsdImportResult> {
 }
 
 export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImportResult> {
-  const { decodeLayerPixels, getCompositeCanvas, readPsd } = await import('ag-psd');
+  const { getCompositeCanvas, getLayerCanvas, getLayerMaskImageData, readPsd } = await import('ag-psd');
   const psd = readPsd(buffer, {
     useRawData: true,
     skipCompositeImageData: true,
@@ -40,35 +40,25 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
   const importableLayers = collectPsdLayers(psd);
   const layers: Layer[] = [];
 
+  // ag-psd uses the same bottom-to-top layer order as the editor.
   for (const item of importableLayers) {
-    decodeLayerPixels(item.source);
-    const sourceCanvas = item.source.canvas;
+    const sourceCanvas = getLayerCanvas(item.source);
     if (!sourceCanvas) continue;
 
     const layer = createLayer(item.width, item.height, item.name, item.source.left || 0, item.source.top || 0);
     layer.ctx.drawImage(sourceCanvas, 0, 0);
-    layer.opacity = (item.source.opacity ?? 255) / 255;
+    layer.opacity = item.source.opacity ?? 1;
     layer.visible = item.source.hidden !== true;
     layer.blendMode = readPsdBlendMode(item.source.blendMode);
 
-    const sourceMask = item.source.mask?.canvas;
+    const sourceMask = item.source.mask;
     if (sourceMask) {
-      const maskCanvas = document.createElement('canvas');
-      maskCanvas.width = sourceMask.width;
-      maskCanvas.height = sourceMask.height;
-      const maskCtx = maskCanvas.getContext('2d')!;
-      maskCtx.drawImage(sourceMask, 0, 0);
-      layer.mask = maskCanvas;
-      layer.maskCtx = maskCtx;
-      layer.maskEnabled = true;
+      const pixels = getLayerMaskImageData(item.source);
+      if (pixels) importPsdMask(layer, sourceMask, pixels);
     }
 
     releaseCanvas(sourceCanvas);
-    item.source.canvas = undefined;
-    if (sourceMask) releaseCanvas(sourceMask);
-    if (item.source.mask) item.source.mask.canvas = undefined;
-    if (item.source.realMask?.canvas) releaseCanvas(item.source.realMask.canvas);
-    if (item.source.realMask) item.source.realMask.canvas = undefined;
+    delete item.source.rawData;
 
     updateThumbnail(layer);
     layers.push(layer);
@@ -87,9 +77,45 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
     layers.push(layer);
   }
 
-  layers.reverse();
-
   return { width, height, layers };
+}
+
+function importPsdMask(layer: Layer, source: LayerMaskData, pixels: PixelData): void {
+  const mask = document.createElement('canvas');
+  mask.width = layer.width;
+  mask.height = layer.height;
+  const ctx = mask.getContext('2d')!;
+  if (source.defaultColor === 255) {
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, mask.width, mask.height);
+  }
+
+  const x = (source.left ?? 0) - (source.positionRelativeToLayer ? 0 : layer.x);
+  const y = (source.top ?? 0) - (source.positionRelativeToLayer ? 0 : layer.y);
+  const left = Math.max(0, -x);
+  const top = Math.max(0, -y);
+  const width = Math.min(pixels.width, layer.width - x) - left;
+  const bottom = Math.min(pixels.height, layer.height - y);
+
+  if (width > 0) {
+    // ag-psd decodes grayscale masks into opaque RGB. The renderer uses mask alpha.
+    const maxValue = pixels.data instanceof Float32Array ? 1 : pixels.data instanceof Uint16Array ? 65535 : 255;
+    for (let row = top; row < bottom; row += 128) {
+      const strip = ctx.createImageData(width, Math.min(128, bottom - row));
+      for (let dy = 0; dy < strip.height; dy++) {
+        const sourceRow = ((row + dy) * pixels.width + left) * 4;
+        const targetRow = dy * width * 4;
+        for (let dx = 0; dx < width * 4; dx += 4) {
+          strip.data[targetRow + dx + 3] = pixels.data[sourceRow + dx] * 255 / maxValue;
+        }
+      }
+      ctx.putImageData(strip, x + left, y + row);
+    }
+  }
+
+  layer.mask = mask;
+  layer.maskCtx = ctx;
+  layer.maskEnabled = !source.disabled;
 }
 
 interface ImportablePsdLayer {
@@ -107,6 +133,7 @@ export function validatePsdStructure(psd: Psd): void {
 function collectPsdLayers(psd: Psd): ImportablePsdLayer[] {
   const result: ImportablePsdLayer[] = [];
   let decodedBytes = 0;
+  let retainedBytes = 0;
 
   function visit(psdLayers: PsdLayer[] | undefined, parentName = '', depth = 0): void {
     if (!psdLayers) return;
@@ -128,7 +155,12 @@ function collectPsdLayers(psd: Psd): ImportablePsdLayer[] {
 
       validateLayerCount(result.length + 1);
       decodedBytes = addDecodedPixelBytes(decodedBytes, width, height, `PSD layer "${name}"`);
+      retainedBytes = addDecodedPixelBytes(retainedBytes, width, height, `PSD layer "${name}"`);
+      const beforeMask = decodedBytes;
       decodedBytes = addPsdMaskBytes(decodedBytes, psdLayer.mask, `PSD mask "${name}"`);
+      if (decodedBytes > beforeMask) {
+        retainedBytes = addDecodedPixelBytes(retainedBytes, width, height, `PSD mask "${name}"`);
+      }
       decodedBytes = addPsdMaskBytes(decodedBytes, psdLayer.realMask, `PSD real mask "${name}"`);
       result.push({ source: psdLayer, name, width, height });
     }
