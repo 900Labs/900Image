@@ -15,7 +15,7 @@ The published prerelease is [v0.9.0-rc.1](https://github.com/900Labs/900Image/re
 
 1. Review the [compatible tooling update](https://github.com/900Labs/900Image/pull/12) and editor changes. Require clean checks on the final combined revision.
 2. Complete the [RC2 validation matrix](docs/release/0.9.0-rc.2-validation-matrix.md). Prioritize physical iOS Safari and Android Chrome, native desktop pickers, installed PWA use, printing and recovery on real devices.
-3. Measure peak decoder memory with constrained browser processes. Compare realistic images near the 16 MP limit on older hardware, including worker fallback and undo.
+3. Follow up the nine constrained raster checks with realistic images near the 16 MP limit on older hardware, including worker fallback and undo.
 4. Finish native-speaker review, real pen testing and assistive-technology checks. Triage failures before proposing another tag.
 5. Apply the [release checklist](RELEASE_CHECKLIST.md) and record a separate decision before any stable promotion.
 
@@ -345,7 +345,8 @@ The following phases preserve the original scope and design ideas. Some details 
 - [x] Screenshots, keyboard reference, user guide and root-path deployment instructions
 - [x] Initial editor script below 150 kB gzipped with a separate lazy PSD parser
 - [ ] Verify desktop and mobile workflows, offline installation, export fidelity and printing
-- [ ] Document constrained memory behavior and older-device performance
+- [x] Record constrained rejection measurements for PNG, JPEG and WebP across three engines
+- [ ] Verify older-device performance on realistic documents
 - [ ] Review accessibility with assistive technology and verify translations with native speakers
 - [ ] Document architecture, measure library coverage against the 80% target and review project settings
 - [ ] Confirm deployment, distribution assets and final release notes
