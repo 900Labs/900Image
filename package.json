@@ -67,5 +67,10 @@
   },
   "dependencies": {
     "ag-psd": "^31.0.2"
+  },
+  "overrides": {
+    "workbox-build@7.4.1": {
+      "glob": "14.0.9"
+    }
   }
 }

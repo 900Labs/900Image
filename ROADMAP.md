@@ -16,7 +16,7 @@
 
 ## Next in order
 
-1. Collect RC2 feedback on project compatibility, layered PSD import and offline recovery. Reproduce reported regressions and recheck the [remaining build dependency findings](docs/release/0.9.0-rc.2-validation-matrix.md#combined-candidate-on-12-december).
+1. Collect RC2 feedback on project compatibility, layered PSD import and offline recovery. Reproduce reported regressions and repeat the [dependency checks](RELEASE_CHECKLIST.md#required-local-checks) when the offline build tools change.
 2. Extend the [installed app tests](docs/release/0.9.0-rc.2-validation-matrix.md#installed-offline-app-on-12-december) to the target host and OS shortcuts. Test real projects, current Firefox and Edge on macOS, native file pickers and printer output. Keep physical iOS Safari and Android Chrome checks open until devices are available.
 3. Follow up the nine constrained raster checks with realistic images near the 16 MP limit on older hardware, including worker fallback and undo.
 4. Finish native-speaker review, real pen testing and assistive-technology checks. Triage failures before proposing a stable release.
@@ -353,5 +353,6 @@ The following phases preserve the original scope and design ideas. Some details 
 - [ ] Review accessibility with assistive technology and verify translations with native speakers
 - [x] Document [architecture](docs/architecture.md) and measure [library coverage](docs/release/0.9.0-rc.2-validation-matrix.md) against the 80% target
 - [x] Raise library branch coverage above 80% with export and PSD import tests
-- [ ] Review project settings and recheck the remaining Workbox dependency findings
+- [x] Clear the four RC2 build dependency findings and verify the generated offline files against RC2
+- [ ] Review project settings before the stable release
 - [ ] Confirm deployment, distribution assets and final release notes
