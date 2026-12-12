@@ -70,7 +70,7 @@ Some nested groups open with a visible **/ Composite** layer. The original paint
 
 Editing happens on your device. 900Image has no image upload service, analytics or telemetry. The browser downloads the app files and checks for updates. Project files embed layer images and reject external image URLs.
 
-The editor periodically saves [recovery copies](docs/user-guide.md#recover-a-project) in this browser profile for this site. **Restore** opens a checkpoint that may be older than your last edit. Clearing site data, private browsing or a full storage quota can prevent recovery. Save a project file before changing browsers or clearing storage.
+The editor periodically saves [recovery copies](docs/user-guide.md#recover-a-project) in this browser profile for this site. **Restore** opens a checkpoint that may be older than your last edit. Private browsing, clearing site data or running out of storage can prevent recovery. Use **Save** to download a project file after an autosave warning or before switching browsers.
 
 ## Performance and limits
 
@@ -84,7 +84,7 @@ The editor uses Canvas 2D and loads the PSD parser on demand. In the development
 | Batch | 50 files and 256 MiB of retained output |
 | Undo history | Up to 50 steps within 256 MiB |
 
-Large projects need extra memory while opening, editing and saving. The development build uses less memory when restoring large layers and masks. Save a project file before closing an image. See the [large-image tests](docs/release/large-image-and-psd.md) for measurements and remaining limits.
+Large projects need extra memory while opening, editing and saving. The development build uses less memory when restoring large layers and masks. It also avoids making a second full-size canvas when exporting a single plain layer at its original size. Save a project file before closing an image. See the [large-image tests](docs/release/large-image-and-psd.md) for measurements and remaining limits.
 
 ## Development
 

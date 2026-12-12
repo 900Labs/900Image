@@ -1,4 +1,4 @@
-import { IDBDatabase, IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { IDBDatabase, IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectFile } from '../utils/project';
 import { bytesToDataUrl, RASTER_FIXTURES } from './binary-fixtures';
@@ -152,10 +152,48 @@ describe('IndexedDB recovery', () => {
     const key = 'autosave:existing';
     await expect(storage.saveAutosave(project(200), key, 100)).resolves.toBe(false);
     await expect(storage.saveAutosave(project(100), key)).resolves.toBe(true);
-    const updater = storage.saveAutosave(project(200, 'First writer'), key, 100);
-    const staleWriter = storage.saveAutosave(project(300, 'Stale writer'), key, 100);
-    await expect(Promise.all([updater, staleWriter])).resolves.toEqual([true, false]);
+    const updater = storage.writeAutosave(project(200, 'First writer'), key, 100);
+    const staleWriter = storage.writeAutosave(project(300, 'Stale writer'), key, 100);
+    await expect(Promise.all([updater, staleWriter])).resolves.toEqual(['written', 'stale']);
     await expect(storage.loadAutosave(key, 200)).resolves.toMatchObject({ layers: [{ name: 'First writer' }] });
+  });
+
+  it('distinguishes invalid write metadata from a stale revision', async () => {
+    const key = 'autosave:existing';
+    await storage.saveAutosave(project(100), key);
+    await expect(storage.writeAutosave(project(NaN), key, 100)).resolves.toBe('failed');
+    await expect(storage.writeAutosave(project(200), key, NaN)).resolves.toBe('failed');
+    await expect(storage.writeAutosave(project(200), 'manual-project', 100)).resolves.toBe('failed');
+    await expect(storage.writeAutosave(project(200), key, 150)).resolves.toBe('stale');
+    await expect(readRaw(key)).resolves.toEqual(project(100));
+    await expect(readRaw('manual-project')).resolves.toBeUndefined();
+  });
+
+  it('does not fork when a checkpoint write runs out of storage and retries the original key', async () => {
+    const key = 'autosave:existing';
+    await storage.saveAutosave(project(100), key);
+    const [entry] = await storage.listAutosaves();
+    const { RecoverySession } = await import('../utils/recovery');
+    const session = new RecoverySession();
+    const source = {
+      documentVersion: 1, changeVersion: 1, isDocumentEditPending: false,
+      recoverySnapshot: async () => project(200, 'Unsaved edit'),
+    };
+    session.resume(source, entry);
+    source.changeVersion++;
+
+    const put = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
+      throw new DOMException('Storage is full.', 'QuotaExceededError');
+    });
+    await expect(session.checkpoint(source)).resolves.toBe(false);
+    expect(put).toHaveBeenCalledOnce();
+    await expect(storage.listAutosaves()).resolves.toEqual([entry]);
+    await expect(readRaw(key)).resolves.toEqual(project(100));
+
+    await expect(session.checkpoint(source)).resolves.toBe(true);
+    expect(put).toHaveBeenCalledTimes(2);
+    await expect(storage.listAutosaves()).resolves.toEqual([{ ...entry, savedAt: 200 }]);
+    await expect(readRaw(key)).resolves.toEqual(project(200, 'Unsaved edit'));
   });
 
   it('surfaces a listing failure and retries an unsuccessful database open', async () => {
@@ -180,7 +218,7 @@ describe('IndexedDB recovery', () => {
     });
 
     abortNext = true;
-    await expect(storage.saveAutosave(project(200), key)).resolves.toBe(false);
+    await expect(storage.writeAutosave(project(200), key, 100)).resolves.toBe('failed');
     abortNext = true;
     await expect(storage.clearAutosave(key, 100)).resolves.toBe(false);
     abortNext = true;

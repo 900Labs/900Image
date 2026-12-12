@@ -63,7 +63,7 @@ For embedded PNG URLs of at least 4,194,304 characters, `src/lib/utils/project-n
 
 `src/lib/utils/storage.ts` uses database `900image`, version 1, store `projects`. New copies use `autosave:<uuid>`. The chooser validates one record at a time and retains metadata. Restoring the legacy `autosave` key leaves it intact. On the next edit, the restored document gets a separate key.
 
-The store compares the selected timestamp and writes or deletes within one read/write transaction. A stale selection cannot discard a newer copy. If another tab already saved changes to a restored project, the second writer forks its copy. A user can remove copies individually. Avoid automatic pruning that would erase unrelated work.
+The store compares the selected timestamp and writes or deletes within one read/write transaction. A stale selection cannot discard a newer copy. If another tab already saved changes to a restored project, the second writer forks its copy. A missing record or a timestamp mismatch returns `stale` when a revision is expected. A transaction or quota error returns `failed` and leaves the saved version and key unchanged so the next checkpoint retries it. A user can remove copies individually. Avoid automatic pruning that would erase unrelated work.
 
 ## Resource admission and untrusted input
 
@@ -111,7 +111,7 @@ The layer stack is flat. Each imported leaf carries its ancestor names and visib
 
 Single-image export, batch processing, and PSD or project loading live in `src/lib/utils/`. Single and batch raster outputs share `src/lib/utils/canvas-encoder.ts`. Keep its MIME and signature verification before assigning a download extension. Browsers can silently substitute PNG for WebP. The UI probes encoder support and disables WebP when the browser cannot produce valid WebP data.
 
-The renderer releases temporary mask and adjustment canvases after drawing. Single-image export releases temporary composites and resized canvases once their consumers finish, including on encoding errors. The active layer stays available for editing.
+The renderer releases temporary mask and adjustment canvases after drawing. Single-image export releases temporary composites and resized canvases once their consumers finish, including on encoding errors. A full-size document export can encode the source canvas directly for a single visible sRGB raster covering the document at the origin with normal blending and full opacity. Masks, clipping, adjustments and document resizes use the compositor. Resampling a source layer directly can change translucent pixels in WebKit. Export never releases an editor-owned canvas.
 
 Blur and sharpen use `src/lib/filters/filter-worker.ts` at 262,144 pixels or more. The worker transfers the pixel buffer. The editor checks whether the active document state still matches before applying the returned pixels. Preserve the synchronous path for small images and the fallback when the worker cannot start. The [large-image and PSD checks](release/large-image-and-psd.md) verify a completed transfer and compare decoded output across both paths.
 

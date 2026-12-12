@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { createLayer } from '../canvas/layer';
+import { addMask, createLayer } from '../canvas/layer';
 import ExportDialog from '../components/ExportDialog.svelte';
 import { editor } from '../stores/editor.svelte';
+import type { Layer } from '../types';
 import { WEBP_UNAVAILABLE_MESSAGE } from '../utils/canvas-encoder';
 import * as imageExport from '../utils/export';
 import { i18n } from '../utils/i18n.svelte';
@@ -43,12 +44,69 @@ describe('image export', () => {
   });
 
   it.each(['image/png', 'image/webp'])('rejects PNG bytes returned for WebP with MIME type %s', async (type) => {
-    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => {
+    const layer = createLayer(2, 2);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, callback) {
+      expect(this).toBe(layer.canvas);
       callback(new Blob([bytesToArrayBuffer(png.bytes)], { type }));
     });
 
-    await expect(imageExport.exportImage([], 2, 2, { ...exportOptions, format: 'webp' }))
+    await expect(imageExport.exportImage([layer], 2, 2, { ...exportOptions, format: 'webp' }))
       .rejects.toThrow(WEBP_UNAVAILABLE_MESSAGE);
+    expect([layer.canvas.width, layer.canvas.height]).toEqual([2, 2]);
+  });
+
+  it('encodes the current painted pixels of a lone full-document raster without a new canvas', async () => {
+    const layer = createLayer(2, 1);
+    const painted = new ImageData(new Uint8ClampedArray([78, 159, 240, 128, 0, 0, 0, 0]), 2, 1);
+    layer.ctx.putImageData(painted, 0, 0);
+    layer.revision++;
+    const create = vi.spyOn(document, 'createElement');
+    const output = new Blob([bytesToArrayBuffer(png.bytes)], { type: png.mimeType });
+    const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, callback) {
+      expect(this).toBe(layer.canvas);
+      expect(layer.ctx.getImageData(0, 0, 2, 1).data).toEqual(painted.data);
+      callback(output);
+    });
+
+    await expect(imageExport.exportImage([layer], 2, 1, { ...exportOptions, format: 'png' })).resolves.toBe(output);
+    expect(encode).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalledWith('canvas');
+    expect([layer.canvas.width, layer.canvas.height]).toEqual([2, 1]);
+  });
+
+  const composites: [string, (layer: Layer) => void][] = [
+    ['hidden', layer => { layer.visible = false; }],
+    ['partially opaque', layer => { layer.opacity = 0.5; }],
+    ['blended', layer => { layer.blendMode = 'multiply'; }],
+    ['masked', layer => { addMask(layer); }],
+    ['masked with the mask disabled', layer => { addMask(layer); layer.maskEnabled = false; }],
+    ['clipped', layer => { layer.clipped = true; }],
+    ['a pass-through clipping base', layer => { layer.clippingPassThrough = true; }],
+    ['an adjustment', layer => { layer.isAdjustment = true; }],
+    ['offset', layer => { layer.x = 1; }],
+    ['smaller in its metadata', layer => { layer.width = 3; }],
+    ['smaller in its backing canvas', layer => { layer.canvas.height = 2; }],
+    ['in a non-sRGB color space', layer => {
+      layer.ctx.getContextAttributes = () => ({ colorSpace: 'display-p3' });
+    }],
+  ];
+
+  it.each(composites)('uses the compositor for a lone raster that is %s', async (_label, configure) => {
+    const layer = createLayer(4, 3);
+    configure(layer);
+    const originalSize = [layer.canvas.width, layer.canvas.height];
+    let flattened!: HTMLCanvasElement;
+    const output = new Blob([bytesToArrayBuffer(png.bytes)], { type: png.mimeType });
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, callback) {
+      flattened = this;
+      expect(this).not.toBe(layer.canvas);
+      expect([this.width, this.height]).toEqual([4, 3]);
+      callback(output);
+    });
+
+    await expect(imageExport.exportImage([layer], 4, 3, { ...exportOptions, format: 'png' })).resolves.toBe(output);
+    expect([flattened.width, flattened.height]).toEqual([0, 0]);
+    expect([layer.canvas.width, layer.canvas.height]).toEqual(originalSize);
   });
 
   it('encodes the selected layer when flattening is disabled and the composite when there is no selection', async () => {
@@ -79,10 +137,31 @@ describe('image export', () => {
       finish = callback;
     });
     const options = { ...exportOptions, format: 'png', activeLayer: layer } as const;
+    const create = vi.spyOn(document, 'createElement');
     const pending = imageExport.exportImage([layer], 4, 3, { ...options, resizeWidth: 2, resizeHeight: 2 });
+    expect(create.mock.calls).toEqual([['canvas'], ['canvas']]);
+    const flattened = create.mock.results[0].value;
+    expect([flattened.width, flattened.height]).toEqual([0, 0]);
     expect([encoded.width, encoded.height]).toEqual([2, 2]);
     finish(null);
     await expect(pending).rejects.toThrow('could not encode');
+    expect([encoded.width, encoded.height]).toEqual([0, 0]);
+    expect([layer.canvas.width, layer.canvas.height]).toEqual([4, 3]);
+
+    const borrowed = imageExport.exportImage([layer], 4, 3, options);
+    expect(encoded).toBe(layer.canvas);
+    finish(null);
+    await expect(borrowed).rejects.toThrow('could not encode');
+    expect([layer.canvas.width, layer.canvas.height]).toEqual([4, 3]);
+
+    // A multi-layer composite owns its canvas even when the encoder fails.
+    const other = createLayer(4, 3);
+    other.visible = false;
+    const composite = imageExport.exportImage([layer, other], 4, 3, options);
+    expect(encoded).not.toBe(layer.canvas);
+    expect([encoded.width, encoded.height]).toEqual([4, 3]);
+    finish(null);
+    await expect(composite).rejects.toThrow('could not encode');
     expect([encoded.width, encoded.height]).toEqual([0, 0]);
 
     const direct = imageExport.exportImage([layer], 4, 3, { ...options, flatten: false });

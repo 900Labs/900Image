@@ -14,6 +14,8 @@ export interface AutosaveEntry {
   layerCount: number;
 }
 
+export type AutosaveWriteResult = 'written' | 'stale' | 'failed';
+
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDB(): Promise<IDBDatabase> {
@@ -125,19 +127,23 @@ export async function loadAutosave(key = LEGACY_KEY, expectedSavedAt?: number): 
 }
 
 export async function saveAutosave(project: ProjectFile, key: string, expectedSavedAt?: number): Promise<boolean> {
-  if (!Number.isFinite(project.savedAt)) return false;
+  return await writeAutosave(project, key, expectedSavedAt) === 'written';
+}
+
+export async function writeAutosave(project: ProjectFile, key: string, expectedSavedAt?: number): Promise<AutosaveWriteResult> {
+  if (!Number.isFinite(project.savedAt) || (expectedSavedAt !== undefined && !Number.isFinite(expectedSavedAt))) return 'failed';
   return changeAutosave(key, expectedSavedAt, (store) => store.put(project, key));
 }
 
 export async function clearAutosave(key: string, expectedSavedAt: number): Promise<boolean> {
   if (!Number.isFinite(expectedSavedAt)) return false;
-  return changeAutosave(key, expectedSavedAt, (store) => store.delete(key));
+  return await changeAutosave(key, expectedSavedAt, (store) => store.delete(key)) === 'written';
 }
 
 async function changeAutosave(
   key: string, expectedSavedAt: number | undefined, change: (store: IDBObjectStore) => void,
-): Promise<boolean> {
-  if (!isAutosaveKey(key)) return false;
+): Promise<AutosaveWriteResult> {
+  if (!isAutosaveKey(key)) return 'failed';
   try {
     let changed = false;
     await transact('readwrite', (store) => {
@@ -160,8 +166,8 @@ async function changeAutosave(
         }
       };
     });
-    return changed;
+    return changed ? 'written' : 'stale';
   } catch {
-    return false;
+    return 'failed';
   }
 }
