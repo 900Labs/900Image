@@ -6,7 +6,11 @@
 
 Choose **Open** or drag files onto the editor. Supported raster formats are PNG, JPEG, WebP, GIF, and BMP. You can also import PSD files. PSD support depends on whether the file's layers, masks, and blend modes map to browser canvas features.
 
+Keep the original PSD. The editor lists each imported pixel layer separately, with group names in its name. Layers inside hidden groups start hidden. Each layer inherits the opacity of its groups. Where two layers overlap, this can look different from applying opacity to the whole group at once. Group masks, clipping, vector shapes and effects may also look different or be missing. Compare the result with your original before exporting.
+
 Each imported raster image becomes a layer. Opening a PSD replaces the document. Use the layer panel to select, reorder, rename, duplicate, hide, or change the opacity of layers. Add masks and adjustment layers from the layer controls. Select a tool from the toolbar or use its shortcut below. Brush, eraser, fill, selection, text, shape, crop, and move tools act on the canvas. Clone Stamp uses Alt-click to set its source.
+
+Finish dragging a shape before using **Undo** or **Redo**. Switching layers during the drag cancels the preview so it cannot change the newly selected layer.
 
 **Merge Down** combines the active layer and the layer below, baking their masks and opacity into the result. It can be unavailable when combining the pair would change how other layers render. Save a project before flattening if you want to keep masks and adjustments editable.
 

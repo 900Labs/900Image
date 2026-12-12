@@ -13,6 +13,8 @@ npm run fixtures:release
 npx playwright install chromium firefox webkit
 npm run test:browser -- chromium firefox webkit
 npm run test:layers -- chromium firefox webkit
+npm run test:psd -- chromium firefox webkit
+npm run test:large-image -- --size=smoke
 npm run test:adjustments -- chromium firefox webkit
 npm run test:history -- chromium firefox webkit
 npm run test:recovery -- chromium firefox webkit
@@ -22,6 +24,8 @@ npm run test:installed -- chromium
 ```
 
 Use `npm run test:browser -- msedge` with an installed Microsoft Edge. Use `chrome` for installed Google Chrome.
+
+For changes to PSD loading, filtering, rendering or memory limits, use the [full-size reliability checks](docs/release/large-image-and-psd.md) to compare the worker and fallback, verify recovery and check layered exports. Record the browser, memory limit and any failures alongside the result.
 
 For RC2, also run the [upgrade from the published RC1 source](docs/release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade) in a browser tab and an installed window. Check that offline recovery and reopening preserve the original adjustment pixels before opting into version 2.
 

@@ -192,13 +192,26 @@ class EditorStore {
     this.isDirty = dirty;
   }
 
+  // Only for a complete replacement with fresh canvases. History owns ImageData.
+  private replaceAllLayers(next: Layer[]): void {
+    const previous = this.layers;
+    this.layers = next;
+    for (const { canvas, mask } of previous) {
+      canvas.width = canvas.height = 0;
+      if (mask) mask.width = mask.height = 0;
+    }
+  }
+
   private assertUnchanged(version: number): void {
     if (version !== this.changeVersion || this.isDocumentEditPending) throw new Error(i18n.t('autosave.pendingEdits'));
   }
 
   setShapePreviewActive(active: boolean): void {
-    if (this.shapePreviewActive !== active) this.changeVersion++;
-    this.shapePreviewActive = active;
+    if (this.shapePreviewActive !== active) {
+      this.changeVersion++;
+      this.shapePreviewActive = active;
+      this.updateHistoryFlags();
+    }
     if (active) this.invalidatePendingFilter();
   }
 
@@ -267,7 +280,7 @@ class EditorStore {
     this.pushHistory(false);
     this.width = width;
     this.height = height;
-    this.layers = [];
+    this.replaceAllLayers([]);
     this.activeLayerId = null;
     this.viewport.setCanvasSize(width, height);
     this.viewport.fitToScreen();
@@ -316,7 +329,7 @@ class EditorStore {
     validateLayerCount(result.layers.length);
     this.validateDocumentLayers(result.layers, 'PSD');
     this.pushHistory();
-    this.layers = result.layers;
+    this.replaceAllLayers(result.layers);
     this.width = result.width;
     this.height = result.height;
     this.activeLayerId = result.layers.length > 0 ? result.layers[result.layers.length - 1].id : null;
@@ -1328,7 +1341,7 @@ class EditorStore {
     const result = await importProject(project);
     this.assertUnchanged(version);
     this.pushHistory(false);
-    this.layers = result.layers;
+    this.replaceAllLayers(result.layers);
     this.width = result.width;
     this.height = result.height;
     this.activeLayerId = result.activeLayerId;
@@ -1349,7 +1362,7 @@ class EditorStore {
     const result = await importProject(project);
     this.assertUnchanged(version);
     this.pushHistory(false);
-    this.layers = result.layers;
+    this.replaceAllLayers(result.layers);
     this.width = result.width;
     this.height = result.height;
     this.activeLayerId = result.activeLayerId;
@@ -1438,6 +1451,7 @@ class EditorStore {
   }
 
   undo(): void {
+    if (this.shapePreviewActive) return;
     if (this.gestureHistory) this.endGestureHistory(this.gestureHistory.token, true);
     if (this.historyIndex < 0) return;
     if (!this.prepareHistoryCapture()) return;
@@ -1452,6 +1466,7 @@ class EditorStore {
   }
 
   redo(): void {
+    if (this.shapePreviewActive) return;
     if (this.gestureHistory) this.endGestureHistory(this.gestureHistory.token, true);
     const next = this.redoStack.pop();
     if (!next) return;
@@ -1481,7 +1496,7 @@ class EditorStore {
       this.documentId = snap.documentId;
       this.documentVersion++;
     }
-    this.layers = snap.layers.map((s) => {
+    const restored = snap.layers.map((s) => {
       const layer = createLayer(s.width, s.height, s.name, s.x, s.y);
       layer.id = s.id;
       layer.ctx.putImageData(s.data, 0, 0);
@@ -1501,6 +1516,7 @@ class EditorStore {
       updateThumbnail(layer);
       return layer;
     });
+    this.replaceAllLayers(restored);
     this.activeLayerId = snap.activeLayerId;
     if (!this.isPaintingMask) this.maskPaintLayerId = null;
     this.width = snap.canvasWidth;
@@ -1512,8 +1528,8 @@ class EditorStore {
   }
 
   private updateHistoryFlags(): void {
-    this.canUndo = this.historyIndex >= 0;
-    this.canRedo = this.redoStack.length > 0;
+    this.canUndo = !this.shapePreviewActive && this.historyIndex >= 0;
+    this.canRedo = !this.shapePreviewActive && this.redoStack.length > 0;
   }
 
   private estimateSnapshotBytes(snapshot: HistorySnapshot): number {

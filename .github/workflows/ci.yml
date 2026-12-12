@@ -51,6 +51,10 @@ jobs:
       - run: npm run test:browser -- ${{ matrix.browser }}
       - run: npm run test:recovery -- ${{ matrix.browser }}
       - run: npm run test:layers -- ${{ matrix.browser }}
+      - run: npm run test:psd -- ${{ matrix.browser }}
+      - name: Compare worker and fallback pixels after undo and project reload
+        if: matrix.browser == 'chromium'
+        run: npm run test:large-image -- --size=smoke
       - run: npm run test:adjustments -- ${{ matrix.browser }}
       - run: npm run test:history -- ${{ matrix.browser }}
       - name: Verify installed offline editing and recovery

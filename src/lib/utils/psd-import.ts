@@ -11,6 +11,9 @@ import {
   validatePsdFile,
 } from './limits';
 
+const RASTER_MASK_CHANNEL = { mask: -2, realMask: -3 } as const;
+const CMYK_COLOR_MODE = 4;
+
 export interface PsdImportResult {
   width: number;
   height: number;
@@ -25,7 +28,7 @@ export async function importPsdFromFile(file: File): Promise<PsdImportResult> {
 }
 
 export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImportResult> {
-  const { getCompositeCanvas, getLayerCanvas, getLayerMaskImageData, readPsd } = await import('ag-psd');
+  const { getCompositeCanvas, getLayerCanvas, getLayerMaskImageData, getLayerRealMaskImageData, readPsd } = await import('ag-psd');
   const psd = readPsd(buffer, {
     useRawData: true,
     skipCompositeImageData: true,
@@ -47,17 +50,18 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
 
     const layer = createLayer(item.width, item.height, item.name, item.source.left || 0, item.source.top || 0);
     layer.ctx.drawImage(sourceCanvas, 0, 0);
-    layer.opacity = item.source.opacity ?? 1;
-    layer.visible = item.source.hidden !== true;
+    releaseCanvas(sourceCanvas);
+    layer.opacity = item.opacity;
+    layer.visible = item.visible;
     layer.blendMode = readPsdBlendMode(item.source.blendMode);
 
-    const sourceMask = item.source.mask;
-    if (sourceMask) {
-      const pixels = getLayerMaskImageData(item.source);
-      if (pixels) importPsdMask(layer, sourceMask, pixels);
+    if (item.mask) {
+      const pixels = item.mask.field === 'mask'
+        ? getLayerMaskImageData(item.source)
+        : getLayerRealMaskImageData(item.source);
+      if (pixels) importPsdMask(layer, item.mask.source, pixels);
     }
 
-    releaseCanvas(sourceCanvas);
     delete item.source.rawData;
 
     updateThumbnail(layer);
@@ -118,11 +122,30 @@ function importPsdMask(layer: Layer, source: LayerMaskData, pixels: PixelData): 
   layer.maskEnabled = !source.disabled;
 }
 
+// Select once so admission and the lazy decoder agree on which channel is read.
+function selectRasterMask(layer: PsdLayer) {
+  for (const field of ['mask', 'realMask'] as const) {
+    // The real channel alone cannot reproduce a composite with an active vector mask.
+    if (field === 'realMask' && layer.vectorMask && !layer.vectorMask.disable) continue;
+    const source = layer[field];
+    if (!source) continue;
+    const id = RASTER_MASK_CHANNEL[field];
+    // Some PSDs include bounds and a channel header without any pixel data.
+    if (!layer.rawData?.channels.some(channel => channel.id === id && channel.data !== undefined)) continue;
+    const width = (source.right ?? 0) - (source.left ?? 0);
+    const height = (source.bottom ?? 0) - (source.top ?? 0);
+    if (width > 0 && height > 0) return { field, source, width, height };
+  }
+}
+
 interface ImportablePsdLayer {
   source: PsdLayer;
+  mask: ReturnType<typeof selectRasterMask>;
   name: string;
   width: number;
   height: number;
+  opacity: number;
+  visible: boolean;
 }
 
 export function validatePsdStructure(psd: Psd): void {
@@ -135,7 +158,7 @@ function collectPsdLayers(psd: Psd): ImportablePsdLayer[] {
   let decodedBytes = 0;
   let retainedBytes = 0;
 
-  function visit(psdLayers: PsdLayer[] | undefined, parentName = '', depth = 0): void {
+  function visit(psdLayers: PsdLayer[] | undefined, parentName = '', depth = 0, parentOpacity = 1, parentVisible = true): void {
     if (!psdLayers) return;
     if (depth > LIMITS.maxPsdGroupDepth) {
       throw new UserFacingError(`PSD group nesting is too deep. Maximum depth is ${LIMITS.maxPsdGroupDepth}.`);
@@ -144,45 +167,50 @@ function collectPsdLayers(psd: Psd): ImportablePsdLayer[] {
     for (const psdLayer of psdLayers) {
       const layerName = psdLayer.name || 'Layer';
       const name = parentName ? `${parentName}/${layerName}` : layerName;
+      // The editor stores a flat layer stack, so carry group state onto each editable leaf.
+      const opacity = parentOpacity * (psdLayer.opacity ?? 1);
+      const visible = parentVisible && psdLayer.hidden !== true;
       if (psdLayer.children && psdLayer.children.length > 0) {
-        visit(psdLayer.children, name, depth + 1);
+        visit(psdLayer.children, name, depth + 1, opacity, visible);
         continue;
       }
 
       const width = Math.max(0, (psdLayer.right ?? 0) - (psdLayer.left ?? 0));
       const height = Math.max(0, (psdLayer.bottom ?? 0) - (psdLayer.top ?? 0));
-      if (width === 0 || height === 0 || !psdLayer.rawData) continue;
+      const { rawData } = psdLayer;
+      if (width === 0 || height === 0 || !rawData) continue;
 
       validateLayerCount(result.length + 1);
-      decodedBytes = addDecodedPixelBytes(decodedBytes, width, height, `PSD layer "${name}"`);
+      const bytesPerPixel = psdDecodedBytesPerPixel(rawData.bitsPerChannel, rawData.colorMode);
+      decodedBytes = addPsdDecodedBytes(decodedBytes, width, height, bytesPerPixel, `PSD layer "${name}"`);
       retainedBytes = addDecodedPixelBytes(retainedBytes, width, height, `PSD layer "${name}"`);
-      const beforeMask = decodedBytes;
-      decodedBytes = addPsdMaskBytes(decodedBytes, psdLayer.mask, `PSD mask "${name}"`);
-      if (decodedBytes > beforeMask) {
+      const mask = selectRasterMask(psdLayer);
+      if (mask) {
+        const label = mask.field === 'mask' ? `PSD mask "${name}"` : `PSD real mask "${name}"`;
+        decodedBytes = addPsdDecodedBytes(decodedBytes, mask.width, mask.height, psdDecodedBytesPerPixel(rawData.bitsPerChannel), label);
         retainedBytes = addDecodedPixelBytes(retainedBytes, width, height, `PSD mask "${name}"`);
       }
-      decodedBytes = addPsdMaskBytes(decodedBytes, psdLayer.realMask, `PSD real mask "${name}"`);
-      result.push({ source: psdLayer, name, width, height });
+      result.push({ source: psdLayer, name, width, height, opacity, visible, mask });
     }
   }
 
   visit(psd.children);
   if (result.length === 0) {
-    addDecodedPixelBytes(decodedBytes, psd.width, psd.height, 'PSD background');
+    const bytesPerPixel = psdDecodedBytesPerPixel(psd.bitsPerChannel, psd.colorMode);
+    addPsdDecodedBytes(decodedBytes, psd.width, psd.height, bytesPerPixel, 'PSD background');
   }
   return result;
 }
 
-function addPsdMaskBytes(
-  currentBytes: number,
-  mask: PsdLayer['mask'] | PsdLayer['realMask'],
-  label: string,
-): number {
-  if (!mask) return currentBytes;
-  const width = Math.max(0, (mask.right ?? 0) - (mask.left ?? 0));
-  const height = Math.max(0, (mask.bottom ?? 0) - (mask.top ?? 0));
-  if (width === 0 || height === 0) return currentBytes;
-  return addDecodedPixelBytes(currentBytes, width, height, label);
+function psdDecodedBytesPerPixel(bitsPerChannel = 8, colorMode?: Psd['colorMode']): number {
+  if (bitsPerChannel === 32) return 16;
+  if (bitsPerChannel === 16) return 8;
+  return colorMode === CMYK_COLOR_MODE ? 5 : 4;
+}
+
+function addPsdDecodedBytes(currentBytes: number, width: number, height: number, bytesPerPixel: number, label: string): number {
+  // The shared limit accounts for RGBA8. Include the extra bytes in the decoded PSD buffer.
+  return addDecodedPixelBytes(currentBytes + width * height * (bytesPerPixel - 4), width, height, label);
 }
 
 function releaseCanvas(canvas: HTMLCanvasElement): void {

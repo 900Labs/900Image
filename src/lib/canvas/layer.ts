@@ -23,7 +23,11 @@ export function createLayer(
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d')!;
+  // History reads every layer on each edit. Prefer readback for surfaces of
+  // 16 MiB or more to limit the cost of large GPU copies during Undo.
+  const ctx = width * height >= 4 * 1024 * 1024
+    ? canvas.getContext('2d', { willReadFrequently: true })!
+    : canvas.getContext('2d')!;
 
   return {
     id: uuid(),

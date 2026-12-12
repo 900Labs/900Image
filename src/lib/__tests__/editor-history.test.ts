@@ -54,6 +54,24 @@ describe('editor history', () => {
     expect(editor.canUndo).toBe(true);
   });
 
+  it('releases replaced canvases only after saving independent layer and mask history', () => {
+    editor.newCanvas(12, 8);
+    editor.addBlankLayer();
+    editor.addLayerMask();
+    const previous = editor.activeLayer!;
+    editor.newCanvas(5, 6);
+    expect([previous.canvas.width, previous.mask!.width]).toEqual([0, 0]);
+
+    editor.undo();
+    const restored = editor.activeLayer!;
+    expect(restored.id).toBe(previous.id);
+    expect([restored.canvas.width, restored.mask!.width]).toEqual([12, 12]);
+    expect(restored.maskEnabled).toBe(true);
+    editor.redo();
+    expect(editor.width).toBe(5);
+    expect([restored.canvas.width, restored.mask!.width]).toEqual([0, 0]);
+  });
+
   it('undoes and redoes layer setting changes', () => {
     editor.newCanvas(10, 10);
     editor.addBlankLayer();

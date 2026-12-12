@@ -216,6 +216,61 @@ describe('canvas pointer gestures', () => {
     expect(second.revision).toBeGreaterThan(0);
   });
 
+  it.each(['undo', 'redo'] as const)('keeps shape preview pixels out of %s history', (command) => {
+    editor.setLayerOpacity(editor.activeLayerId!, 0.4);
+    if (command === 'redo') editor.undo();
+    const layer = editor.activeLayer!;
+    const originalOpacity = layer.opacity;
+    const preview = new ImageData(100, 100);
+    preview.data[0] = 123;
+    const stroke = vi.spyOn(layer.ctx, 'stroke').mockImplementation(() => layer.ctx.putImageData(preview, 0, 0));
+    editor.setTool('rectangle');
+    editor.setShapeMode('stroke');
+    const { canvas } = setup();
+    pointer(canvas, 'pointerdown', 1, 10, 10, { pointerType: 'mouse' });
+    pointer(canvas, 'pointermove', 1, 30, 30, { pointerType: 'mouse' });
+    expect(layer.ctx.getImageData(0, 0, 100, 100).data[0]).toBe(123);
+
+    editor[command]();
+    expect(editor.activeLayer).toBe(layer);
+    expect(editor.activeLayer?.opacity).toBe(originalOpacity);
+    expect(editor.canUndo).toBe(false);
+    expect(editor.canRedo).toBe(false);
+
+    pointer(canvas, 'pointercancel', 1, 30, 30, { pointerType: 'mouse' });
+    editor[command]();
+    expect(editor.activeLayer?.opacity).toBe(command === 'undo' ? 1 : 0.4);
+    editor[command === 'undo' ? 'redo' : 'undo']();
+    expect(editor.activeLayer?.opacity).toBe(originalOpacity);
+    expect(editor.activeLayer?.ctx.getImageData(0, 0, 100, 100).data[0]).toBe(0);
+    stroke.mockRestore();
+  });
+
+  it.each(['pointermove', 'pointerup'] as const)('discards the shape preview after switching layers on %s', (event) => {
+    const other = editor.activeLayer!;
+    const otherPixels = new ImageData(100, 100);
+    otherPixels.data[0] = 45;
+    other.ctx.putImageData(otherPixels, 0, 0);
+    editor.addBlankLayer();
+    const layer = editor.activeLayer!;
+    const preview = new ImageData(100, 100);
+    preview.data[0] = 123;
+    const stroke = vi.spyOn(layer.ctx, 'stroke').mockImplementation(() => layer.ctx.putImageData(preview, 0, 0));
+    editor.setTool('rectangle');
+    editor.setShapeMode('stroke');
+    const { canvas } = setup();
+    pointer(canvas, 'pointerdown', 1, 10, 10, { pointerType: 'mouse' });
+    pointer(canvas, 'pointermove', 1, 30, 30, { pointerType: 'mouse' });
+    expect(layer.ctx.getImageData(0, 0, 100, 100).data[0]).toBe(123);
+
+    editor.setActiveLayer(other.id);
+    pointer(canvas, event, 1, 40, 40, { pointerType: 'mouse' });
+    expect(other.ctx.getImageData(0, 0, 100, 100).data[0]).toBe(45);
+    expect(layer.ctx.getImageData(0, 0, 100, 100).data[0]).toBe(0);
+    if (event === 'pointermove') pointer(canvas, 'pointerup', 1, 40, 40, { pointerType: 'mouse' });
+    stroke.mockRestore();
+  });
+
   it('moves the clone sample by the same distance as the destination', () => {
     editor.setTool('clone');
     const layer = editor.activeLayer!;
