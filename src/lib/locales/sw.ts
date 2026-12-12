@@ -168,7 +168,7 @@ export const sw: Record<string, string> = {
   'imageInfo.rgbaDepth': 'RGBA ya biti 32',
   'imageInfo.visibleLayers': 'Tabaka zinazoonekana',
 
-  'toast.projectSavedV3': 'Upakuaji wa toleo la 3 umeanza. Uklipu wa moja kwa moja unahitaji kihariri kipya kuliko RC2.',
+  'toast.projectSavedV3': 'Upakuaji wa toleo la 3 umeanza. Faili hii inahitaji kihariri kilichosasishwa. RC2 haiwezi kuifungua.',
   'toast.projectSavedV2': 'Upakuaji wa toleo la 2 umeanza. Vihariri vya zamani haviwezi kufungua miradi yenye vidhibiti vilivyosasishwa.',
   'toast.projectSaved': 'Upakuaji wa mradi umeanza',
   'toast.projectLoaded': 'Mradi umepakiwa kwa mafanikio',
@@ -242,7 +242,9 @@ export const sw: Record<string, string> = {
   'blend.screen': 'Skrini',
   'blend.overlay': 'Funika',
   'blend.darken': 'Koleza',
+  'blend.darker-color': 'Rangi nyeusi zaidi',
   'blend.lighten': 'Angaza',
+  'blend.lighter-color': 'Rangi nyepesi zaidi',
   'blend.color-dodge': 'Angaza rangi',
   'blend.color-burn': 'Koleza rangi',
   'blend.hard-light': 'Mwanga mkali',

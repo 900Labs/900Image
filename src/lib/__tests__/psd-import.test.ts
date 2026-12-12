@@ -294,9 +294,12 @@ describe('PSD import admission', () => {
     expect(layer.mask).toMatchObject({ width: 2, height: 2 });
   });
 
-  it('allows supported blend modes', () => {
+  it('maps PSD blend names to the editor modes', () => {
     expect(readPsdBlendMode('multiply')).toBe('multiply');
     expect(readPsdBlendMode('screen')).toBe('screen');
+    for (const mode of ['color burn', 'color dodge', 'hard light', 'soft light', 'darker color', 'lighter color']) {
+      expect(readPsdBlendMode(mode)).toBe(mode.replace(' ', '-'));
+    }
   });
 
   it('falls back to normal for unknown blend modes', () => {
@@ -426,5 +429,87 @@ describe('PSD import admission', () => {
     } as unknown as Psd;
 
     expect(() => validatePsdStructure(psd)).toThrow(/nesting is too deep/);
+  });
+});
+
+describe('PSD overlay placement', () => {
+  function gradientLayer(overrides: Partial<PsdLayer> = {}): PsdLayer {
+    return {
+      name: 'Shape', imageData: opaquePixels(2, 2),
+      effects: { gradientOverlay: [{
+        enabled: true, opacity: 0.5, blendMode: 'normal', align: true,
+        type: 'linear', angle: 0, scale: 1,
+        gradient: { type: 'solid', name: 'Red to blue', smoothness: 1,
+          colorStops: [
+            { location: 0.25, midpoint: 0.5, color: { r: 255, g: 0, b: 0 } },
+            { location: 0.75, midpoint: 0.5, color: { r: 0, g: 0, b: 255 } },
+          ],
+          opacityStops: [
+            { location: 0, midpoint: 0.5, opacity: 1 },
+            { location: 1, midpoint: 0.5, opacity: 1 },
+          ],
+        },
+      }] },
+      ...overrides,
+    };
+  }
+
+  it('keeps the overlay above the full stack and below the next base', async () => {
+    const imageData = opaquePixels(2, 2);
+    const { layers } = await importPsdFromBuffer(writePsd({ width: 4, height: 4, children: [
+      gradientLayer({ name: 'A'.repeat(120), left: 1, top: 2, opacity: 0.4 }),
+      { name: 'Paint', imageData, clipping: true },
+      gradientLayer({ name: 'Top', hidden: true }),
+    ] }));
+    expect(layers.map(l => !!l.clipped)).toEqual([false, true, true, false, true]);
+    expect(layers[2]).toMatchObject({ name: 'A'.repeat(109) + ' / Gradient', x: 1, y: 2 });
+    expect(layers[2].opacity).toBeCloseTo(0.5);
+    expect(layers[3]).toMatchObject({ name: 'Top', visible: false });
+    expect(layers[4].name).toBe('Top / Gradient');
+  });
+
+  it('renders the effect alone for a standalone zero-fill shape', async () => {
+    const bytes = writePsd({ width: 2, height: 2, children: [
+      { name: 'Group', opacity: 0.4, children: [gradientLayer({ fillOpacity: 0 })] },
+    ] });
+    const { layers } = await importPsdFromBuffer(bytes);
+    expect(layers).toHaveLength(1);
+    expect(layers[0].opacity).toBeCloseTo(0.2);
+    expect(layers[0].clipped).toBe(false);
+    expect([...layers[0].ctx.getImageData(0, 0, 2, 2).data.slice(0, 4)]).toEqual([255, 0, 0, 255]);
+  });
+
+  it('preserves every existing layer when no slot is available for an overlay', async () => {
+    const children = Array.from({ length: LIMITS.maxLayers }, (_, i) =>
+      i === 0 ? gradientLayer() : { name: String(i), imageData: opaquePixels(1, 1) });
+    const { layers, notice } = await importPsdFromBuffer(writePsd({ width: 2, height: 2, children }));
+    expect(notice).toBe('approximate');
+    expect(layers).toHaveLength(LIMITS.maxLayers);
+    expect(layers.every(layer => !layer.clipped)).toBe(true);
+  });
+
+  it('never reserves an optional effect ahead of source pixels or masks', async () => {
+    const previous = LIMITS.maxDecodedDocumentBytes;
+    Object.defineProperty(LIMITS, 'maxDecodedDocumentBytes', { value: 32 });
+    try {
+      const bytes = writePsd({ width: 2, height: 2, children: [gradientLayer(), { name: 'Top', imageData: opaquePixels(2, 2) }] });
+      const { layers, notice } = await importPsdFromBuffer(bytes);
+      expect(layers.map(layer => layer.name)).toEqual(['Shape', 'Top']);
+      expect(notice).toBe('approximate');
+    } finally {
+      Object.defineProperty(LIMITS, 'maxDecodedDocumentBytes', { value: previous });
+    }
+  });
+
+  it('retains the pass-through backdrop when the external clip is itself a group', async () => {
+    const imageData = opaquePixels(2, 2);
+    const { layers } = await importPsdFromBuffer(writePsd({ width: 2, height: 2, children: [
+      { name: 'Group', blendMode: 'pass through', children: [{ name: 'Base', imageData, blendMode: 'exclusion' }] },
+      { name: 'Clip', clipping: true, children: [{ name: 'Paint', imageData, blendMode: 'lighter color' }] },
+    ] }));
+    expect(layers).toMatchObject([
+      { name: 'Group/Base', clippingPassThrough: true, clipped: false },
+      { name: 'Clip/Paint', clipped: true, blendMode: 'lighter-color' },
+    ]);
   });
 });

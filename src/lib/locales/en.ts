@@ -181,7 +181,7 @@ export const en: Record<string, string> = {
   'imageInfo.visibleLayers': 'Visible layers',
 
   // Toast messages
-  'toast.projectSavedV3': 'Version 3 download started. Live clipping requires an editor newer than RC2.',
+  'toast.projectSavedV3': 'Version 3 download started. This file requires the updated editor. RC2 cannot open it.',
   'toast.projectSavedV2': 'Version 2 download started. Older editors cannot open projects with updated controls.',
   'toast.projectSaved': 'Project download started',
   'toast.projectLoaded': 'Project loaded successfully',
@@ -256,7 +256,9 @@ export const en: Record<string, string> = {
   'blend.screen': 'Screen',
   'blend.overlay': 'Overlay',
   'blend.darken': 'Darken',
+  'blend.darker-color': 'Darker Color',
   'blend.lighten': 'Lighten',
+  'blend.lighter-color': 'Lighter Color',
   'blend.color-dodge': 'Color Dodge',
   'blend.color-burn': 'Color Burn',
   'blend.hard-light': 'Hard Light',

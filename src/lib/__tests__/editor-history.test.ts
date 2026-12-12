@@ -64,6 +64,35 @@ describe('editor history', () => {
     expect(editor.layers.map(layer => layer.id)).toEqual([base, first, second]);
   });
 
+  it('keeps the group backdrop and color blend through history and recovery', async () => {
+    const [base, first] = addClippingStack();
+    editor.layers[0].clippingPassThrough = true;
+    editor.setLayerBlendMode(first, 'lighter-color');
+    editor.undo();
+    expect(editor.layers[0].clippingPassThrough).toBe(true);
+    expect(editor.layers[1].blendMode).toBe('normal');
+    editor.redo();
+    const project = await editor.recoverySnapshot();
+    expect(project?.layers[0]).toMatchObject({ id: base, clippingPassThrough: true });
+    expect(project?.layers[1]).toMatchObject({ id: first, blendMode: 'lighter-color', clipped: true });
+  });
+
+  it('keeps pass-through only while its original stack is attached', () => {
+    const [base, first, second] = addClippingStack();
+    editor.layers[0].clippingPassThrough = true;
+    editor.setActiveLayer(base);
+    editor.duplicateActiveLayer();
+    expect(editor.activeLayer?.clippingPassThrough).toBeUndefined();
+    editor.deleteLayer(second);
+    editor.deleteLayer(first);
+    expect(editor.layers.find(layer => layer.id === base)?.clippingPassThrough).toBeUndefined();
+    editor.undo();
+    expect(editor.layers.find(layer => layer.id === base)?.clippingPassThrough).toBe(true);
+    editor.setActiveLayer(first);
+    editor.toggleLayerClipping();
+    expect(editor.layers.find(layer => layer.id === base)?.clippingPassThrough).toBeUndefined();
+  });
+
   it('moves stacks as a unit and allows sibling reordering without rebinding a clip', () => {
     const [base, first, second] = addClippingStack();
     editor.addBlankLayer();

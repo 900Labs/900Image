@@ -1,0 +1,150 @@
+import type { Layer } from 'ag-psd';
+import type { Rect } from '../types';
+import { LIMITS } from './limits';
+import { clamp, lerp } from './math';
+
+const MAX_STOPS = 64;
+const RAMP_STEPS = 4096;
+const MAX_OVERLAYS = 64;
+const MAX_SCALE = 100;
+const MAX_OFFSET = 100;
+const STRIP_PIXELS = 65_536;
+
+interface RampStop {
+  location: number;
+  midpoint: number;
+  values: number[];
+}
+
+export interface PsdGradientPlan {
+  opacity: number;
+  draw(ctx: CanvasRenderingContext2D): void;
+}
+
+// Render the gradient independently of layer effects opacity and source alpha.
+// The importer applies those when it places the result over the clipping stack.
+export function planPsdGradient(
+  source: Layer, documentWidth: number, documentHeight: number, bounds: Rect,
+): PsdGradientPlan | undefined {
+  const overlays = source.effects?.gradientOverlay;
+  if (source.effects?.disabled || !overlays?.length || overlays.length > MAX_OVERLAYS) return;
+  const enabled = overlays.filter(overlay => overlay.enabled === true);
+  if (enabled.length !== 1) return;
+  const overlay = enabled[0];
+  const { gradient, opacity = 1, angle = 0, scale = 1, offset = { x: 0, y: 0 } } = overlay;
+  const style = overlay.type ?? 'linear';
+  if (style !== 'linear' && style !== 'reflected') return;
+  if ((overlay.blendMode ?? 'normal') !== 'normal' ||
+      (overlay.interpolationMethod ?? 'classic') !== 'classic' || gradient?.type !== 'solid') return;
+  if (!isUnitInterval(opacity) || !Number.isFinite(angle) || !Number.isFinite(scale) || scale <= 0 || scale > MAX_SCALE ||
+      !Number.isFinite(offset.x) || !Number.isFinite(offset.y) || Math.abs(offset.x) > MAX_OFFSET ||
+      Math.abs(offset.y) > MAX_OFFSET) return;
+  if (!fitsCanvas(documentWidth, documentHeight) || !fitsCanvas(bounds.width, bounds.height) ||
+      !isLayerOffset(bounds.x) || !isLayerOffset(bounds.y)) return;
+
+  const smoothness = gradient.smoothness ?? 1;
+  if (!isUnitInterval(smoothness) || gradient.colorStops.length === 0 || gradient.colorStops.length > MAX_STOPS ||
+      gradient.opacityStops.length > MAX_STOPS) return;
+  const colorStops: RampStop[] = [];
+  for (const { color, location, midpoint = 0.5 } of gradient.colorStops) {
+    if (!isValidStop(location, midpoint) || !('r' in color) || 'a' in color) return;
+    const values = [color.r, color.g, color.b];
+    if (values.some(value => !Number.isFinite(value) || value < 0 || value > 255)) return;
+    colorStops.push({ location, midpoint, values });
+  }
+  const opacityStops: RampStop[] = [];
+  for (const { opacity, location, midpoint = 0.5 } of gradient.opacityStops) {
+    if (!isValidStop(location, midpoint) || !isUnitInterval(opacity)) return;
+    opacityStops.push({ location, midpoint, values: [opacity * 255] });
+  }
+
+  const { width, height } = bounds;
+  const aligned = overlay.align !== false;
+  const frameWidth = aligned ? width : documentWidth;
+  const frameHeight = aligned ? height : documentHeight;
+  const centerX = frameWidth * (0.5 + offset.x) - (aligned ? 0 : bounds.x);
+  const centerY = frameHeight * (0.5 + offset.y) - (aligned ? 0 : bounds.y);
+  const radians = (angle % 360) * Math.PI / 180;
+  const dx = Math.cos(radians);
+  // Photoshop's positive angles rotate from the right toward the top.
+  const dy = -Math.sin(radians);
+  const span = Math.min(frameWidth / Math.abs(dx), frameHeight / Math.abs(dy)) * scale;
+  if (!Number.isFinite(span) || span < Number.EPSILON) return;
+  const stepX = dx / span;
+  const stepY = dy / span;
+  const firstPixel = 0.5 + (0.5 - centerX) * stepX + (0.5 - centerY) * stepY;
+
+  const ramp = new Uint8ClampedArray((RAMP_STEPS + 1) * 4);
+  writeRamp(ramp, colorStops, 0, smoothness);
+  if (opacityStops.length === 0) opacityStops.push({ location: 0, midpoint: 0.5, values: [255] });
+  writeRamp(ramp, opacityStops, 3, smoothness);
+
+  const reflected = style === 'reflected';
+  const reverse = overlay.reverse === true;
+  return {
+    opacity,
+    draw(ctx) {
+      // Reuse a strip to bound transient RGBA memory independently of the layer area.
+      // putImageData preserves the independent RGB and alpha ramps before compositing.
+      const stripHeight = Math.min(height, Math.max(1, Math.floor(STRIP_PIXELS / width)));
+      const strip = ctx.createImageData(width, stripHeight);
+      for (let top = 0; top < height; top += stripHeight) {
+        const rows = Math.min(stripHeight, height - top);
+        let pixel = 0;
+        for (let y = 0; y < rows; y++) {
+          let position = firstPixel + (top + y) * stepY;
+          for (let x = 0; x < width; x++, position += stepX) {
+            let t = reflected ? Math.abs(position - 0.5) * 2 : position;
+            if (reverse) t = 1 - t;
+            const index = Math.round(clamp(t, 0, 1) * RAMP_STEPS) * 4;
+            strip.data[pixel++] = ramp[index];
+            strip.data[pixel++] = ramp[index + 1];
+            strip.data[pixel++] = ramp[index + 2];
+            strip.data[pixel++] = ramp[index + 3];
+          }
+        }
+        ctx.putImageData(strip, 0, top, 0, 0, width, rows);
+      }
+    },
+  };
+}
+
+function isUnitInterval(value: number): boolean {
+  return Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function isValidStop(location: number, midpoint: number): boolean {
+  return isUnitInterval(location) && Number.isFinite(midpoint) && midpoint > 0 && midpoint < 1;
+}
+
+function fitsCanvas(width: number, height: number): boolean {
+  return Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0 &&
+    width <= LIMITS.maxCanvasDimension && height <= LIMITS.maxCanvasDimension && width * height <= LIMITS.maxCanvasPixels;
+}
+
+function isLayerOffset(value: number): boolean {
+  return Number.isInteger(value) && value >= -(2 ** 31) && value < 2 ** 31;
+}
+
+function writeRamp(ramp: Uint8ClampedArray, stops: RampStop[], channel: number, smoothness: number): void {
+  stops.sort((a, b) => a.location - b.location);
+  let next = 0;
+  for (let sample = 0; sample <= RAMP_STEPS; sample++) {
+    const position = sample / RAMP_STEPS;
+    while (next < stops.length && stops[next].location <= position) next++;
+    const left = stops[Math.max(0, next - 1)];
+    const right = stops[Math.min(stops.length - 1, next)];
+    const progress = left === right ? 0 : (position - left.location) / (right.location - left.location);
+    const midpoint = left.midpoint;
+    const t = progress <= midpoint
+      ? 0.5 * progress / midpoint
+      : 0.5 + 0.5 * (progress - midpoint) / (1 - midpoint);
+    // The classic renderer approximates Photoshop's easing with a blend of
+    // linear and smoothstep interpolation, using half the PSD smoothness.
+    const eased = lerp(t, t * t * (3 - 2 * t), smoothness / 2);
+    const index = sample * 4 + channel;
+    for (let component = 0; component < left.values.length; component++) {
+      ramp[index + component] = Math.round(lerp(left.values[component], right.values[component], eased));
+    }
+  }
+}

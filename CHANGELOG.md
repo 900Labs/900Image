@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Import supported linear and reflected PSD gradient overlays as pixel layers and carry nested group masks onto editable layers.
+- Choose Lighter Color or Darker Color in all seven languages. Either mode requires project version 3, including on hidden layers. RC2 cannot open these projects.
 - Clip paint to the visible area of the layer beneath it. Keep clipping editable through Undo, Save, Load and offline recovery. **Clipped projects use version 3 and require a newer editor than RC2.**
 - Recover simple solid-color vector paths from layered PSDs as separate pixel layers when raster data is missing.
 - Pan and zoom from the keyboard, reorder layers with Alt and the arrow keys, and turn off single-letter shortcuts in the status bar.
@@ -15,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
 
 ### Fixed
+- Avoid applying antialiased vector edges twice when the stored layer and mask prove that coverage is already present.
+- Preserve PSD Color Burn, Color Dodge, Hard Light and Soft Light when the file uses spaces in their names.
 - Prevent gradual color shifts when repeatedly opening and saving translucent PNG layers in affected WebKit and Firefox builds.
 - Keep the base layer's alpha when applying clipped paint. Preserve separate masks and hide clipped content when its base is hidden or missing.
 - Open the saved composite when PSD records contain no editable raster. Preserve partially transparent colors and flag complex designs that may differ from the original in all seven languages.

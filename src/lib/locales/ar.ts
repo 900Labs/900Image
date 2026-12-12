@@ -168,7 +168,7 @@ export const ar: Record<string, string> = {
   'imageInfo.rgbaDepth': 'RGBA بعمق 32 بت',
   'imageInfo.visibleLayers': 'الطبقات المرئية',
 
-  'toast.projectSavedV3': 'بدأ تنزيل الإصدار 3. يتطلب القص المباشر محررًا أحدث من RC2.',
+  'toast.projectSavedV3': 'بدأ تنزيل الإصدار 3. يتطلب هذا الملف المحرر المحدّث. لا يمكن لـ RC2 فتحه.',
   'toast.projectSavedV2': 'بدأ تنزيل الإصدار 2. لا تستطيع الإصدارات القديمة من المحرر فتح المشاريع التي تستخدم عناصر التحكم المحدّثة.',
   'toast.projectSaved': 'بدأ تنزيل المشروع',
   'toast.projectLoaded': 'تم تحميل المشروع بنجاح',
@@ -242,7 +242,9 @@ export const ar: Record<string, string> = {
   'blend.screen': 'شاشة',
   'blend.overlay': 'تراكب',
   'blend.darken': 'تعتيم',
+  'blend.darker-color': 'لون أغمق',
   'blend.lighten': 'تفتيح',
+  'blend.lighter-color': 'لون أفتح',
   'blend.color-dodge': 'تفتيح اللون',
   'blend.color-burn': 'تغميق اللون',
   'blend.hard-light': 'ضوء قوي',

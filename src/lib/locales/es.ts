@@ -168,7 +168,7 @@ export const es: Record<string, string> = {
   'imageInfo.rgbaDepth': 'RGBA de 32 bits',
   'imageInfo.visibleLayers': 'Capas visibles',
 
-  'toast.projectSavedV3': 'Se inició la descarga de la versión 3. El recorte dinámico requiere un editor posterior a RC2.',
+  'toast.projectSavedV3': 'Se inició la descarga de la versión 3. Este archivo requiere el editor actualizado. RC2 no puede abrirlo.',
   'toast.projectSavedV2': 'Se inició la descarga de la versión 2. Los editores anteriores no pueden abrir proyectos con controles actualizados.',
   'toast.projectSaved': 'Se inició la descarga del proyecto',
   'toast.projectLoaded': 'Proyecto cargado correctamente',
@@ -242,7 +242,9 @@ export const es: Record<string, string> = {
   'blend.screen': 'Trama',
   'blend.overlay': 'Superponer',
   'blend.darken': 'Oscurecer',
+  'blend.darker-color': 'Color más oscuro',
   'blend.lighten': 'Aclarar',
+  'blend.lighter-color': 'Color más claro',
   'blend.color-dodge': 'Sobreexponer color',
   'blend.color-burn': 'Subexponer color',
   'blend.hard-light': 'Luz fuerte',

@@ -34,6 +34,7 @@ interface LayerSnapshot {
   visible: boolean;
   blendMode: Layer['blendMode'];
   clipped?: boolean;
+  clippingPassThrough?: boolean;
   maskData: ImageData | null;
   maskEnabled: boolean;
   isAdjustment: boolean;
@@ -405,6 +406,7 @@ class EditorStore {
       }
     }
     this.layers = this.layers.filter((l) => l.id !== id);
+    this.clearDetachedBackdrops();
     if (this.activeLayerId === id) {
       this.activeLayerId = this.layers.length > 0 ? this.layers[this.layers.length - 1].id : null;
     }
@@ -474,8 +476,18 @@ class EditorStore {
     if (!this.canToggleClipping || !this.activeLayer) return;
     this.pushHistory();
     this.activeLayer.clipped = !this.activeLayer.clipped;
+    this.clearDetachedBackdrops();
     this.layers = [...this.layers];
     this.triggerRender();
+  }
+
+  private clearDetachedBackdrops(): void {
+    // A pass-through group boundary only exists while its stack is intact.
+    for (const [i, layer] of this.layers.entries()) {
+      if (layer.clippingPassThrough && (layer.clipped || !this.layers[i + 1]?.clipped)) {
+        delete layer.clippingPassThrough;
+      }
+    }
   }
 
   moveLayer(from: number, to: number): void {
@@ -1483,6 +1495,7 @@ class EditorStore {
         visible: l.visible,
         blendMode: l.blendMode,
         clipped: l.clipped,
+        clippingPassThrough: l.clippingPassThrough,
         maskData: l.maskCtx ? l.maskCtx.getImageData(0, 0, l.width, l.height) : null,
         maskEnabled: l.maskEnabled,
         isAdjustment: l.isAdjustment,
@@ -1549,6 +1562,7 @@ class EditorStore {
       layer.visible = s.visible;
       layer.blendMode = s.blendMode;
       layer.clipped = s.clipped;
+      layer.clippingPassThrough = s.clippingPassThrough;
       if (s.maskData) {
         addMask(layer);
         layer.maskCtx?.putImageData(s.maskData, 0, 0);
@@ -1666,6 +1680,7 @@ class EditorStore {
     target.visible = source.visible;
     target.blendMode = source.blendMode;
     target.clipped = source.clipped;
+    target.clippingPassThrough = source.clippingPassThrough;
     target.isAdjustment = source.isAdjustment;
     target.adjustmentVersion = source.adjustmentVersion;
     target.adjustmentValues = source.adjustmentValues ? { ...source.adjustmentValues } : null;
