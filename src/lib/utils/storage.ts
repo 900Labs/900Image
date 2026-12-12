@@ -5,6 +5,7 @@ const DB_VERSION = 1;
 const STORE_NAME = 'projects';
 const LEGACY_KEY = 'autosave';
 const SESSION_PREFIX = 'autosave:';
+const LARGE_CHECKPOINT_CHARS = 1024 * 1024;
 
 export interface AutosaveEntry {
   key: string;
@@ -132,7 +133,14 @@ export async function saveAutosave(project: ProjectFile, key: string, expectedSa
 
 export async function writeAutosave(project: ProjectFile, key: string, expectedSavedAt?: number): Promise<AutosaveWriteResult> {
   if (!Number.isFinite(project.savedAt) || (expectedSavedAt !== undefined && !Number.isFinite(expectedSavedAt))) return 'failed';
-  return changeAutosave(key, expectedSavedAt, (store) => store.put(project, key));
+  return changeAutosave(key, expectedSavedAt, (store) => {
+    store.put(project, key);
+    const chars = project.layers.reduce((n, layer) => n + layer.dataUrl.length + (layer.maskDataUrl?.length ?? 0), 0);
+    // In a temporary Chromium profile a large value can become unreadable if the
+    // writer closes immediately after commit. Queue a read before commit so a
+    // failed read aborts the write. Avoid materializing another JS project.
+    if (chars >= LARGE_CHECKPOINT_CHARS) store.get(key);
+  });
 }
 
 export async function clearAutosave(key: string, expectedSavedAt: number): Promise<boolean> {

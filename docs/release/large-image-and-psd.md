@@ -11,6 +11,7 @@ npm ci --strict-peer-deps --engine-strict
 npm run build
 npx playwright install chromium firefox webkit
 npm run test:large-image -- --size=smoke --sessions
+npm run test:large-image -- --size=smoke --concurrent
 npm run test:psd -- chromium firefox webkit
 ```
 
@@ -19,6 +20,7 @@ CI checks the 512 × 512 worker threshold in Chromium. Chromium, Firefox, WebKit
 ```bash
 npm run test:large-image -- --size=full
 npm run test:large-image -- --size=full --sessions
+npm run test:large-image -- --size=full --concurrent
 npm run test:psd -- --large chromium firefox webkit
 ```
 
@@ -29,13 +31,52 @@ For phase measurements, add `--memory` to a single-mode JPEG run in a dedicated 
 ## What the tests establish
 
 - **JPEG editing.** A repeatable 4000 × 4000 image combines gradients and fine texture. Sharpen must return a completed 64,000,000-byte worker buffer. A second run disables workers. Both must change the image and produce identical decoded PNG pixels. Undo must restore the original pixels. Reopening the downloaded project and restoring the IndexedDB copy must each return the filtered pixels. The test advances the page clock by 31 seconds and waits for a committed record before reloading.
-- **Repeated recovery.** With `--sessions`, a second tab opens the original JPEG and saves a second checkpoint. After closing that tab, the first editor alternates between the original and sharpened copies four times without reloading. Each new PNG must match the corresponding verified download byte for byte. The script hashes these repeat downloads as streams to avoid decoding another large image in the editor.
-- **Two tabs editing one copy.** The separate `npm run test:recovery -- chromium` test opens a shared 7 × 7 checkpoint twice. One tab inverts the image and the other converts it to grayscale. It checks both stored pixels and edits whichever tab received the new key. The other copy must keep its pixel and timestamp.
+- **Repeated recovery.** With `--sessions`, a second tab opens the original JPEG and saves a second checkpoint. After closing that tab, the first editor alternates between the original and sharpened copies four times without reloading. The current test then checks Undo and Redo across the last switch. Each new PNG must match the corresponding verified download byte for byte. The script hashes these repeat downloads as streams to avoid decoding another large image in the editor.
+- **Two tabs due together.** With `--concurrent`, one tab holds the original JPEG and another holds the sharpened image. The test starts with an empty store, advances the shared clock, resumes normal timing and waits for two committed records. It rejects a hidden tab or page exit before both commits. After reloading, both restored PNGs must match their verified references, in either order. This test runs separately from `--sessions`.
+- **Two tabs editing one copy.** The separate `npm run test:recovery -- chromium` test opens a shared 7 × 7 checkpoint twice. One tab inverts the image and the other converts it to grayscale. Where Web Locks are available, the test holds the autosave lock, checks that both tabs are waiting and verifies that the stored record stays untouched until release. It checks both stored pixels and edits whichever tab received the new key. The other copy must keep its pixel and timestamp.
 - **PSD import.** A 4000 × 3990 version of the same small reference artwork contains six raster layers, nested groups, a hidden ancestor, Multiply blending, negative offsets and four mask cases. The test checks layer order, effective opacity, visibility, mask alpha and selected composite colors. It compares all decoded pixels after project reload, rejection of a too-deep PSD and Undo of an unsaved rename. Verification runs in a separate tab after the editor closes and hashes the PNG in strips.
 
 ## Measurements on 12 December 2026
 
-### Full-size export
+### Recovery history and concurrent saves
+
+We compared the merged build (`bc0efcba`, service worker `afae6b157eb3`) with the new build (service worker `6992986d1c0e`). The two 4000 × 4000 images in this test are the original photo and a sharpened version. Repeated switches allow the new build to share identical history pixels. The two images still have distinct recovery records.
+
+**Retained history.** A separate Chromium diagnostic on macOS counted full-size pixel buffers after each of the four switches. We kept weak references to 4000 × 4000 `ImageData` objects returned by `getImageData` during the switches, requested garbage collection after verifying each exported PNG and summed the live buffers. Both builds passed the image comparisons, Undo and Redo.
+
+| After switch | Previous build | New build |
+| --- | ---: | ---: |
+| 1 | 64 MB | 64 MB |
+| 2 | 128 MB | 128 MB |
+| 3 | 192 MB | 128 MB |
+| 4 | 256 MB | 128 MB |
+
+The fourth switch retained two fewer full-size buffers, a saving of 128,000,000 bytes (about 122 MiB). Each Undo step still counts against the same history limits. Different pixels require separate storage, so this saving depends on what the user restores.
+
+**Constrained runs.** Each attempt ran in a fresh Linux ARM64 Playwright 1.62.0 container with 1536 MiB of memory, two CPUs, no external network, 256 MiB of shared memory and no swap. These runs used ordinary garbage collection. Some containers ran alongside other tests. Each had its own memory limit and counters. Each column gives the median sampled peak anonymous memory in MiB across three worker and three fallback attempts, with the range in parentheses. The baseline stopped after the fourth switch. The new build also exported after Undo and Redo.
+
+| Step | Previous build | New build |
+| --- | ---: | ---: |
+| Second tab opens and saves | 1,035 (952–1,306) | 930 (756–1,104) |
+| First repeated Restore | 892 (735–1,257) | 868 (836–1,264) |
+| Second repeated Restore | 977 (877–1,100) | 1,065 (870–1,333) |
+| Third repeated Restore | 1,195 (887–1,250) | 1,262 (1,102–1,386) |
+| Fourth repeated Restore | 1,128 (1,104–1,376) | 1,179 (1,131–1,227) |
+| Export after the fourth Restore | 1,027 (1,009–1,081) | 982 (946–1,073) |
+| Undo after the fourth Restore | — | 1,060 (1,007–1,103) |
+| Redo | — | 1,104 (1,094–1,230) |
+
+All twelve measured runs passed. Six additional runs on the new build without sampling also passed. Together the twelve new runs completed 48 same-page restores and twelve Undo and Redo pairs. No run recorded an out-of-memory kill. All 18 runs reached the 1,610,612,736-byte limit including file cache. The median for the fourth Restore rose from 1,128 to 1,179 MiB. The smaller retained history did not reduce peak memory consistently.
+
+**Closing the writer.** During development, three of four runs without sampling timed out opening the recovery chooser. Chromium counted two records but could fail to read a large value after the second tab closed. An IndexedDB trace showed the same read error on three more requests. Three sessions with a disposable disk-backed profile passed.
+
+We isolated the failure by writing a 55,832,957-byte value in one tab and closing it immediately after its transaction completed. In a temporary Chromium context, all eight default writes and eight writes with strict durability failed a direct read from the other tab. All sixteen reads passed with a disk-backed profile. Queuing a read of the same key inside the write transaction, without using the result in JavaScript, passed all eight attempts in the temporary context. The new build does this for projects with at least 1,048,576 characters of embedded image and mask data. This protects future saves in the tested case. It cannot repair an already unreadable copy.
+
+**Simultaneous saves.** All six `--concurrent` runs on each build recovered both 16 MP versions with matching PNGs. The median sampled peak during the saves was 852 (810–864) MiB on the previous build and 865 (826–923) MiB on the new build. The highest kernel totals were 1,511,870,464 and 1,497,337,856 bytes respectively. The lock coordinates periodic writes, but the browser still reads the large values. These results show no consistent reduction in peak memory during saves.
+
+**Desktop regression checks.** Installed Chrome 158 on macOS passed both 16 MP workflows with workers enabled and disabled. A separate [installed RC2 upgrade](project-compatibility.md#upgrade-from-the-shipped-rc2-app) preserved the four-layer project after an interrupted install and cold offline restart. On Linux the 15.96 MP layered PSD passed in Chromium at 2048 MiB and Firefox and WebKit at 2560 MiB. The kernel recorded peaks of 1,657,372,672 bytes in Chromium, 1,711,161,344 in Firefox and 2,348,814,336 and 2,285,350,912 in two WebKit runs, with no out-of-memory kills.
+
+### Earlier export measurements
 
 We compared the same 16 MP JPEG on the previous build (`6523081e`, service worker `d4b565e9c0ce`) and the development build (`afae6b157eb3`). Each build passed three Chromium worker runs and three fallback runs at 1536 MiB. All twelve restored the same filtered pixels. Each attempt used a fresh Linux ARM64 Playwright 1.62.0 container with two CPUs, no external network, 256 MiB of shared memory and no swap.
 
@@ -75,7 +116,7 @@ Each Restore sample starts after choosing a copy and ends when the recovery dial
 
 ### Layered PSD regression check
 
-The same build passed the 15.96 MP PSD workflow in Chromium at 2048 MiB and in Firefox and WebKit at 2560 MiB. The kernel reported no out-of-memory events. Peaks were 1,515,237,376 bytes for Chromium, 1,706,180,608 for Firefox and 2,072,510,464 and 2,243,022,848 for the two WebKit runs. Each run included an export after Undo.
+The earlier build (`afae6b157eb3`) passed the 15.96 MP PSD workflow in Chromium at 2048 MiB and in Firefox and WebKit at 2560 MiB. The kernel reported no out-of-memory events. Peaks were 1,515,237,376 bytes for Chromium, 1,706,180,608 for Firefox and 2,072,510,464 and 2,243,022,848 for the two WebKit runs. Each run included an export after Undo.
 
 ## Earlier recovery measurements on 12 December 2026
 

@@ -158,6 +158,66 @@ describe('IndexedDB recovery', () => {
     await expect(storage.loadAutosave(key, 200)).resolves.toMatchObject({ layers: [{ name: 'First writer' }] });
   });
 
+  it('queues a blind read after large writes in the same transaction, but skips it for small or stale writes', async () => {
+    const key = 'autosave:large';
+    const large = project(200);
+    large.layers[0].dataUrl = 'x'.repeat(512 * 1024);
+    large.layers[0].maskDataUrl = 'y'.repeat(512 * 1024);
+    const operations: { op: string; key: unknown; tx: IDBTransaction }[] = [];
+    const put = IDBObjectStore.prototype.put;
+    const get = IDBObjectStore.prototype.get;
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, value, k) {
+      operations.push({ op: 'put', key: k, tx: this.transaction });
+      return put.call(this, value, k);
+    });
+    vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (this: IDBObjectStore, k) {
+      operations.push({ op: 'get', key: k, tx: this.transaction });
+      return get.call(this, k);
+    });
+
+    expect(await storage.writeAutosave(project(100), key)).toBe('written');
+    expect(operations.map(({ op }) => op)).toEqual(['put']);
+    operations.length = 0;
+    expect(await storage.writeAutosave(large, key, 99)).toBe('stale');
+    expect(operations.map(({ op }) => op)).toEqual(['get']);
+    operations.length = 0;
+    expect(await storage.writeAutosave(large, key, 100)).toBe('written');
+    expect(operations.map(({ op, key: k }) => [op, k])).toEqual([
+      ['get', key], ['put', key], ['get', key],
+    ]);
+    expect(operations.every(({ tx }) => tx === operations[0].tx && tx.mode === 'readwrite')).toBe(true);
+    operations.length = 0;
+    expect(await storage.writeAutosave({ ...large, savedAt: 300 }, 'autosave:new')).toBe('written');
+    expect(operations.map(({ op, key: k }) => [op, k])).toEqual([
+      ['put', 'autosave:new'], ['get', 'autosave:new'],
+    ]);
+    expect(operations[0].tx).toBe(operations[1].tx);
+  });
+
+  it('rolls back a large guarded write when its queued read fails, then retries', async () => {
+    const key = 'autosave:read-failure';
+    const previous = project(100);
+    const large = project(200);
+    large.layers[0].dataUrl = 'x'.repeat(1024 * 1024);
+    await writeRaw([[key, previous]]);
+    const get = IDBObjectStore.prototype.get;
+    let reads = 0;
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (this: IDBObjectStore, k) {
+      const request = get.call(this, k);
+      if (++reads === 2) {
+        // Inject an asynchronous request error into fake-indexeddb's queued operation.
+        const tx = this.transaction as unknown as { _requests: { operation: () => unknown }[] };
+        tx._requests[tx._requests.length - 1].operation = () => { throw new DOMException('Read failed', 'UnknownError'); };
+      }
+      return request;
+    });
+    expect(await storage.writeAutosave(large, key, 100)).toBe('failed');
+    spy.mockRestore();
+    expect(await readRaw(key)).toEqual(previous);
+    expect(await storage.writeAutosave(large, key, 100)).toBe('written');
+    expect(await readRaw(key)).toEqual(large);
+  });
+
   it('distinguishes invalid write metadata from a stale revision', async () => {
     const key = 'autosave:existing';
     await storage.saveAutosave(project(100), key);

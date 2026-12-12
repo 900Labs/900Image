@@ -9,7 +9,9 @@ import { preview } from 'vite';
 
 const memoryEnabled = process.argv.includes('--memory');
 const sessions = process.argv.includes('--sessions');
-const options = Object.fromEntries(process.argv.slice(2).filter(arg => !['--memory', '--sessions'].includes(arg)).map(arg => {
+const concurrent = process.argv.includes('--concurrent');
+assert(!(sessions && concurrent), 'Run --sessions and --concurrent separately');
+const options = Object.fromEntries(process.argv.slice(2).filter(arg => !['--memory', '--sessions', '--concurrent'].includes(arg)).map(arg => {
   const match = /^--(size|mode|browser)=(.+)$/.exec(arg);
   assert(match, `Unknown argument: ${arg}`);
   return [match[1], match[2]];
@@ -135,7 +137,10 @@ async function generateFixture() {
 // Wait for the editor's periodic write to commit without copying a large project
 // out of IndexedDB. The paused clock is shared by the tabs in this context.
 async function waitForCopies(page, expected) {
-  await page.clock.fastForward(31000);
+  if (expected) {
+    await page.clock.fastForward(31000);
+    if (concurrent) await page.clock.resume();
+  }
   const deadline = Date.now() + 30000;
   for (;;) {
     const count = await page.evaluate(async () => {
@@ -179,21 +184,45 @@ async function fileHash(path) {
   return hash.digest('hex');
 }
 
-async function repeatRecovery(page, memory, exportPng, original, filtered, errors) {
-  memory.phase('second-copy');
+async function saveSecondCopy(page, memory, errors) {
+  memory.phase(concurrent ? 'second-open' : 'second-copy');
   const second = await page.context().newPage();
   second.on('pageerror', error => errors.push(error.message));
   try {
     await second.goto(url);
-    await button(second, 'Start fresh').click();
+    if (!concurrent) await button(second, 'Start fresh').click();
     const [chooser] = await Promise.all([
       second.waitForEvent('filechooser'), button(second.locator('header'), 'Open').click(),
     ]);
     await chooser.setFiles(fixture);
     await second.getByText('synthetic', { exact: true }).waitFor();
+    if (concurrent) {
+      // Both tabs should reach the first timer with an empty store.
+      await waitForCopies(second, 0);
+      memory.phase('concurrent-save');
+    }
     await waitForCopies(second, 2);
+    if (concurrent) {
+      for (const tab of [page, second]) {
+        assert.equal(await tab.evaluate(() => window.lifecycleSave), false, 'Unexpected hide before both timer saves');
+      }
+    }
   } finally { await second.close(); }
+}
 
+async function confirmRestore(dialog) {
+  await Promise.all([
+    dialog.page().waitForEvent('dialog').then(async prompt => {
+      assert.equal(prompt.type(), 'confirm');
+      await prompt.accept();
+    }),
+    button(dialog, 'Restore').click(),
+  ]);
+  await dialog.waitFor({ state: 'hidden' });
+}
+
+async function repeatRecovery(page, memory, exportPng, original, filtered, errors) {
+  await saveSecondCopy(page, memory, errors);
   // The newer copy has the original pixels. Switch between it and the
   // sharpened copy twice without navigating or restarting the editor.
   const dialog = page.getByRole('dialog', { name: 'Recover Previous Session?' });
@@ -211,16 +240,38 @@ async function repeatRecovery(page, memory, exportPng, original, filtered, error
     assert.deepEqual(options, keys, 'Same two checkpoints in newest-first order');
     await picker.selectOption({ index: round % 2 });
     memory.phase(label + '-restore');
-    await Promise.all([
-      page.waitForEvent('dialog').then(async prompt => {
-        assert.equal(prompt.type(), 'confirm');
-        await prompt.accept();
-      }),
-      button(dialog, 'Restore').click(),
-    ]);
-    await dialog.waitFor({ state: 'hidden' });
+    await confirmRestore(dialog);
     await exportPng(label, round % 2 ? filtered : original);
   }
+
+  for (const [action, expected] of [['Undo', original], ['Redo', filtered]]) {
+    memory.phase('history-' + action);
+    await button(page.locator('header'), action).click();
+    await exportPng('history-' + action, expected);
+  }
+}
+
+async function concurrentRecovery(page, memory, exportPng, original, filtered, errors) {
+  await saveSecondCopy(page, memory, errors);
+  memory.phase('concurrent-reload');
+  await page.reload();
+  const dialog = page.getByRole('dialog', { name: 'Recover Previous Session?' });
+  const picker = dialog.locator('#autosave-entry');
+  // The tabs share a clock, so either record can appear first.
+  const pending = new Set([original.pngHash, filtered.pngHash]);
+  for (let index = 0; index < 2; index++) {
+    if (index) await button(page, 'Recover projects').click();
+    await picker.waitFor();
+    assert.equal(await picker.locator('option').count(), 2);
+    await picker.selectOption({ index });
+    if (index) await confirmRestore(dialog);
+    else {
+      await button(dialog, 'Restore').click();
+      await dialog.waitFor({ state: 'hidden' });
+    }
+    await exportPng('concurrent-' + index, pending);
+  }
+  assert.equal(pending.size, 0, 'Both versions must be recovered');
 }
 
 async function verify(runMode) {
@@ -231,6 +282,13 @@ async function verify(runMode) {
   const memory = memoryTelemetry(runMode);
   try {
     const blocked = await restrictToLocal(context);
+    if (concurrent) await context.addInitScript(() => {
+      window.lifecycleSave = false;
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) window.lifecycleSave = true;
+      });
+      window.addEventListener('pagehide', () => { window.lifecycleSave = true; });
+    });
     // A worker can start, fail and silently fall back. Require its completed pixel buffer.
     await context.addInitScript(mode => {
       window.filterResults = [];
@@ -303,11 +361,13 @@ async function verify(runMode) {
       await dialog.waitFor({ state: 'hidden' });
       memory.phase(label + '-verify');
       if (reference) {
-        assert.equal(await fileHash(path), reference.pngHash, label + ' must reproduce the verified PNG');
+        const digest = await fileHash(path);
+        if (reference instanceof Set) assert(reference.delete(digest), label + ' must match a remaining checkpoint');
+        else assert.equal(digest, reference.pngHash, label + ' must reproduce the verified PNG');
         await rm(path);
         return;
       }
-      const pngHash = sessions && (label === 'original' || label === 'filtered') ? await fileHash(path) : undefined;
+      const pngHash = (sessions || concurrent) && (label === 'original' || label === 'filtered') ? await fileHash(path) : undefined;
       const decoded = await hashPng(path);
       assert.deepEqual([decoded.width, decoded.height], [dimension, dimension]);
       await rm(path);
@@ -330,6 +390,14 @@ async function verify(runMode) {
     const filtered = await exportPng('filtered');
     assert.notEqual(filtered.hash, original.hash, 'Sharpen must change decoded pixels');
 
+    if (concurrent) {
+      await concurrentRecovery(page, memory, exportPng, original, filtered, errors);
+      assert.deepEqual(errors, [], 'No uncaught page errors');
+      assert.equal(blocked.length, 0, 'Unexpected external request during concurrent recovery');
+      console.log(`${runMode} both concurrent checkpoints recovered filtered_sha256=${filtered.hash}`);
+      return filtered.hash;
+    }
+
     memory.phase('save-undo');
     const projectPath = join(temporary, `${runMode}-project.json`);
     const projectBytes = await download(top('Save'), projectPath);
@@ -349,7 +417,7 @@ async function verify(runMode) {
       // Avoid creating a full verification canvas in the newly reopened editor.
       await exportPng('restored', filtered);
       await repeatRecovery(page, memory, exportPng, original, filtered, errors);
-      console.log(`${runMode} two recovery copies and four same-page restores passed`);
+      console.log(`${runMode} two copies, four same-page restores, Undo and Redo passed`);
     } else {
       const restored = await exportPng('restored');
       assert.equal(restored.hash, filtered.hash, 'Restore must recover the filtered pixels');

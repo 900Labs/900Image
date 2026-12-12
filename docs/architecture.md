@@ -35,7 +35,11 @@ The editor store is the document mutation boundary. Add a store operation when a
 
 History snapshots include pixel data, masks, layer metadata, active layer, and canvas dimensions. Brush and pointer gestures use a shared gesture snapshot so one stroke forms one undo step. Keep pre-capture size checks intact. Undo and redo stacks each have limits of 50 steps and 256 MiB in `src/lib/utils/limits.ts` and `editor.svelte.ts`.
 
-The editor requests `willReadFrequently` on editable layers of at least 4,194,304 pixels (16 MiB of RGBA) because snapshots read the entire layer. A successful full replacement releases the outgoing layer and mask canvases. Undo and Redo recreate them from independent pixel data. Never release a canvas still shared with the new stack.
+The editor requests `willReadFrequently` on editable layers of at least 4,194,304 pixels (16 MiB of RGBA) because snapshots read the entire layer. A successful full replacement releases the outgoing layer and mask canvases. Undo and Redo rebuild them from saved pixels. Never release a canvas still shared with the new stack.
+
+On manual Load or Restore, the editor can reuse an existing history entry’s pixel data for an outgoing layer or mask of at least 16 MiB. It searches the four most recent Undo entries for the same layer ID and dimensions. It compares RGBA bytes and color space in strips of at most 512 KiB, checking masks independently. A difference falls back to a full snapshot. Metadata stays separate, and each step counts at its full logical size toward the existing limits. These pixel buffers are read-only within history. Restoring them copies the pixels into new editable canvases.
+
+Undo and Redo capture the current document and prepare all replacement layers before consuming the source entry or changing the recovery identity. A failed read or allocation keeps the previous document and stacks available for another attempt. The editor releases partially restored canvases on failure and drops the consumed entry after a successful swap.
 
 ## Saving and recovery
 
@@ -61,9 +65,13 @@ For embedded PNG URLs of at least 4,194,304 characters, `src/lib/utils/project-n
 
 `App.svelte` requests a checkpoint every 30 seconds, on becoming hidden and on page exit. `RecoverySession` in `src/lib/utils/recovery.ts` serializes overlapping requests, skips unchanged documents and waits for edits to be committed before saving. A final asynchronous write can be interrupted. The browser controls whether the close warning appears.
 
+For periodic saves, `src/lib/utils/periodic-autosave.ts` requests an exclusive Web Lock on the same origin. It checks the current document when the lock is granted and holds the lock from snapshot creation through the IndexedDB write. If the browser lacks this API, rejects the request or takes more than five seconds to grant it, the tab attempts an ordinary save. Hiding or leaving the page cancels a queued request and triggers the existing immediate checkpoint. Those fallback and lifecycle saves can overlap another tab’s work. A write failure still follows the recovery session’s retry rules.
+
 `src/lib/utils/storage.ts` uses database `900image`, version 1, store `projects`. New copies use `autosave:<uuid>`. The chooser validates one record at a time and retains metadata. Restoring the legacy `autosave` key leaves it intact. On the next edit, the restored document gets a separate key.
 
 The store compares the selected timestamp and writes or deletes within one read/write transaction. A stale selection cannot discard a newer copy. If another tab already saved changes to a restored project, the second writer forks its copy. A missing record or a timestamp mismatch returns `stale` when a revision is expected. A transaction or quota error returns `failed` and leaves the saved version and key unchanged so the next checkpoint retries it. A user can remove copies individually. Avoid automatic pruning that would erase unrelated work.
+
+For projects with at least 1,048,576 characters across embedded layer and mask PNGs, the store queues a same-key `get` immediately after `put` in the same transaction. An unreadable value can abort the write and preserve the previous checkpoint. The editor never accesses the extra request’s result, so it avoids creating another project object in JavaScript. The browser still has to read the bytes. This threshold limits the extra work to large saves. The [Chromium measurements](release/large-image-and-psd.md#recovery-history-and-concurrent-saves) cover closing the writer immediately after saving.
 
 ## Resource admission and untrusted input
 
