@@ -72,6 +72,8 @@ Vitest uses jsdom and canvas mocks for fast unit and component tests. Tests unde
 
 Run `npm run build` and `npm run fixtures:release` before the production browser checks. `npm run test:browser -- chromium firefox webkit` checks layout and imports, samples output pixels, exercises masks and history, waits for IndexedDB recovery, then verifies offline reload. The same script supports `chrome` and `msedge` channels.
 
+`npm run test:history -- chromium` checks eleven edits through the desktop UI. It captures the project Blob at the download link and compares project metadata and decoded layer pixels before and after each Undo and Redo. Only the save timestamp is excluded. `npm run test:recovery -- chromium` checks actual downloads against a restored copy after the next checkpoint, even when **Save** has cleared the unsaved indicator.
+
 `npm run test:coverage` measures TypeScript under `src/lib/`, excluding tests, components and declarations. The report goes to `coverage/`. Browser scripts run separately. See the [RC2 matrix](release/0.9.0-rc.2-validation-matrix.md) for the recovery, layered export, print, input and offline upgrade commands.
 
 CI in `.github/workflows/ci.yml` installs the locked dependencies on Node 22, then runs Svelte diagnostics, Vitest, production build, and the browser smoke matrix. When a change affects pixels, browser APIs, inputs, downloads, gestures, or recovery, add focused unit coverage and update the browser smoke or release validation evidence for the affected behavior.

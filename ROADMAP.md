@@ -17,7 +17,7 @@ The published prerelease is [v0.9.0-rc.1](https://github.com/900Labs/900Image/re
 ## Next in order
 
 1. Review the [combined RC2 checks](docs/release/0.9.0-rc.2-validation-matrix.md#combined-candidate-on-12-december), including the development dependency updates. Verify the browser jobs on the revision to be tagged and test an upgrade on the target origin.
-2. Complete the [RC2 validation matrix](docs/release/0.9.0-rc.2-validation-matrix.md). Prioritize physical iOS Safari and Android Chrome, native desktop pickers, installed PWA use, printing and recovery on real devices.
+2. Follow up the [desktop checks](docs/release/0.9.0-rc.2-validation-matrix.md#desktop-validation-on-12-december) with real projects, current Firefox and Edge, native file pickers, installed offline launch and printer output. Keep physical iOS Safari and Android Chrome checks open until devices are available.
 3. Follow up the nine constrained raster checks with realistic images near the 16 MP limit on older hardware, including worker fallback and undo.
 4. Finish native-speaker review, real pen testing and assistive-technology checks. Triage failures before proposing another tag.
 5. Apply the [release checklist](RELEASE_CHECKLIST.md) and record a separate decision before any stable promotion.

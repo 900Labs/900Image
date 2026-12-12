@@ -176,6 +176,7 @@ npm run test:browser -- chromium
 npm run test:recovery -- chromium
 npm run test:layers -- chromium
 npm run test:adjustments -- chromium
+npm run test:history -- chromium
 npm run test:input -- chromium
 npm run test:upgrade -- chromium
 ```

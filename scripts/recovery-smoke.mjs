@@ -146,8 +146,22 @@ async function verify(name, context, origin) {
   await button(page, 'Restore').click();
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   assert.match(await dimensions(page), /601/);
+
+  // Save clears the close warning. The next checkpoint must still include the edit.
+  await button(page, 'Add Layer').click();
+  const saved = JSON.parse(await download(page));
+  assert.equal(saved.layers.length, 2);
+  await context.clock.fastForward(30000);
+  await waitForRecords(page, entries => entries.length === 1 && entries[0].layers === 2);
+  await page.reload();
+  await button(page, 'Restore').click();
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  const recovered = JSON.parse(await download(page));
+  delete saved.savedAt;
+  delete recovered.savedAt;
+  assert.deepEqual(recovered, saved, 'The next recovery copy must match the downloaded project');
   assert.deepEqual(errors, []);
-  console.log(name, 'independent autosaves, idle tabs, selective restore/discard and replacement guards passed');
+  console.log(name, 'independent autosaves, idle tabs, selective restore/discard, replacement guards and post-save recovery passed');
 }
 
 const names = process.argv.slice(2);

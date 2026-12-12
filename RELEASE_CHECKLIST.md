@@ -14,6 +14,7 @@ npx playwright install chromium firefox webkit
 npm run test:browser -- chromium firefox webkit
 npm run test:layers -- chromium firefox webkit
 npm run test:adjustments -- chromium firefox webkit
+npm run test:history -- chromium firefox webkit
 npm run test:recovery -- chromium firefox webkit
 npm run test:input -- chromium
 npm run test:upgrade -- chromium
@@ -35,6 +36,7 @@ When sharing dependency metadata with the npm registry is appropriate, run both 
 - Verify save/load preserves layers, masks, and adjustment-layer metadata.
 - Compare a saved version 1 adjustment project before and after reopening. Update one layer, undo, redo, save and recover the mixed version 2 project. Check that the older editor rejects version 2 without replacing its open document.
 - Edit two projects in separate tabs and reopen both. Discard one recovery copy and check that the other survives. Check the warning before leaving or replacing unsaved work.
+- Download an edited project and reopen it with **Load**. After the next 30-second recovery checkpoint, reload and **Restore** the latest copy. Compare layers, masks and adjustment values with the download.
 - In an existing installation, verify that an upgrade preserves earlier recovery copies. Try a network interruption, a retry and an offline restart.
 - Check PNG, JPEG, WebP and print. Verify that unsupported WebP export is disabled and no mislabeled file downloads.
 - Verify offline reload after the first successful PWA load.
