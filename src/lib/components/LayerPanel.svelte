@@ -231,6 +231,9 @@
             <span class="w-8 h-8 shrink-0 rounded bg-surface-dark"></span>
           {/if}
           <bdi class="text-xs truncate">{layer.name}</bdi>
+          {#if layer.clipped}
+            <span class="text-xs text-accent shrink-0">{i18n.t('layer.clipped')}</span>
+          {/if}
         </button>
 
         {#if editingId === layer.id}
@@ -302,6 +305,14 @@
             </div>
           {/if}
         {/if}
+      {/if}
+      {#if !editor.activeLayer.isAdjustment}
+        <button
+          class="px-2 py-1 rounded text-xs disabled:opacity-40 {editor.activeLayer.clipped ? 'bg-accent text-surface-dark' : 'bg-surface-dark hover:bg-surface-lighter'}"
+          aria-pressed={!!editor.activeLayer.clipped}
+          disabled={!editor.canToggleClipping}
+          onclick={() => editor.toggleLayerClipping()}
+        >{i18n.t('layer.clipToBelow')}</button>
       {/if}
       <div>
         <label for="layer-opacity" class="text-xs text-gray-500">{i18n.t('layer.opacity')} <span aria-hidden="true">{Math.round(editor.activeLayer.opacity * 100)}%</span></label>

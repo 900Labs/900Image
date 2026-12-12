@@ -47,6 +47,8 @@ export const en: Record<string, string> = {
   'layer.title': 'Layers',
   'layer.add': 'Add Layer',
   'layer.duplicate': 'Duplicate Layer',
+  'layer.clipToBelow': 'Clip to layer below',
+  'layer.clipped': 'Clipped',
   'layer.mergeUnsafe': 'This merge would change how the layers below appear.',
   'layer.mergeDown': 'Merge Down',
   'layer.flatten': 'Flatten all layers',
@@ -179,6 +181,7 @@ export const en: Record<string, string> = {
   'imageInfo.visibleLayers': 'Visible layers',
 
   // Toast messages
+  'toast.projectSavedV3': 'Version 3 download started. Live clipping requires an editor newer than RC2.',
   'toast.projectSavedV2': 'Version 2 download started. Older editors cannot open projects with updated controls.',
   'toast.projectSaved': 'Project download started',
   'toast.projectLoaded': 'Project loaded successfully',

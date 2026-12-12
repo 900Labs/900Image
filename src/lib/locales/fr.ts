@@ -43,6 +43,8 @@ export const fr: Record<string, string> = {
   'layer.title': 'Calques',
   'layer.add': 'Ajouter un Calque',
   'layer.duplicate': 'Dupliquer le Calque',
+  'layer.clipToBelow': 'Écrêter sur le calque inférieur',
+  'layer.clipped': 'Écrêté',
   'layer.mergeUnsafe': 'Cette fusion modifierait l’apparence des calques inférieurs.',
   'layer.mergeDown': 'Fusionner avec le calque inférieur',
   'layer.flatten': 'Aplatir tous les calques',
@@ -166,6 +168,7 @@ export const fr: Record<string, string> = {
   'imageInfo.rgbaDepth': 'RGBA 32 bits',
   'imageInfo.visibleLayers': 'Calques visibles',
 
+  'toast.projectSavedV3': 'Téléchargement de la version 3 lancé. L’écrêtage dynamique nécessite un éditeur plus récent que RC2.',
   'toast.projectSavedV2': 'Téléchargement de la version 2 lancé. Les anciens éditeurs ne peuvent pas ouvrir les projets avec les réglages mis à jour.',
   'toast.projectSaved': 'Téléchargement du projet lancé',
   'toast.projectLoaded': 'Projet chargé avec succès',

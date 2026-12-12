@@ -16,6 +16,28 @@ function makeAdjLayer(w: number, h: number, adj: Partial<AdjustmentValues> = {},
   return layer;
 }
 
+function recordDraws(layer: Layer) {
+  const calls: {
+    source: CanvasImageSource;
+    target: HTMLCanvasElement;
+    size: [number, number];
+    x: number;
+    y: number;
+    alpha: number;
+    operation: string;
+  }[] = [];
+  const prototype = Object.getPrototypeOf(layer.ctx) as CanvasRenderingContext2D;
+  const draw = vi.spyOn(prototype, 'drawImage').mockImplementation(function (
+    this: CanvasRenderingContext2D, source: CanvasImageSource, x: number, y: number,
+  ) {
+    calls.push({
+      source, target: this.canvas, size: [this.canvas.width, this.canvas.height],
+      x, y, alpha: this.globalAlpha, operation: this.globalCompositeOperation,
+    });
+  });
+  return { calls, restore: () => draw.mockRestore() };
+}
+
 describe('layer storage', () => {
   it('requests frequent readback for large layers at the 16 MiB boundary', () => {
     const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext');
@@ -75,6 +97,84 @@ describe('renderComposite', () => {
     const l1 = makeLayer(4, 4, 'l1');
     addMask(l1);
     expect(() => flattenToCanvas([l1], 4, 4)).not.toThrow();
+  });
+
+  it('uses the base and child masks inside the clipping run and applies the base opacity and blend once', () => {
+    const base = createLayer(4, 3, 'base', 3, 2);
+    base.blendMode = 'screen';
+    base.opacity = 0.6;
+    addMask(base);
+    const hidden = { ...makeLayer(8, 8), clipped: true, visible: false };
+    const child = createLayer(8, 8, 'child', 1, 0);
+    child.clipped = true;
+    child.opacity = 0.5;
+    addMask(child);
+
+    const draws = recordDraws(base);
+    try {
+      const output = flattenToCanvas([base, hidden, child], 12, 12);
+      const [baseDraw, baseMaskDraw, childDraw, childMaskDraw, clippedDraw, finalDraw] = draws.calls;
+      const group = baseDraw.target;
+      const maskedChild = childDraw.target;
+      expect(draws.calls).toHaveLength(6);
+      expect(baseDraw).toMatchObject({ source: base.canvas, size: [4, 3], x: 0, y: 0, alpha: 1 });
+      expect(baseMaskDraw).toMatchObject({ source: base.mask, target: group, operation: 'destination-in' });
+      expect(childDraw).toMatchObject({ source: child.canvas, size: [4, 3], x: -2, y: -2 });
+      expect(childMaskDraw).toMatchObject({ source: child.mask, target: maskedChild, operation: 'destination-in' });
+      expect(clippedDraw).toMatchObject({ source: maskedChild, target: group, x: 0, y: 0, alpha: 0.5, operation: 'source-atop' });
+      expect(finalDraw).toMatchObject({ source: group, target: output, x: 3, y: 2, alpha: 0.6, operation: 'screen' });
+      expect([group.width, group.height, maskedChild.width, maskedChild.height]).toEqual([0, 0, 0, 0]);
+    } finally { draws.restore(); }
+  });
+
+  it('renders valid clipping under an adjustment and skips orphans, hidden bases and cross-adjustment attachments', () => {
+    const orphan = { ...makeLayer(4, 4), clipped: true };
+    const hiddenBase = { ...makeLayer(4, 4), visible: false };
+    const hiddenChild = { ...makeLayer(4, 4), clipped: true };
+    const base = makeLayer(4, 4);
+    const child = { ...makeLayer(4, 4), clipped: true };
+    const adjustment = makeAdjLayer(4, 4, { brightness: 50 });
+    const clippedAdjustment = { ...makeAdjLayer(4, 4, { brightness: 50 }), clipped: true };
+    const afterAdjustment = { ...makeLayer(4, 4), clipped: true };
+
+    const draws = recordDraws(base);
+    try {
+      const output = flattenToCanvas(
+        [orphan, hiddenBase, hiddenChild, base, child, clippedAdjustment, adjustment, afterAdjustment], 4, 4,
+      );
+      const [baseDraw, clippedDraw, groupDraw, adjustedDraw] = draws.calls;
+      expect(draws.calls).toHaveLength(4);
+      expect(baseDraw.source).toBe(base.canvas);
+      expect(clippedDraw).toMatchObject({ source: child.canvas, target: baseDraw.target, operation: 'source-atop' });
+      expect(groupDraw).toMatchObject({ source: baseDraw.target, target: adjustedDraw.source });
+      expect(adjustedDraw.target).toBe(output);
+    } finally { draws.restore(); }
+  });
+
+  it('restores base coverage after applying a nonnormal clipping blend', () => {
+    const base = makeLayer(4, 4);
+    const child = { ...makeLayer(4, 4), clipped: true, blendMode: 'multiply' as const, opacity: 0.5 };
+    addMask(base);
+    const draws = recordDraws(base);
+    try {
+      const output = flattenToCanvas([base, child], 4, 4);
+      const [baseDraw, blendDraw, coverageDraw, maskDraw, finalDraw] = draws.calls;
+      expect(draws.calls).toHaveLength(5);
+      expect(blendDraw).toMatchObject({ source: child.canvas, alpha: 0.5, operation: 'multiply' });
+      expect(coverageDraw).toMatchObject({ source: base.canvas, alpha: 1, operation: 'destination-in' });
+      expect(maskDraw).toMatchObject({ source: base.mask, operation: 'destination-in' });
+      expect(finalDraw).toMatchObject({ source: baseDraw.target, target: output });
+    } finally { draws.restore(); }
+  });
+
+  it('allocates only the output when no visible clipped child intersects a base', () => {
+    const base = makeLayer(4, 4);
+    const clipped = { ...createLayer(4, 4, 'outside', 4, 0), clipped: true };
+    const create = vi.spyOn(document, 'createElement');
+    try {
+      const output = flattenToCanvas([base, clipped], 8, 4);
+      expect(create.mock.results.map(call => call.value)).toEqual([output]);
+    } finally { create.mockRestore(); }
   });
 
   it('releases temporary mask and adjustment surfaces while keeping the result and source intact', () => {

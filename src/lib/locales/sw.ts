@@ -43,6 +43,8 @@ export const sw: Record<string, string> = {
   'layer.title': 'Tabaka',
   'layer.add': 'Ongeza Tabaka',
   'layer.duplicate': 'Nakili Tabaka',
+  'layer.clipToBelow': 'Klipu kwa tabaka la chini',
+  'layer.clipped': 'Limeklipiwa',
   'layer.mergeUnsafe': 'Kuunganisha tabaka hizi kutabadilisha jinsi tabaka za chini zinavyoonekana.',
   'layer.mergeDown': 'Unganisha na tabaka la chini',
   'layer.flatten': 'Unganisha tabaka zote',
@@ -166,6 +168,7 @@ export const sw: Record<string, string> = {
   'imageInfo.rgbaDepth': 'RGBA ya biti 32',
   'imageInfo.visibleLayers': 'Tabaka zinazoonekana',
 
+  'toast.projectSavedV3': 'Upakuaji wa toleo la 3 umeanza. Uklipu wa moja kwa moja unahitaji kihariri kipya kuliko RC2.',
   'toast.projectSavedV2': 'Upakuaji wa toleo la 2 umeanza. Vihariri vya zamani haviwezi kufungua miradi yenye vidhibiti vilivyosasishwa.',
   'toast.projectSaved': 'Upakuaji wa mradi umeanza',
   'toast.projectLoaded': 'Mradi umepakiwa kwa mafanikio',

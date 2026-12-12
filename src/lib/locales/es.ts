@@ -43,6 +43,8 @@ export const es: Record<string, string> = {
   'layer.title': 'Capas',
   'layer.add': 'Añadir Capa',
   'layer.duplicate': 'Duplicar Capa',
+  'layer.clipToBelow': 'Recortar a la capa inferior',
+  'layer.clipped': 'Recortada',
   'layer.mergeUnsafe': 'Esta combinación cambiaría el aspecto de las capas inferiores.',
   'layer.mergeDown': 'Combinar con la capa inferior',
   'layer.flatten': 'Acoplar todas las capas',
@@ -166,6 +168,7 @@ export const es: Record<string, string> = {
   'imageInfo.rgbaDepth': 'RGBA de 32 bits',
   'imageInfo.visibleLayers': 'Capas visibles',
 
+  'toast.projectSavedV3': 'Se inició la descarga de la versión 3. El recorte dinámico requiere un editor posterior a RC2.',
   'toast.projectSavedV2': 'Se inició la descarga de la versión 2. Los editores anteriores no pueden abrir proyectos con controles actualizados.',
   'toast.projectSaved': 'Se inició la descarga del proyecto',
   'toast.projectLoaded': 'Proyecto cargado correctamente',

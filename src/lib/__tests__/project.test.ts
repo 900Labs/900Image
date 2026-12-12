@@ -1,3 +1,4 @@
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLayer } from '../canvas/layer';
 import { editor } from '../stores/editor.svelte';
@@ -5,6 +6,7 @@ import type { AdjustmentValues, AdjustmentVersion } from '../types';
 import { downloadProject, exportProject, importProject, loadProjectFile, type ProjectFile, validateProjectFile } from '../utils/project';
 import { getErrorMessage, LIMITS } from '../utils/limits';
 import { i18n } from '../utils/i18n.svelte';
+import { listAutosaves, loadAutosave, saveAutosave } from '../utils/storage';
 import { bytesToDataUrl, RASTER_FIXTURES } from './binary-fixtures';
 
 afterEach(() => {
@@ -171,6 +173,7 @@ describe('project adjustment versions', () => {
     const saved = await exportProject(imported.layers, 2, 2, imported.activeLayerId);
     expect(saved.version).toBe(1);
     expect(saved.layers.every((layer) => !('adjustmentVersion' in layer))).toBe(true);
+    expect(saved.layers.every((layer) => !('clipped' in layer))).toBe(true);
     expect((await importProject(saved)).layers.map((layer) => layer.adjustmentVersion)).toEqual([1, 1, 1, 2, 2]);
   });
 
@@ -184,6 +187,7 @@ describe('project adjustment versions', () => {
       return layer;
     };
     const raster = createLayer(2, 2);
+    raster.clipped = false;
     const legacy = makeAdjustment(1, { highlights: 15 });
     const modern = makeAdjustment(2, { [control]: 25 });
     const neutral = makeAdjustment(2, { brightness: -15 });
@@ -193,6 +197,7 @@ describe('project adjustment versions', () => {
     const saved = await exportProject([raster, legacy, modern, neutral, legacyNeutral], 2, 2, raster.id);
     expect(saved.version).toBe(2);
     expect(saved.layers[0]).not.toHaveProperty('adjustmentVersion');
+    expect(saved.layers.every((layer) => !('clipped' in layer))).toBe(true);
     expect(saved.layers.map((layer) => layer.adjustmentVersion)).toEqual([undefined, 1, 2, 2, 1]);
     const validated = await loadProjectFile(new File([JSON.stringify(saved)], 'mixed.json'));
     expect(validateProjectFile(structuredClone(validated))).toEqual(validated);
@@ -210,6 +215,9 @@ describe('project adjustment versions', () => {
     [2, true, { adjustmentVersion: null }],
     [2, true, { adjustmentVersion: '2' }],
     [2, true, { adjustmentVersion: 3 }],
+    [3, false, { adjustmentVersion: 2 }],
+    [3, true, {}],
+    [3, true, { adjustmentVersion: 3 }],
   ] as const)('rejects invalid algorithm data in v%i (adjustment=%s, data=%j)', (version, isAdjustment, fields) => {
     const project = validProject();
     const [base] = project.layers;
@@ -217,8 +225,100 @@ describe('project adjustment versions', () => {
       .toThrow('Layer "Layer 1" adjustment version is invalid.');
   });
 
-  it.each([0, 3, '2', undefined])('rejects unsupported project version %j', (version) => {
-    expect(() => validateProjectFile({ ...validProject(), version })).toThrow('Unsupported project version. Expected version 1 or 2.');
+  it.each([0, 4, '2', '3', undefined])('rejects unsupported project version %j', (version) => {
+    expect(() => validateProjectFile({ ...validProject(), version })).toThrow('Unsupported project version. Expected version 1, 2, or 3.');
+  });
+});
+
+describe('project clipping', () => {
+  it('round-trips an editable v3 clipping stack through a project file and IndexedDB recovery', async () => {
+    stubProjectImages();
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    const base = createLayer(2, 2, 'Base', -1, 2);
+    const first = createLayer(2, 2, 'First clip', 1, -2);
+    const second = createLayer(2, 2, 'Second clip');
+    const adjustment = createLayer(2, 2, 'Original highlights');
+    const updated = createLayer(2, 2, 'Updated highlights');
+    first.clipped = true;
+    second.clipped = true;
+    second.visible = false;
+    adjustment.isAdjustment = true;
+    adjustment.adjustmentVersion = 1;
+    adjustment.adjustmentValues = { ...neutralAdjustments, highlights: 20 };
+    updated.isAdjustment = true;
+    updated.adjustmentVersion = 2;
+    updated.adjustmentValues = { ...neutralAdjustments, highlights: -25 };
+
+    const saved = await exportProject([base, first, second, adjustment, updated], 2, 2, first.id);
+    expect(saved.version).toBe(3);
+    expect(saved.layers.map((layer) => layer.clipped)).toEqual([undefined, true, true, undefined, undefined]);
+    expect(saved.layers.map((layer) => layer.adjustmentVersion)).toEqual([undefined, undefined, undefined, 1, 2]);
+    const fromFile = await loadProjectFile(new File([JSON.stringify(saved)], 'clipping.json'));
+
+    const key = 'autosave:clipping';
+    expect(await saveAutosave(saved, key)).toBe(true);
+    expect(await listAutosaves()).toEqual([{ key, savedAt: saved.savedAt, canvasWidth: 2, canvasHeight: 2, layerCount: 5 }]);
+    const recovered = await loadAutosave(key, saved.savedAt);
+    expect(recovered).toEqual(fromFile);
+
+    const reopened = await importProject(fromFile);
+    expect(reopened.activeLayerId).toBe(first.id);
+    expect(reopened.layers.map((layer) => layer.clipped)).toEqual([undefined, true, true, undefined, undefined]);
+    expect(reopened.layers[0]).toMatchObject({ x: -1, y: 2 });
+    expect(reopened.layers[1]).toMatchObject({ x: 1, y: -2 });
+    expect(reopened.layers[2].visible).toBe(false);
+    expect(reopened.layers[3]).toMatchObject({ adjustmentVersion: 1, adjustmentValues: { highlights: 20 } });
+    expect(reopened.layers[4]).toMatchObject({ adjustmentVersion: 2, adjustmentValues: { highlights: -25 } });
+    expect((await exportProject(reopened.layers, 2, 2, first.id)).layers).toEqual(saved.layers);
+  });
+
+  it.each([1, 2])('ignores extra clipping metadata in legacy v%i files', async (version) => {
+    stubProjectImages();
+    const project = validProject();
+    const layer = { ...project.layers[0], width: 2, height: 2, dataUrl: pngFixture, clipped: true };
+    const validated = validateProjectFile({ ...project, version, layers: [layer] });
+    expect(validated.layers[0]).not.toHaveProperty('clipped');
+    expect((await importProject(validated)).layers[0].clipped).toBeUndefined();
+  });
+
+  it.each([null, 'true', 1, {}])('rejects a non-boolean v3 clipping flag %j', (clipped) => {
+    const project = validProject();
+    const [base] = project.layers;
+    const layers = [base, { ...base, id: 'foreground', name: 'Foreground', clipped }];
+    expect(() => validateProjectFile({ ...project, version: 3, layers })).toThrow('Layer "Foreground" clipping is invalid.');
+  });
+
+  it('requires at least one clip in a v3 project', () => {
+    const project = validProject();
+    expect(() => validateProjectFile({ ...project, version: 3 })).toThrow('Version 3 projects must contain a clipped layer.');
+  });
+
+  it.each([
+    ['no base', null, false],
+    ['adjustment base', true, false],
+    ['clipped adjustment', false, true],
+  ] as const)('rejects a stack with %s on input and output', async (_name, baseAdjustment, clippedAdjustment) => {
+    const project = validProject();
+    const [template] = project.layers;
+    const base = { ...template, isAdjustment: baseAdjustment, ...(baseAdjustment ? { adjustmentVersion: 2 } : {}) };
+    const clipped = {
+      ...template, id: 'foreground', clipped: true, isAdjustment: clippedAdjustment,
+      ...(clippedAdjustment ? { adjustmentVersion: 2 } : {}),
+    };
+    // Include a raster below an invalid adjustment base to rule out skipping that adjustment.
+    const layers = baseAdjustment === null ? [clipped] : [{ ...template, id: 'bottom' }, base, clipped];
+    const expected = 'Project clipping stack is invalid.';
+    expect(() => validateProjectFile({ ...project, version: 3, activeLayerId: clipped.id, layers })).toThrow(expected);
+
+    const raster = createLayer(2, 2);
+    const editorBase = createLayer(2, 2);
+    editorBase.isAdjustment = baseAdjustment === true;
+    const editorClip = createLayer(2, 2);
+    editorClip.clipped = true;
+    editorClip.isAdjustment = clippedAdjustment;
+    const stack = baseAdjustment === null ? [editorClip] : [raster, editorBase, editorClip];
+    await expect(exportProject(stack, 2, 2, editorClip.id)).rejects.toThrow(expected);
   });
 });
 
@@ -333,25 +433,24 @@ describe('project validation', () => {
     expect(() => validateProjectFile(project)).toThrow(/decoded image memory/);
   });
 
-  it.each([1, 2])('rejects v%i adjustment stacks beyond the aggregate render-work limit', (version) => {
+  it.each([1, 2, 3])('rejects v%i adjustment stacks beyond the aggregate render-work limit', (version) => {
     const project = validProject() as ReturnType<typeof validProject> & {
       layers: Array<ReturnType<typeof validProject>['layers'][number] & {
         isAdjustment?: boolean;
         adjustmentValues?: Record<string, number>;
+        clipped?: boolean;
       }>;
     };
     project.version = version;
     project.canvasWidth = 4_000;
     project.canvasHeight = 4_000;
+    const raster = { ...project.layers[0], width: 2, height: 2, dataUrl: pngFixture };
     project.layers = Array.from({ length: 4 }, (_, index) => ({
-      ...project.layers[0],
+      ...raster,
       id: `adjustment-${index}`,
       name: `Adjustment ${index}`,
-      width: 4_000,
-      height: 4_000,
-      dataUrl: pngDataUrl(4_000, 4_000),
       isAdjustment: true,
-      ...(version === 2 ? { adjustmentVersion: 2 } : {}),
+      ...(version >= 2 ? { adjustmentVersion: 2 } : {}),
       adjustmentValues: {
         brightness: 1,
         contrast: 0,
@@ -364,6 +463,7 @@ describe('project validation', () => {
         shadows: 0,
       },
     }));
+    if (version === 3) project.layers.unshift(raster, { ...raster, id: 'foreground', clipped: true });
     project.activeLayerId = project.layers[0].id;
 
     expect(() => validateProjectFile(project)).toThrow(/expensive to render/);

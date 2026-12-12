@@ -175,7 +175,7 @@
 
   function handleSaveProject() {
     editor.saveProject()
-      .then(version => toast.success(i18n.t(version === 2 ? 'toast.projectSavedV2' : 'toast.projectSaved')))
+      .then(version => toast.success(i18n.t(version === 3 ? 'toast.projectSavedV3' : version === 2 ? 'toast.projectSavedV2' : 'toast.projectSaved')))
       .catch((error) => toast.error(`${i18n.t('toast.saveFailed')}: ${getErrorMessage(error)}`));
   }
 

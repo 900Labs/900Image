@@ -23,6 +23,7 @@ export interface ProjectLayerData {
   opacity: number;
   visible: boolean;
   blendMode: BlendMode;
+  clipped?: boolean;
   maskDataUrl?: string | null;
   maskEnabled?: boolean;
   isAdjustment?: boolean;
@@ -39,13 +40,33 @@ export interface ProjectFile {
   savedAt: number;
 }
 
-type ProjectVersion = 1 | 2;
+type ProjectVersion = 1 | 2 | 3;
 
 const PROJECT_DATA_URL_PREFIX = 'data:image/png;base64,';
 const MAX_ID_LENGTH = 120;
 
 function usesVersionSensitiveControls(values: AdjustmentValues | null | undefined): boolean {
   return !!values && (values.highlights !== 0 || values.shadows !== 0 || values.vibrance !== 0);
+}
+
+function readClipped(value: unknown, name: string): boolean {
+  return value !== undefined && readBoolean(value, `Layer "${name}" clipping`);
+}
+
+function validateClippingStack(layers: Pick<ProjectLayerData, 'name' | 'clipped' | 'isAdjustment'>[]): boolean {
+  let hasImageBase = false;
+  let hasClippedLayer = false;
+  for (const layer of layers) {
+    if (!readClipped(layer.clipped, layer.name)) {
+      hasImageBase = layer.isAdjustment !== true;
+      continue;
+    }
+    if (layer.isAdjustment === true || !hasImageBase) {
+      throw new UserFacingError('Project clipping stack is invalid.');
+    }
+    hasClippedLayer = true;
+  }
+  return hasClippedLayer;
 }
 
 export async function exportProject(
@@ -57,9 +78,11 @@ export async function exportProject(
   validateCanvasSize(width, height, 'Project canvas');
   validateLayerCount(layers.length);
 
-  const version: ProjectVersion = layers.some((layer) =>
+  const hasClippedLayer = validateClippingStack(layers);
+  const hasUpdatedAdjustment = layers.some((layer) =>
     layer.isAdjustment && layer.adjustmentVersion === 2 && usesVersionSensitiveControls(layer.adjustmentValues),
-  ) ? 2 : 1;
+  );
+  const version: ProjectVersion = hasClippedLayer ? 3 : hasUpdatedAdjustment ? 2 : 1;
   const layerData: ProjectLayerData[] = [];
   for (const layer of layers) {
     const name = normalizeLayerName(layer.name);
@@ -78,11 +101,12 @@ export async function exportProject(
       opacity: layer.opacity,
       visible: layer.visible,
       blendMode: layer.blendMode,
+      ...(layer.clipped ? { clipped: true } : {}),
       maskDataUrl,
       maskEnabled: layer.maskEnabled,
       isAdjustment: layer.isAdjustment,
       adjustmentValues: layer.adjustmentValues ? { ...layer.adjustmentValues } : null,
-      ...(version === 2 && adjustmentVersion !== undefined ? { adjustmentVersion } : {}),
+      ...(version >= 2 && adjustmentVersion !== undefined ? { adjustmentVersion } : {}),
     });
   }
 
@@ -112,6 +136,7 @@ export async function importProject(project: ProjectFile): Promise<{
     layer.opacity = ld.opacity;
     layer.visible = ld.visible;
     layer.blendMode = ld.blendMode;
+    if (ld.clipped) layer.clipped = true;
     layer.id = ld.id;
     layer.isAdjustment = ld.isAdjustment === true;
     layer.adjustmentValues = ld.adjustmentValues ? { ...ld.adjustmentValues } : null;
@@ -177,8 +202,8 @@ export function validateProjectFile(project: unknown): ProjectFile {
   if (!isRecord(project)) throw new UserFacingError('Invalid project file.');
 
   const version = project.version;
-  if (version !== 1 && version !== 2) {
-    throw new UserFacingError('Unsupported project version. Expected version 1 or 2.');
+  if (version !== 1 && version !== 2 && version !== 3) {
+    throw new UserFacingError('Unsupported project version. Expected version 1, 2, or 3.');
   }
 
   const canvasWidth = readPositiveInteger(project.canvasWidth, 'Project width');
@@ -189,6 +214,9 @@ export function validateProjectFile(project: unknown): ProjectFile {
   validateLayerCount(project.layers.length);
 
   const layers = project.layers.map((layer, index) => validateProjectLayer(layer, index, version));
+  if (version === 3 && !validateClippingStack(layers)) {
+    throw new UserFacingError('Version 3 projects must contain a clipped layer.');
+  }
   let decodedBytes = 0;
   let effectiveAdjustmentLayers = 0;
   for (const layer of layers) {
@@ -237,7 +265,9 @@ function validateProjectLayer(layer: unknown, index: number, version: ProjectVer
   if (typeof layer.name !== 'string') throw new UserFacingError(`Layer ${index + 1} name is invalid.`);
   const name = normalizeLayerName(layer.name);
   const isAdjustment = layer.isAdjustment === true;
-  const adjustmentVersion = version === 2 && isAdjustment ? readAdjustmentVersion(layer.adjustmentVersion, name) : undefined;
+  // Versions 1 and 2 have no clipping semantics. Preserve how earlier readers handled extra fields.
+  const clipped = version === 3 && readClipped(layer.clipped, name);
+  const adjustmentVersion = version >= 2 && isAdjustment ? readAdjustmentVersion(layer.adjustmentVersion, name) : undefined;
   if (adjustmentVersion === undefined && 'adjustmentVersion' in layer) {
     throw new UserFacingError(`Layer "${name}" adjustment version is invalid.`);
   }
@@ -273,6 +303,7 @@ function validateProjectLayer(layer: unknown, index: number, version: ProjectVer
     opacity,
     visible,
     blendMode,
+    ...(clipped ? { clipped: true } : {}),
     maskDataUrl,
     maskEnabled: layer.maskEnabled === true,
     isAdjustment,

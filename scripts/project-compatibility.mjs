@@ -136,8 +136,8 @@ function validateExpected(expected) {
   for (const layer of expected.layers) {
     check(layer !== null && typeof layer === 'object' && !Array.isArray(layer));
     for (const [key, value] of Object.entries(layer)) {
-      check(['name', 'visible', 'opacity', 'blendMode', 'maskEnabled', 'hasMask', 'isAdjustment'].includes(key));
-      if (['visible', 'maskEnabled', 'hasMask', 'isAdjustment'].includes(key)) check(typeof value === 'boolean');
+      check(['name', 'visible', 'opacity', 'blendMode', 'maskEnabled', 'hasMask', 'isAdjustment', 'clipped'].includes(key));
+      if (['visible', 'maskEnabled', 'hasMask', 'isAdjustment', 'clipped'].includes(key)) check(typeof value === 'boolean');
       else if (key === 'opacity') check(typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1);
       else check(typeof value === 'string');
     }
@@ -181,6 +181,7 @@ function checkExpected(project, expected) {
       const wanted = expected.layers[i], actual = project.layers[i];
       for (const [key, value] of Object.entries(wanted)) {
         if (key === 'hasMask') check(Boolean(actual.maskDataUrl) === value);
+        else if (key === 'clipped') check((actual.clipped === true) === value);
         else if (key === 'opacity') check(Math.abs(actual.opacity - value) < 1e-6);
         else check(actual[key] === value);
       }

@@ -33,6 +33,7 @@ interface LayerSnapshot {
   opacity: number;
   visible: boolean;
   blendMode: Layer['blendMode'];
+  clipped?: boolean;
   maskData: ImageData | null;
   maskEnabled: boolean;
   isAdjustment: boolean;
@@ -360,7 +361,9 @@ class EditorStore {
     const layer = createLayer(this.width, this.height, 'Adjustment');
     layer.isAdjustment = true;
     layer.adjustmentValues = { brightness: 0, contrast: 0, saturation: 0, hue: 0, temperature: 0, vibrance: 0, exposure: 0, highlights: 0, shadows: 0 };
-    const idx = this.activeLayerId ? this.layers.findIndex((l) => l.id === this.activeLayerId) : this.layers.length - 1;
+    let idx = this.activeLayerId ? this.layers.findIndex((l) => l.id === this.activeLayerId) : this.layers.length - 1;
+    // An adjustment cannot become the base of an existing clipping stack.
+    while (this.layers[idx + 1]?.clipped) idx++;
     this.layers = [...this.layers.slice(0, idx + 1), layer, ...this.layers.slice(idx + 1)];
     this.activeLayerId = layer.id;
     this.triggerRender();
@@ -391,7 +394,16 @@ class EditorStore {
   }
 
   deleteLayer(id: string): void {
+    const index = this.layers.findIndex(layer => layer.id === id);
+    if (index < 0) return;
     this.pushHistory();
+    // Removing a base must never expose paint or bind it to unrelated artwork.
+    if (!this.layers[index].clipped) {
+      for (let i = index + 1; this.layers[i]?.clipped; i++) {
+        this.layers[i].clipped = false;
+        this.layers[i].visible = false;
+      }
+    }
     this.layers = this.layers.filter((l) => l.id !== id);
     if (this.activeLayerId === id) {
       this.activeLayerId = this.layers.length > 0 ? this.layers[this.layers.length - 1].id : null;
@@ -410,7 +422,8 @@ class EditorStore {
     this.pushHistory();
     const copy = duplicateLayer(this.activeLayer);
     const idx = this.layers.findIndex((l) => l.id === this.activeLayerId);
-    this.layers = [...this.layers.slice(0, idx + 1), copy, ...this.layers.slice(idx + 1)];
+    const insert = !this.activeLayer.clipped && this.layers[idx + 1]?.clipped ? idx : idx + 1;
+    this.layers = [...this.layers.slice(0, insert), copy, ...this.layers.slice(insert)];
     this.activeLayerId = copy.id;
     this.triggerRender();
   }
@@ -452,12 +465,41 @@ class EditorStore {
     }
   }
 
+  get canToggleClipping(): boolean {
+    const index = this.layers.findIndex(layer => layer.id === this.activeLayerId);
+    return index > 0 && !this.layers[index].isAdjustment && !this.layers[index - 1].isAdjustment && !this.isDocumentEditPending;
+  }
+
+  toggleLayerClipping(): void {
+    if (!this.canToggleClipping || !this.activeLayer) return;
+    this.pushHistory();
+    this.activeLayer.clipped = !this.activeLayer.clipped;
+    this.layers = [...this.layers];
+    this.triggerRender();
+  }
+
   moveLayer(from: number, to: number): void {
     if (from === to || from < 0 || to < 0 || from >= this.layers.length || to >= this.layers.length) return;
-    this.pushHistory();
     const arr = [...this.layers];
-    const [item] = arr.splice(from, 1);
-    arr.splice(to, 0, item);
+    if (arr[from].clipped) {
+      // Reorder clipped siblings only. Release a clip before moving it elsewhere.
+      if (!arr.slice(Math.min(from, to), Math.max(from, to) + 1).every(layer => layer.clipped)) return;
+      arr.splice(to, 0, ...arr.splice(from, 1));
+    } else {
+      // A base moves with its children. Snap destinations to stack boundaries.
+      let end = from + 1;
+      while (arr[end]?.clipped) end++;
+      if (to > from) {
+        to = Math.max(to, end);
+        if (to >= arr.length) return;
+        while (arr[to + 1]?.clipped) to++;
+      } else {
+        while (arr[to].clipped) to--;
+      }
+      const stack = arr.splice(from, end - from);
+      arr.splice(to > from ? to + 1 - stack.length : to, 0, ...stack);
+    }
+    this.pushHistory();
     this.layers = arr;
     this.triggerRender();
   }
@@ -738,6 +780,7 @@ class EditorStore {
     if (index < 1) return false;
     const bottom = this.layers[index - 1];
     const top = this.layers[index];
+    if (bottom.clipped || top.clipped || this.layers[index + 1]?.clipped) return true;
     if (index > 1) {
       return bottom.isAdjustment || top.isAdjustment || bottom.blendMode !== 'normal' || top.blendMode !== 'normal';
     }
@@ -1439,6 +1482,7 @@ class EditorStore {
         opacity: l.opacity,
         visible: l.visible,
         blendMode: l.blendMode,
+        clipped: l.clipped,
         maskData: l.maskCtx ? l.maskCtx.getImageData(0, 0, l.width, l.height) : null,
         maskEnabled: l.maskEnabled,
         isAdjustment: l.isAdjustment,
@@ -1504,6 +1548,7 @@ class EditorStore {
       layer.opacity = s.opacity;
       layer.visible = s.visible;
       layer.blendMode = s.blendMode;
+      layer.clipped = s.clipped;
       if (s.maskData) {
         addMask(layer);
         layer.maskCtx?.putImageData(s.maskData, 0, 0);
@@ -1620,6 +1665,7 @@ class EditorStore {
     target.opacity = source.opacity;
     target.visible = source.visible;
     target.blendMode = source.blendMode;
+    target.clipped = source.clipped;
     target.isAdjustment = source.isAdjustment;
     target.adjustmentVersion = source.adjustmentVersion;
     target.adjustmentValues = source.adjustmentValues ? { ...source.adjustmentValues } : null;

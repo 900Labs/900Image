@@ -89,6 +89,7 @@ export function duplicateLayer(layer: Layer, name?: string): Layer {
   copy.opacity = layer.opacity;
   copy.visible = layer.visible;
   copy.blendMode = layer.blendMode;
+  copy.clipped = layer.clipped;
   copy.isAdjustment = layer.isAdjustment;
   copy.adjustmentVersion = layer.adjustmentVersion;
   copy.adjustmentValues = layer.adjustmentValues ? { ...layer.adjustmentValues } : null;
