@@ -7,13 +7,16 @@ import { extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { build } from 'vite';
+import { InstalledApp } from './installed-app.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const browser = process.argv[2] ?? 'chromium';
-assert(['chromium', 'chrome'].includes(browser) && process.argv.length <= 3,
-  'Usage: node scripts/offline-upgrade.mjs [chromium|chrome]');
+const installed = process.argv[3] === '--installed';
+assert(['chromium', 'chrome', 'msedge'].includes(browser) && process.argv.length <= (installed ? 4 : 3),
+  'Usage: node scripts/offline-upgrade.mjs [chromium|chrome|msedge] [--installed]');
 
 const previousDist = process.env.UPGRADE_PREVIOUS_DIST;
+if (installed) assert(previousDist, 'Use UPGRADE_PREVIOUS_DIST for an installed release upgrade');
 if (previousDist) assert(isAbsolute(previousDist), 'UPGRADE_PREVIOUS_DIST must be an absolute path');
 const realBuilds = Boolean(previousDist);
 const buildPaths = realBuilds ? { v1: resolve(previousDist), v2: resolve(root, 'dist') } : null;
@@ -253,14 +256,16 @@ const server = createServer(async (request, response) => {
 
 const stopServer = () => new Promise((resolve, reject) => {
   server.close(error => error ? reject(error) : resolve());
+  // Full browsers can leave an unused preconnection open during shutdown.
+  server.closeAllConnections();
 });
 const launch = () => chromium.launchPersistentContext(profile, {
-  channel: browser === 'chrome' ? 'chrome' : undefined,
+  channel: browser === 'chromium' ? undefined : browser,
   acceptDownloads: true,
   locale: 'en-US',
 });
 
-let context;
+let context, app;
 try {
   const previousWorker = await buildRelease(join(temporary, 'v1'), 'v1');
   const currentWorker = await buildRelease(join(temporary, 'v2'), 'v2');
@@ -271,8 +276,16 @@ try {
   });
   const origin = `http://127.0.0.1:${server.address().port}`;
 
-  context = await launch();
-  const page = context.pages()[0] ?? await context.newPage();
+  let page;
+  if (installed) {
+    app = new InstalledApp(browser, temporary, origin);
+    await app.install();
+    context = app.context;
+    page = await app.launch();
+  } else {
+    context = await launch();
+    page = context.pages()[0] ?? await context.newPage();
+  }
   const realSeed = realBuilds ? await seedRealRecovery(page, origin) : null;
   const legacy = realSeed ? realSeed.project : await seedRecovery(page, origin);
   await checkShell(page, origin, 'v1');
@@ -287,7 +300,7 @@ try {
   assert(interruptedRequests > 0, 'The failed install must attempt the unavailable precache asset');
   assert.equal(await cachedMarker(page, 'v2'), null);
   await context.setOffline(true);
-  const interruptedPage = await context.newPage();
+  const interruptedPage = app ? await app.launch() : await context.newPage();
   await checkShell(interruptedPage, origin, 'v1', true);
   await interruptedPage.close();
   await context.setOffline(false);
@@ -298,13 +311,19 @@ try {
     state: 'activated', previousStillActive: false, newWorkerActive: true,
   });
   assert.equal(await cachedMarker(page, 'v2'), await markerContent('v2'));
-  await context.close();
-  context = undefined;
   await stopServer();
 
-  context = await launch();
-  await context.setOffline(true);
-  const coldPage = context.pages()[0] ?? await context.newPage();
+  let coldPage;
+  if (app) {
+    coldPage = await app.restartOffline();
+    await coldPage.getByRole('button', { name: 'Restore', exact: true }).waitFor();
+    assert.equal(await coldPage.locator('script[type=module]').getAttribute('src'), releaseScripts.v2);
+  } else {
+    await context.close();
+    context = await launch();
+    await context.setOffline(true);
+    coldPage = context.pages()[0] ?? await context.newPage();
+  }
   const recovery = await checkShell(coldPage, origin, 'v2', true);
   await recovery.getByRole('button', { name: 'Restore', exact: true }).click();
   await coldPage.getByText(legacy.layers[0].name, { exact: true }).waitFor();
@@ -348,7 +367,11 @@ try {
   }
   console.log(browser, 'new worker and legacy recovery verified after offline browser restart', currentWorker);
 } finally {
-  await context?.close();
-  if (server.listening) await stopServer();
-  await rm(temporary, { recursive: true, force: true });
+  try {
+    if (app) await app.close();
+    else await context?.close();
+  } finally {
+    if (server.listening) await stopServer();
+    await rm(temporary, { recursive: true, force: true });
+  }
 }

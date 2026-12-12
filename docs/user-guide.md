@@ -94,6 +94,8 @@ Hold Shift while dragging a rectangle or ellipse to constrain its proportions. F
 
 ## Offline use and limits
 
-Offline use starts only after the app has been opened online and its service worker has installed and cached the app shell. A first visit without a network connection cannot load the app. Image edits stay in the current browser session. Saved project files and autosaves are separate from the app cache.
+Before going offline, open 900Image online and let it finish loading. If your browser offers installation, install it and choose to open it in a separate window. Close the app and reopen it once offline to check that the browser cached the editor.
+
+You can open local files, edit, export images and download an editable project while offline. Use the same browser profile and site to find recovery copies. Keep a downloaded project file before clearing site data or switching browsers.
 
 The PWA updates its cached app automatically, but an already-open page can continue running its previous version. Reload or reopen the app after a deployment to use the latest version. Browser and device support still varies, particularly for PSD file picking, downloads, canvas memory, WebP encoding, and mobile touch behavior. The [RC2 validation matrix](release/0.9.0-rc.2-validation-matrix.md) lists the browsers tested and the device checks still needed.

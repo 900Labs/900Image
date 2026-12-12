@@ -32,6 +32,8 @@ Recovery copies live in IndexedDB under the deployed site origin. The editor che
 
 Run `npm run test:upgrade -- chromium` after installing the Playwright browser to check interrupted installation, retry and cold offline recovery. The default run uses two marked builds of the current code. For RC2, [build the published RC1 source separately](release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade) and supply its output via `UPGRADE_PREVIOUS_DIST`. Both tests use a local server. Also test the upgrade from the deployed version on a staging origin.
 
+Run `npm run fixtures:release` and `npm run test:installed -- chromium` after the production build to verify a fresh standalone installation. Install the full browser with `npx playwright install chromium`. The test uses a disposable profile, stops the preview server, opens the installed app twice across browser restarts and removes the installation. For a real previous build, add `--installed` after the browser name in the upgrade command. See the [standalone test results](release/0.9.0-rc.2-validation-matrix.md#installed-offline-app-on-12-december).
+
 ## Cache and PWA updates
 
 The PWA plugin uses automatic service-worker updates and precaches built HTML, JavaScript, CSS, SVG, PNG, and ICO assets. Configure the host or CDN to serve the latest `index.html` and service-worker file after each release. Keep those update-control files fresh at the origin and intermediary caches. Fingerprinted build assets can use long-lived immutable caching.
