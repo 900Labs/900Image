@@ -5,7 +5,7 @@ Use this checklist before tagging a release. [RC2 validation](docs/release/0.9.0
 ## Required Local Checks
 
 ```bash
-npm ci
+npm ci --strict-peer-deps --engine-strict
 npm run check
 npm run test:coverage
 npm run build
@@ -14,14 +14,16 @@ npx playwright install chromium firefox webkit
 npm run test:browser -- chromium firefox webkit
 npm run test:layers -- chromium firefox webkit
 npm run test:adjustments -- chromium firefox webkit
-npm run test:recovery -- chromium
+npm run test:recovery -- chromium firefox webkit
 npm run test:input -- chromium
 npm run test:upgrade -- chromium
 ```
 
 Use `npm run test:browser -- msedge` with an installed Microsoft Edge. Use `chrome` for installed Google Chrome.
 
-Run `npm audit --omit=dev` only when you are comfortable sending dependency metadata to the npm registry, preferably after the repository is public.
+For RC2, also run the [upgrade from the published RC1 source](docs/release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade). Check that offline recovery and reopening preserve the original adjustment pixels before opting into version 2.
+
+When sharing dependency metadata with the npm registry is appropriate, run both `npm audit --omit=dev` and `npm audit --audit-level=high`. Record outstanding findings, including development tools. Review the compatibility of any proposed fixes.
 
 ## Manual Browser Checks
 

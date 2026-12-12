@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { extname, join, resolve, sep } from 'node:path';
+import { extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { build } from 'vite';
@@ -13,8 +13,24 @@ const browser = process.argv[2] ?? 'chromium';
 assert(['chromium', 'chrome'].includes(browser) && process.argv.length <= 3,
   'Usage: node scripts/offline-upgrade.mjs [chromium|chrome]');
 
-const marker = version => `offline-upgrade-${version}.js`;
-const markerContent = version => `/* Release ${version} */`;
+const previousDist = process.env.UPGRADE_PREVIOUS_DIST;
+if (previousDist) assert(isAbsolute(previousDist), 'UPGRADE_PREVIOUS_DIST must be an absolute path');
+const realBuilds = Boolean(previousDist);
+const buildPaths = realBuilds ? { v1: resolve(previousDist), v2: resolve(root, 'dist') } : null;
+const releaseScripts = {};
+if (buildPaths) {
+  for (const [version, directory] of Object.entries(buildPaths)) {
+    const html = await readFile(join(directory, 'index.html'), 'utf8');
+    const script = html.match(/<script type="module"[^>]+src="([^"?#]+)"/);
+    assert(script?.[1]?.startsWith('/'), `Missing module script in ${directory}`);
+    releaseScripts[version] = script[1];
+  }
+  assert.notEqual(releaseScripts.v1, releaseScripts.v2, 'The release scripts must differ');
+}
+const marker = version => realBuilds ? releaseScripts[version].slice(1) : `offline-upgrade-${version}.js`;
+const markerContent = version => realBuilds
+  ? readFile(join(buildPaths[version], marker(version)), 'utf8')
+  : `/* Release ${version} */`;
 const seedPath = '/offline-upgrade-seed.html';
 const contentTypes = {
   '.html': 'text/html',
@@ -25,6 +41,11 @@ const contentTypes = {
 };
 
 async function buildRelease(directory, version) {
+  if (realBuilds) {
+    const worker = await readFile(join(buildPaths[version], 'sw.js'), 'utf8');
+    assert(worker.includes(marker(version)), `Production worker did not precache ${marker(version)}`);
+    return createHash('sha256').update(worker).digest('hex').slice(0, 12);
+  }
   await build({
     root,
     logLevel: 'error',
@@ -73,13 +94,94 @@ async function seedRecovery(page, origin) {
   return project;
 }
 
+async function download(page, target) {
+  const [file] = await Promise.all([page.waitForEvent('download'), target.click()]);
+  return readFile(await file.path());
+}
+
+async function saveProject(page) {
+  const save = page.locator('header').getByRole('button', { name: 'Save', exact: true });
+  return JSON.parse((await download(page, save)).toString());
+}
+
+async function exportedPixels(page) {
+  const header = page.locator('header');
+  await header.getByRole('button', { name: 'Export', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  const png = await download(page, dialog.getByRole('button', { name: 'Export', exact: true }));
+  await dialog.waitFor({ state: 'hidden' });
+  const bytes = await page.evaluate(async data => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${data}`;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    return [...ctx.getImageData(0, 0, canvas.width, canvas.height).data];
+  }, png.toString('base64'));
+  return createHash('sha256').update(Buffer.from(bytes)).digest('hex');
+}
+
+async function seedRealRecovery(page, origin) {
+  await page.goto(origin);
+  await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated');
+  assert.equal(await page.locator('script[type=module]').getAttribute('src'), releaseScripts.v1);
+  const png = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    const image = ctx.createImageData(64, 64);
+    for (let i = 0; i < 4096; i++) image.data.set([i % 256, (i * 7) % 256, (i * 41) % 256, i % 5 ? 255 : 128], i * 4);
+    ctx.putImageData(image, 0, 0);
+    return canvas.toDataURL('image/png').split(',')[1];
+  }), 'base64');
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('header').getByRole('button', { name: 'Open', exact: true }).click();
+  await (await chooser).setFiles({ name: 'Legacy ramp.png', mimeType: 'image/png', buffer: png });
+  await page.getByText('Legacy ramp', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Add adjustment layer', exact: true }).click();
+  await page.getByRole('button', { name: /Advanced$/ }).click();
+  for (const [name, value] of [['Vibrance', 52], ['Highlights', -40], ['Shadows', 35]]) {
+    await page.getByRole('slider', { name: new RegExp('^' + name) }).fill(String(value));
+  }
+  const pixels = await exportedPixels(page);
+  let project;
+  const deadline = Date.now() + 50000;
+  while (Date.now() < deadline) {
+    project = await page.evaluate(() => new Promise((resolve, reject) => {
+      const request = indexedDB.open('900image', 1);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const get = db.transaction('projects').objectStore('projects').get('autosave');
+        get.onsuccess = () => { db.close(); resolve(get.result); };
+        get.onerror = () => { db.close(); reject(get.error); };
+      };
+    }));
+    if (project?.layers?.some(layer => layer.isAdjustment && layer.adjustmentValues?.vibrance === 52)) break;
+    await new Promise(resolve => setTimeout(resolve, 300));
+  }
+  assert(project, 'RC1 did not autosave the legacy project within 50 seconds');
+  assert.equal(project.version, 1);
+  const adjustment = project.layers.find(layer => layer.isAdjustment);
+  assert.deepEqual([adjustment.adjustmentValues.vibrance, adjustment.adjustmentValues.highlights, adjustment.adjustmentValues.shadows], [52, -40, 35]);
+  console.log(browser, 'actual old build autosaved a legacy adjustment', pixels);
+  return { project, pixels };
+}
+
 async function checkShell(page, origin, version, offline = false) {
   const response = await page.goto(origin);
   assert.equal(response?.status(), 200);
   if (offline) assert(response.fromServiceWorker(), 'The cold navigation must come from the service worker');
-  const value = await page.locator('meta[name=offline-upgrade-version]').getAttribute('content');
-  assert.equal(value, version, 'Unexpected app shell version');
-  const dialog = page.getByRole('dialog', { name: 'Recover Previous Session?' });
+  const value = realBuilds
+    ? await page.locator('script[type=module]').getAttribute('src')
+    : await page.locator('meta[name=offline-upgrade-version]').getAttribute('content');
+  assert.equal(value, realBuilds ? releaseScripts[version] : version, 'Unexpected app shell version');
+  const dialog = realBuilds && version === 'v1'
+    ? page : page.getByRole('dialog', { name: 'Recover Previous Session?' });
   await dialog.getByRole('button', { name: 'Restore', exact: true }).waitFor();
   await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated');
   return dialog;
@@ -135,7 +237,7 @@ const server = createServer(async (request, response) => {
     response.writeHead(503).end('Simulated upgrade asset failure');
     return;
   }
-  const directory = join(temporary, version);
+  const directory = realBuilds ? buildPaths[version] : join(temporary, version);
   const file = resolve(directory, path === '/' ? 'index.html' : path.slice(1));
   if (!file.startsWith(directory + sep)) {
     response.writeHead(404).end();
@@ -171,9 +273,10 @@ try {
 
   context = await launch();
   const page = context.pages()[0] ?? await context.newPage();
-  const legacy = await seedRecovery(page, origin);
+  const realSeed = realBuilds ? await seedRealRecovery(page, origin) : null;
+  const legacy = realSeed ? realSeed.project : await seedRecovery(page, origin);
   await checkShell(page, origin, 'v1');
-  assert.equal(await cachedMarker(page, 'v1'), markerContent('v1'));
+  assert.equal(await cachedMarker(page, 'v1'), await markerContent('v1'));
   console.log(browser, 'production app and first worker cached', previousWorker);
 
   version = 'v2';
@@ -194,7 +297,7 @@ try {
   assert.deepEqual(await updateWorker(page), {
     state: 'activated', previousStillActive: false, newWorkerActive: true,
   });
-  assert.equal(await cachedMarker(page, 'v2'), markerContent('v2'));
+  assert.equal(await cachedMarker(page, 'v2'), await markerContent('v2'));
   await context.close();
   context = undefined;
   await stopServer();
@@ -205,9 +308,7 @@ try {
   const recovery = await checkShell(coldPage, origin, 'v2', true);
   await recovery.getByRole('button', { name: 'Restore', exact: true }).click();
   await coldPage.getByText(legacy.layers[0].name, { exact: true }).waitFor();
-  const download = coldPage.waitForEvent('download');
-  await coldPage.locator('header').getByRole('button', { name: 'Save', exact: true }).click();
-  const restored = JSON.parse(await readFile(await (await download).path(), 'utf8'));
+  const restored = await saveProject(coldPage);
   assert.deepEqual([restored.canvasWidth, restored.canvasHeight, restored.activeLayerId],
     [legacy.canvasWidth, legacy.canvasHeight, legacy.activeLayerId]);
   assert.deepEqual(restored.layers.map(({ name }) => name), legacy.layers.map(({ name }) => name));
@@ -224,6 +325,27 @@ try {
       return [...ctx.getImageData(0, 0, image.width, image.height).data];
     })), [legacy.layers[0].dataUrl, restored.layers[0].dataUrl]);
   assert.deepEqual(restoredPixels, originalPixels);
+  if (realSeed) {
+    assert.equal(restored.version, 1, 'Unchanged legacy project must remain version 1');
+    assert.deepEqual(restored.layers.find(layer => layer.isAdjustment)?.adjustmentValues,
+      legacy.layers.find(layer => layer.isAdjustment)?.adjustmentValues);
+    assert.deepEqual(await exportedPixels(coldPage), realSeed.pixels, 'Offline restored composite must match RC1');
+    const reloadedFile = { name: 'resaved.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(restored)) };
+    const chooser = coldPage.waitForEvent('filechooser');
+    await coldPage.locator('header').getByRole('button', { name: 'Load', exact: true }).click();
+    await (await chooser).setFiles(reloadedFile);
+    // The just-saved document is clean, so replacement needs no confirmation.
+    await coldPage.getByRole('alert').filter({ hasText: 'Project loaded successfully' }).waitFor();
+    await coldPage.getByRole('button', { name: 'Update controls', exact: true }).waitFor();
+    assert.deepEqual(await exportedPixels(coldPage), realSeed.pixels, 'Resaved v1 project must reopen with the same pixels');
+    await coldPage.getByRole('button', { name: 'Update controls', exact: true }).click();
+    const updatedPixels = await exportedPixels(coldPage);
+    assert.notEqual(updatedPixels, realSeed.pixels, 'Opt-in update must change this fixture');
+    const updated = await saveProject(coldPage);
+    assert.equal(updated.version, 2);
+    assert.equal(updated.layers.find(layer => layer.isAdjustment)?.adjustmentVersion, 2);
+    console.log(browser, 'offline legacy resave/reopen and opt-in version 2 verified', realSeed.pixels, updatedPixels);
+  }
   console.log(browser, 'new worker and legacy recovery verified after offline browser restart', currentWorker);
 } finally {
   await context?.close();

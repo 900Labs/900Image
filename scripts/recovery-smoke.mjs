@@ -4,26 +4,11 @@ import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright';
 import { preview } from 'vite';
 
-const name = process.argv[2] ?? 'chromium';
 const engines = { chromium, chrome: chromium, msedge: chromium, webkit, firefox };
-assert(Object.hasOwn(engines, name));
-const context = await engines[name].launchPersistentContext('', {
-  channel: ['chrome', 'msedge'].includes(name) ? name : undefined, locale: 'en-US', acceptDownloads: true,
-});
-const server = await preview({ preview: { host: '127.0.0.1', port: 0 }, logLevel: 'error' });
-const errors = [];
 const button = (page, label) => page.getByRole('button', { name: label, exact: true });
 const beforeUnloadGuard = page => page.evaluate(() =>
   !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
 const dimensions = page => page.locator('footer span').first().innerText();
-
-async function open() {
-  const page = await context.newPage();
-  page.setDefaultTimeout(10000);
-  page.on('pageerror', error => errors.push(error.message));
-  await page.goto(server.resolvedUrls.local[0]);
-  return page;
-}
 
 async function make(page, size) {
   await button(page, 'New').click();
@@ -91,7 +76,16 @@ async function download(page) {
   return data;
 }
 
-try {
+async function verify(name, context, origin) {
+  const errors = [];
+  async function open() {
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(origin);
+    return page;
+  }
+
   const start = Date.now();
   await context.clock.install({ time: new Date(start) });
   await context.clock.pauseAt(new Date(start + 2000));
@@ -154,7 +148,23 @@ try {
   assert.match(await dimensions(page), /601/);
   assert.deepEqual(errors, []);
   console.log(name, 'independent autosaves, idle tabs, selective restore/discard and replacement guards passed');
+}
+
+const names = process.argv.slice(2);
+if (!names.length) names.push('chromium');
+for (const name of names) assert(Object.hasOwn(engines, name), 'Unknown browser: ' + name);
+const server = await preview({ preview: { host: '127.0.0.1', port: 0 }, logLevel: 'error' });
+try {
+  for (const name of names) {
+    const context = await engines[name].launchPersistentContext('', {
+      channel: ['chrome', 'msedge'].includes(name) ? name : undefined, locale: 'en-US', acceptDownloads: true,
+    });
+    try {
+      await verify(name, context, server.resolvedUrls.local[0]);
+    } finally {
+      await context.close();
+    }
+  }
 } finally {
-  await context.close();
   await server.close();
 }

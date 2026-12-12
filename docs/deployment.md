@@ -30,7 +30,7 @@ The editor processes image data locally. Its production code may fetch same-orig
 
 Recovery copies live in IndexedDB under the deployed site origin. The editor checks each open project for changes about every 30 seconds and when leaving the page. A changed host, port or scheme creates a separate storage area. Ask users to download project JSON files before changing origins or browser profiles. The editor reports failed writes, including storage quota failures. Users can discard individual copies through **Recover projects**. Clearing site data also deletes recovery data.
 
-Run `npm run test:upgrade -- chromium` after installing the Playwright browser to check interrupted installation, retry and cold offline recovery. The test uses two marked builds of the current code. Also test the actual upgrade from the deployed version on a staging origin.
+Run `npm run test:upgrade -- chromium` after installing the Playwright browser to check interrupted installation, retry and cold offline recovery. The default run uses two marked builds of the current code. For RC2, [build the published RC1 source separately](release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade) and supply its output via `UPGRADE_PREVIOUS_DIST`. Both tests use a local server. Also test the upgrade from the deployed version on a staging origin.
 
 ## Cache and PWA updates
 

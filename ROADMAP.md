@@ -16,7 +16,7 @@ The published prerelease is [v0.9.0-rc.1](https://github.com/900Labs/900Image/re
 
 ## Next in order
 
-1. Review the combined candidate with the [RC2 validation matrix](docs/release/0.9.0-rc.2-validation-matrix.md), including the version 2 file compatibility change. Verify the browser checks on the final revision.
+1. Review the [combined RC2 checks](docs/release/0.9.0-rc.2-validation-matrix.md#combined-candidate-on-12-december), including the development dependency updates. Verify the browser jobs on the revision to be tagged and test an upgrade on the target origin.
 2. Complete the [RC2 validation matrix](docs/release/0.9.0-rc.2-validation-matrix.md). Prioritize physical iOS Safari and Android Chrome, native desktop pickers, installed PWA use, printing and recovery on real devices.
 3. Follow up the nine constrained raster checks with realistic images near the 16 MP limit on older hardware, including worker fallback and undo.
 4. Finish native-speaker review, real pen testing and assistive-technology checks. Triage failures before proposing another tag.
@@ -352,5 +352,6 @@ The following phases preserve the original scope and design ideas. Some details 
 - [ ] Verify older-device performance on realistic documents
 - [ ] Review accessibility with assistive technology and verify translations with native speakers
 - [x] Document [architecture](docs/architecture.md) and measure [library coverage](docs/release/0.9.0-rc.2-validation-matrix.md) against the 80% target
-- [ ] Improve branch coverage and review project settings
+- [x] Raise library branch coverage above 80% with export and PSD import tests
+- [ ] Review project settings and recheck the remaining Workbox dependency findings
 - [ ] Confirm deployment, distribution assets and final release notes

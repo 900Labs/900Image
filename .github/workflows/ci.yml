@@ -19,7 +19,7 @@ jobs:
           node-version: '22'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --strict-peer-deps --engine-strict
 
       - name: Type check
         run: npm run check
@@ -44,7 +44,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm ci
+      - run: npm ci --strict-peer-deps --engine-strict
       - run: npm run build
       - run: npm run fixtures:release
       - run: npx playwright install --with-deps ${{ matrix.browser }}
@@ -55,4 +55,20 @@ jobs:
       - if: matrix.browser == 'chromium'
         run: npm run test:input -- chromium
       - if: matrix.browser == 'chromium'
+        run: npm run test:upgrade -- chromium
+      - name: Check out the published RC1 source
+        if: matrix.browser == 'chromium'
+        uses: actions/checkout@v4
+        with:
+          ref: 39158be66c6d926cb95b6c57990ef78b2d53d981
+          path: previous-release
+          persist-credentials: false
+      - name: Build RC1 with its own lockfile
+        if: matrix.browser == 'chromium'
+        working-directory: previous-release
+        run: npm ci --no-audit && npm run build
+      - name: Verify offline recovery of an RC1 adjustment project
+        if: matrix.browser == 'chromium'
+        env:
+          UPGRADE_PREVIOUS_DIST: ${{ github.workspace }}/previous-release/dist
         run: npm run test:upgrade -- chromium

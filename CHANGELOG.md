@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Release checks for oversized files, export and batch limits, local assets, and offline recovery of an RC1 project with live adjustments.
 - Separate project recovery copies, a recovery chooser and warnings when closing or replacing unsaved work.
 - Library coverage reports, an [architecture guide](docs/architecture.md) and browser tests for multiple tabs, print layouts, keyboard and touch input, and interrupted offline updates.
 - Two-color linear gradients, brush and eraser hardness, opacity and optional pen pressure for size.
@@ -15,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A layered PSD fixture, production browser checks, screenshots, a [user guide](docs/user-guide.md) and [deployment instructions](docs/deployment.md).
 
 ### Changed
+- Updated Vite to 8.2.6 and Vitest and its coverage adapter to 4.1.12. The production dependency versions are unchanged.
 - Project files use version 2 when an adjustment layer needs the updated Highlights, Shadows or Vibrance controls. Older builds can still open version 1 saves. See [project compatibility](docs/user-guide.md#adjust-light-and-color).
 - Gaussian Blur and Sharpen use a worker for larger layers when available.
 - Seven languages now cover editor settings, dialogs, tooltips and app diagnostics.

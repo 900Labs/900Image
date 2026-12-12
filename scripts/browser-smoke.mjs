@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright';
 import { preview } from 'vite';
@@ -11,6 +12,70 @@ const fixture = file => join(process.cwd(), 'release-fixtures', file);
 const jsonFile = project => ({
   name: 'project.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
 });
+
+async function checkReleaseAssets(page) {
+  const csp = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
+  for (const directive of ["script-src 'self'", "connect-src 'self'", "object-src 'none'"]) {
+    assert(csp.split(';').map(value => value.trim()).includes(directive), 'Missing policy: ' + directive);
+  }
+  const manifestUrl = await page.locator('link[rel=manifest]').getAttribute('href');
+  assert.equal(manifestUrl, '/manifest.webmanifest');
+  const manifest = await page.evaluate(async path => (await fetch(path)).json(), manifestUrl);
+  assert.deepEqual([manifest.start_url, manifest.scope, manifest.display], ['/', '/', 'standalone']);
+  assert(manifest.icons.length > 0);
+  for (const icon of manifest.icons) {
+    const url = new URL(icon.src, page.url());
+    assert.equal(url.origin, new URL(page.url()).origin);
+    const response = await page.request.get(url.href);
+    assert.equal(response.status(), 200);
+    assert.equal(response.headers()['content-type'].split(';')[0], icon.type);
+    assert.deepEqual(await response.body(), await readFile(join('public', url.pathname)));
+  }
+}
+
+async function checkLimits({ page, pick, top, button, dialog, project, save }) {
+  // Sparse files exercise the real File.size checks without putting 230 MiB into memory.
+  const directory = await mkdtemp(join(tmpdir(), '900image-limits-'));
+  try {
+    for (const [action, extension, size] of [['Open', 'png', 50], ['Open', 'psd', 100], ['Load', 'json', 80]]) {
+      const path = join(directory, 'oversize.' + extension);
+      await writeFile(path, '');
+      await truncate(path, size * 1024 * 1024 + 1);
+      await pick(action, path);
+      await page.getByText('Maximum is ' + size + '.0 MB.').waitFor();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+
+  const external = structuredClone(project);
+  external.layers[0].dataUrl = 'https://example.invalid/blocked.png';
+  await pick('Load', jsonFile(external));
+  await page.getByText(/must be an embedded PNG image/).waitFor();
+
+  const unexpectedDownloads = [];
+  const recordDownload = file => unexpectedDownloads.push(file.suggestedFilename());
+  page.on('download', recordDownload);
+  await top('Export').click();
+  await dialog.getByLabel('Resize on export').check();
+  await dialog.getByPlaceholder('Width').fill('8193');
+  await button('Export', dialog).click();
+  await page.getByText(/Maximum dimension is 8192px/).waitFor();
+  await button('Cancel', dialog).click();
+  page.off('download', recordDownload);
+  assert.deepEqual(unexpectedDownloads, []);
+
+  await top('Batch Processing').click();
+  const buffer = await readFile(fixture('red-2x2.png'));
+  await dialog.locator('#batch-file-input').setInputFiles(Array.from({ length: 51 }, (_, i) =>
+    ({ name: i + '.png', mimeType: 'image/png', buffer })));
+  await page.getByText(/The batch limit is 50 files/).waitFor();
+  assert.equal(await dialog.getByRole('button', { name: /^Remove / }).count(), 50);
+  await button('Close', dialog).last().click();
+
+  const after = await save();
+  assert.deepEqual(after, { ...project, savedAt: after.savedAt }, 'Rejected inputs must leave the open project intact');
+}
 
 async function verify(name) {
   assert(Object.hasOwn(engines, name), 'Unknown browser: ' + name);
@@ -26,6 +91,15 @@ async function verify(name) {
     page.setDefaultTimeout(20000);
     const errors = [];
     const workers = [];
+    const origin = new URL(server.resolvedUrls.local[0]).origin;
+    context.on('request', request => {
+      const url = new URL(request.url());
+      if (['http:', 'https:'].includes(url.protocol) && url.origin !== origin) errors.push(url.href);
+    });
+    await page.addInitScript(() => {
+      window.blockedResources = [];
+      document.addEventListener('securitypolicyviolation', event => window.blockedResources.push(event.blockedURI));
+    });
     page.on('pageerror', err => errors.push(err.message));
     page.on('dialog', dialog => {
       if (dialog.type() !== 'confirm' && dialog.type() !== 'beforeunload') errors.push(dialog.message());
@@ -60,6 +134,7 @@ async function verify(name) {
     await top('New').waitFor();
     console.log(name, await page.evaluate(() => navigator.userAgent));
     await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    await checkReleaseAssets(page);
     const canvas = page.locator('main canvas').first();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForFunction(() => document.querySelector('main canvas').clientWidth === 390);
@@ -152,6 +227,9 @@ async function verify(name) {
     assert.equal(repaired.layers[1].name.length, 120);
     assert.equal(repaired.layers[1].maskEnabled, true);
     assert.equal(repaired.layers[1].opacity, psd.layers[1].opacity);
+    await checkLimits({ page, pick, top, button, dialog, project: repaired, save });
+    assert.deepEqual(await page.evaluate(() => window.blockedResources), []);
+    console.log(name, 'manifest, CSP, file, project, export and batch limits passed');
     await top('New').click();
     for (const field of await dialog.locator('input[type=number]').all()) await field.fill('600');
     await button('Create').click();
