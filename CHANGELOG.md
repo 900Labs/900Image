@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Updated the offline build tools to use `glob` 14.0.9 and `minimatch` 11.0.12. This clears the four moderate npm audit findings recorded for RC2. The generated editor and service worker are unchanged.
+
 ## [0.9.0-rc.2] - 2026-12-12
 
 This prerelease adds project recovery, new editing controls and offline upgrade checks. See the [validation matrix](docs/release/0.9.0-rc.2-validation-matrix.md) for test results and remaining device checks.

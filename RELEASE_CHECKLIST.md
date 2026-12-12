@@ -25,7 +25,9 @@ Use `npm run test:browser -- msedge` with an installed Microsoft Edge. Use `chro
 
 For RC2, also run the [upgrade from the published RC1 source](docs/release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade) in a browser tab and an installed window. Check that offline recovery and reopening preserve the original adjustment pixels before opting into version 2.
 
-When sharing dependency metadata with the npm registry is appropriate, run both `npm audit --omit=dev` and `npm audit --audit-level=high`. Record outstanding findings, including development tools. Review the compatibility of any proposed fixes.
+When sharing dependency metadata with the npm registry is appropriate, run both `npm audit --omit=dev` and `npm audit`. Record outstanding findings, including development tools. Review the compatibility of any proposed fixes.
+
+Workbox 7.4.1 requests an older version of `glob` for selecting files to cache. The override in `package.json` applies only to that Workbox version. When updating Workbox, run `npm ls workbox-build glob minimatch` and repeat both audits. Remove the override once Workbox resolves patched versions on its own. Verify the precache contents, installed offline launch and interrupted upgrade after any change.
 
 ## Manual Browser Checks
 
