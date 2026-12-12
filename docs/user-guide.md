@@ -48,6 +48,8 @@ The editor checks for changes about every 30 seconds and tries again when the pa
 2. Select a copy by date, dimensions and layer count, then choose **Restore**. Use **Save** to download a portable backup.
 3. Choose **Start fresh** to leave all copies in place. To free space, select an unwanted copy, choose **Discard** and confirm. Only that copy is removed.
 
+**Save** downloads the current project. **Restore** opens a browser copy that may be missing edits made since the last automatic save. If you just saved a project, use **Load** to reopen the downloaded file.
+
 Recovery copies stay in IndexedDB even after a project download. Private browsing, clearing site data or a full storage quota can prevent recovery. A final save when closing the tab is never guaranteed. Keep a project file for important work.
 
 ### Export and print
