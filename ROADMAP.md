@@ -16,8 +16,8 @@
 
 ## Next in order
 
-1. Collect RC2 feedback on project compatibility, layered PSD import and offline recovery. Reproduce reported regressions and repeat the [dependency checks](RELEASE_CHECKLIST.md#required-local-checks) when the offline build tools change.
-2. Improve [PSD compatibility](docs/release/project-compatibility.md#still-open) for mixed hue and lightness changes, nested blends and adjustments over transparency. Check double strokes and mixed styles at translucent edges. Obtain a real export for the placeholder composite.
+1. Investigate intermittent crashes when restoring a [16 MP JPEG](docs/release/large-image-and-psd.md) in Chromium. Measure memory during autosave, reload and Restore separately. Collect RC2 feedback on project compatibility, layered PSD import and offline recovery. Reproduce reported regressions and repeat the [dependency checks](RELEASE_CHECKLIST.md#required-local-checks) when the offline build tools change.
+2. Improve [PSD compatibility](docs/release/project-compatibility.md#still-open) for mixed strokes on translucent edges, combined child and group masks, and document adjustments over transparency. Reduce remaining color differences in mixed hue ranges. Obtain a real export for the placeholder composite.
 3. Repeat the [installed RC2 upgrade](docs/release/project-compatibility.md#upgrade-from-the-shipped-rc2-app) at the deployment origin using native shortcuts and a network disconnect. Run the [large-image checks](docs/release/large-image-and-psd.md) on older hardware and the [desktop checks](docs/release/desktop-accessibility-languages.md) with the native Firefox picker and physical printers. Keep iOS Safari and Android Chrome open until devices are available.
 4. Follow up the automated seven-language, focus and keyboard checks with independent native-speaker review, real pen testing and screen-reader sessions. Triage failures before proposing a stable release.
 5. Apply the [release checklist](RELEASE_CHECKLIST.md) and record a separate decision before any stable promotion.

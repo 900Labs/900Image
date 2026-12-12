@@ -133,17 +133,36 @@ describe('clipped PSD Hue/Saturation transfers', () => {
       type: 'hue/saturation',
       reds: hueChannel({ ...RED_RANGE, hue: 60, saturation: 50, lightness: 25 }),
     })!;
-    expect(render(hue, [160, 100, 130, 255]).output).toEqual([179, 89, 89, 255]);
+    expect(render(hue, [160, 100, 130, 255]).output).toEqual([173, 95, 95, 255]);
+  });
+
+  it('combines opposing saturation contributions when a master hue rotation is also active', () => {
+    const hue = plan({
+      type: 'hue/saturation', master: hueChannel({ hue: 60 }),
+      reds: hueChannel({ ...RED_RANGE, saturation: 50 }),
+      yellows: hueChannel({ a: 330, b: 350, c: 10, d: 60, saturation: -50 }),
+    })!;
+    expect(render(hue, [200, 80, 80, 255]).output).toEqual([230, 230, 50, 255]);
+  });
+
+  it('moves targeted lightness to either color endpoint and fades the chroma to gray', () => {
+    const range = { a: 0, b: 10, c: 30, d: 60 };
+    const light = plan({ type: 'hue/saturation', yellows: hueChannel({ ...range, lightness: 100 }) })!;
+    const dark = plan({ type: 'hue/saturation', yellows: hueChannel({ ...range, lightness: -100 }) })!;
+    expect(render(light, [255, 73, 8, 255, 252, 52, 5, 255]).output).toEqual([
+      255, 255, 255, 255, 252, 252, 252, 255,
+    ]);
+    expect(render(dark, [255, 73, 8, 255, 252, 52, 5, 255]).output).toEqual([8, 8, 8, 255, 5, 5, 5, 255]);
   });
 
   it('keeps the first saturation edit for coincident ranges and applies separate lightness edits', () => {
     const hue = plan({
       type: 'hue/saturation',
       reds: hueChannel({ ...RED_RANGE, saturation: -50 }),
-      yellows: hueChannel({ ...RED_RANGE, saturation: 50, lightness: 100 }),
+      yellows: hueChannel({ ...RED_RANGE, saturation: 50, lightness: 50 }),
     })!;
     const { output } = render(hue, [170, 100, 100, 255, 70, 70, 70, 255]);
-    expect(output).toEqual([188, 153, 153, 255, 70, 70, 70, 255]);
+    expect(output).toEqual([161, 144, 144, 255, 70, 70, 70, 255]);
   });
 
   it('uses the rounded lightness-adjusted source before amplifying near-gray chroma', () => {
@@ -203,13 +222,18 @@ describe('clipped PSD Invert and Exposure transfers', () => {
     expect(render(positive, [76, 200, 255, 255]).output).toEqual([197, 255, 255, 255]);
   });
 
+  it('plans nonzero Exposure and gamma together on the clipping path', () => {
+    const exposure = plan({ type: 'exposure', exposure: Math.fround(1.68), offset: Math.fround(-0.008), gamma: Math.fround(0.82) })!;
+    expect(render(exposure, [0, 24, 76, 128, 64, 128, 160, 255]).output).toEqual([0, 20, 109, 255, 87, 208, 255, 255]);
+  });
+
   it('skips neutral offsets and offsets that quantize to identity', () => {
     expect(plan({ type: 'exposure', exposure: 0, gamma: 1, offset: 0 })).toBeUndefined();
     expect(plan({ type: 'exposure', exposure: 0, gamma: 1, offset: 1e-10 })).toBeUndefined();
   });
 
   it.each<Partial<ExposureAdjustment>>([
-    { exposure: 1 }, { exposure: NaN }, { exposure: undefined }, { gamma: 0.8 }, { gamma: Infinity }, { gamma: undefined },
+    { exposure: 21 }, { exposure: NaN }, { exposure: undefined }, { gamma: 0 }, { gamma: Infinity }, { gamma: undefined },
     { offset: 0.51 }, { offset: -0.51 }, { offset: NaN }, { offset: Infinity }, { offset: undefined },
   ])('skips unsupported or malformed Exposure settings %#', settings => {
     expect(plan({ type: 'exposure', exposure: 0, gamma: 1, offset: 0.2, ...settings })).toBeUndefined();

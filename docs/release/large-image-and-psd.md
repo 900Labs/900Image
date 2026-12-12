@@ -30,18 +30,22 @@ Use `--browser=chrome` for the installed Chrome raster test. The PSD script also
 
 ## Measurements on 12 December 2026
 
-The production service worker had SHA-256 prefix `d76eb843c7d3`. Each row used a fresh Linux ARM64 Playwright 1.62.0 container with two CPUs, no external network, 256 MiB of shared memory and no swap. An earlier run in installed Chrome on macOS also passed the full JPEG comparison and PSD workflow separately without a container cap.
+The production service worker had SHA-256 prefix `3b8951a0b484`. Each attempt used a fresh Linux ARM64 Playwright 1.62.0 container with two CPUs, no external network, 256 MiB of shared memory and no swap. An earlier run in installed Chrome on macOS also passed the full JPEG comparison and PSD workflow separately without a container cap.
 
 | Input and browser | Memory cap | Peak in bytes | Outcome |
 | --- | ---: | ---: | --- |
-| JPEG, Chromium worker | 1536 MiB | 1,610,612,736 | Passed |
-| JPEG, Chromium fallback | 1536 MiB | 1,610,612,736 | Passed |
-| PSD, Chromium | 2048 MiB | 1,372,508,160 | Passed |
-| PSD, Firefox | 2560 MiB | 1,607,651,328 | Passed |
-| PSD, WebKit | 2560 MiB | 2,302,300,160 | Passed |
-| PSD, WebKit repeat | 2560 MiB | 2,284,150,784 | Passed |
+| JPEG, Chromium worker | 1536 MiB | 1,610,612,736 | First Restore crashed. Three repeats passed. |
+| JPEG, Chromium fallback | 1536 MiB | 1,610,612,736 | Three passes |
+| PSD, Chromium | 2048 MiB | 1,520,304,128 | Passed |
+| PSD, Firefox | 2560 MiB | 1,873,719,296 | Passed |
+| PSD, WebKit | 2560 MiB | 2,470,359,040 | Passed |
+| PSD, WebKit repeat | 2560 MiB | 2,357,321,728 | Passed |
 
-The JPEG was 3,633,207 bytes. Chromium saved a 55,832,957-byte project and a 41,874,407-byte PNG in both modes. The layered PSD was 3,046,514 bytes. All rows recorded zero out-of-memory events. Both JPEG paths reached the cap, leaving little memory headroom.
+The JPEG was 3,633,207 bytes. In the first worker run, Sharpen, Save, Undo and manual Load passed. The container recorded one out-of-memory kill while Chromium restored the autosave. All six repeats reached the limit. They completed recovery and returned identical filtered pixels, a 55,832,957-byte project and a 41,874,407-byte PNG. The 3,046,514-byte layered PSD passed all four checks without an out-of-memory event.
+
+The same recovery crash occurred on the preceding build (`5d2acf6c`, service worker `d76eb843c7d3`) in one of three worker runs. All three fallback runs passed. The problem remains open. Save a project file before closing a large image. The test decodes and hashes full PNGs in the editor tab.
+
+In a separate diagnostic on the development build, we ran the worker test three times with its usual pixel checks and three times with all five checks deferred until the editor closed. All three immediate runs passed. Two deferred runs passed. The other stopped during recovery, before pixel verification began, with two out-of-memory kills. All six reached the same cap. Deferring verification alone did not prevent the failure.
 
 The Linux cgroup counter `memory.peak` includes the browser, runner, fixture generation and cached files. These measurements cannot establish the editor's memory use alone or minimum device RAM. For comparable measurements, prepare dependencies and the build before isolating the network, start one process per container, set the memory and memory-plus-swap limits equal and record `memory.peak` and `memory.events` before exit.
 

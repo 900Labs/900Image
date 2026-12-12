@@ -78,7 +78,7 @@ export async function decodeZipMask(data: Uint8Array, width: number, height: num
   return { data: pixels, width, height };
 }
 
-interface PsdMaskProjection {
+export interface PsdMaskProjection {
   x: number;
   y: number;
   pixels: PixelData;
