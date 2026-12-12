@@ -57,6 +57,20 @@ describe('PSD duplicate vector coverage', () => {
     expect(canCheckVectorCoverage(shape({ rawData: { ...shape().rawData!, bitsPerChannel: 16 } }))).toBe(false);
   });
 
+  it('ignores a feather on an empty white user mask only for exact vector coverage', () => {
+    const layer = createLayer(2, 1);
+    layer.ctx.putImageData(pixels(2, 1, [64, 128], 3), 0, 0);
+    const realMask = { defaultColor: 255, left: 0, top: 0, right: 0, bottom: 0 };
+    const source = shape({ mask: { fromVectorData: true, userMaskFeather: 2 }, realMask });
+    const primary = pixels(2, 1, [64, 128], 0);
+    expect(matchesVectorCoverage(layer, source, primary)).toBe(true);
+    expect(matchesVectorCoverage(layer, source, pixels(2, 1, [64, 127], 0))).toBe(false);
+    expect(canCheckVectorCoverage({ ...source, realMask: { ...realMask, defaultColor: 0 } })).toBe(false);
+    expect(canCheckVectorCoverage({ ...source, mask: { ...source.mask, vectorMaskFeather: 1 } })).toBe(false);
+    source.rawData!.channels.push({ id: -3, compression: 0, data: Uint8Array.of(255) });
+    expect(canCheckVectorCoverage(source)).toBe(false);
+  });
+
   it('verifies a compound shape with effects only when there is no active user mask', () => {
     const [path] = shape().vectorMask!.paths;
     const compound = shape({ effects: {}, vectorMask: { paths: [path, path] } });

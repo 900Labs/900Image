@@ -195,6 +195,39 @@ function gradientFixture() {
   ] });
 }
 
+function adjustmentAndEffectsFixture() {
+  const pixels = value => ({ units: 'Pixels', value });
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Adjustment base', left: 0, top: 0, opacity: 0.5,
+      imageData: imageData(4, 4, x => x < 2 ? [100, 100, 100, 128] : [255, 255, 255, 128]) },
+    { name: 'Brighten', clipping: true, opacity: 0.5,
+      adjustment: { type: 'brightness/contrast', brightness: 14, contrast: 0, useLegacy: false } },
+    { name: 'Effects base', left: 7, top: 3, imageData: solid(2, 2, [200, 30, 30]),
+      effects: {
+        dropShadow: [{ enabled: true, blendMode: 'multiply', color: { r: 0, g: 0, b: 0 },
+          opacity: 0.5, useGlobalLight: false, angle: 90, distance: pixels(3), size: pixels(0), choke: pixels(0) }],
+        stroke: [{ enabled: true, blendMode: 'normal', fillType: 'color', position: 'outside',
+          color: { r: 255, g: 255, b: 255 }, opacity: 1, size: pixels(1) }],
+      } },
+  ] });
+}
+
+function rasterTextFixture() {
+  const reference = [[255, 255, 255], [248, 233, 236], [230, 170, 184], [216, 107, 134], [200, 0, 70]];
+  const glyph = imageData(5, 1, x => [200, 0, 70, [0, 34, 119, 187, 255][x]]);
+  return writePsdBuffer({
+    width: 5, height: 2,
+    // Both rows use the same glyph. One stale pixel disqualifies the entire second row.
+    imageData: imageData(5, 2, (x, y) => y === 1 && x === 4 ? [199, 0, 70] : reference[x]),
+    imageResources: { versionInfo: { hasRealMergedData: true, writerName: '', readerName: '', fileVersion: 1 } },
+    children: [
+      { name: 'Text backing', imageData: solid(5, 2, [255, 255, 255]) },
+      { name: 'Verified glyph', text: { text: 'A' }, imageData: glyph },
+      { name: 'Stale reference', top: 1, text: { text: 'B' }, imageData: glyph },
+    ],
+  });
+}
+
 function tooDeepFixture() {
   let layer = { name: 'Leaf', imageData: solid(1, 1, [255, 0, 0]) };
   for (let depth = 1; depth <= 22; depth++) layer = { name: 'Group ' + depth, children: [layer] };
@@ -450,7 +483,7 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         'Translucent multiply base', 'Half opacity clipped',
       ], [[5, 5, [100, 0, 0, 128], 'multiply preserves base alpha', 3]],
       [], ['Half opacity clipped']);
-      const checkAdvanced = async (fixtureName, buffer, layerNames, version, samples, checkState) => {
+      const checkAdvanced = async (fixtureName, buffer, layerNames, version, samples, checkState, checkPixels = () => {}) => {
         await pick('Open', { name: `${fixtureName}.psd`, mimeType: psdMimeType, buffer });
         await page.getByText(layerNames[0], { exact: true }).waitFor();
         const original = await save();
@@ -463,6 +496,7 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
           assert(actual.every((value, i) => Math.abs(value - expected[i]) <= tolerance),
             `${fixtureName}: ${label}: got ${actual}, expected ${expected}`);
         }
+        await checkPixels(exported, original);
         await top('New').click();
         await button('Create', dialog).click();
         await page.getByText(layerNames[0], { exact: true }).waitFor({ state: 'hidden' });
@@ -534,7 +568,47 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         assert.equal(project.layers[3].clipped, true);
         assert.equal(project.layers[3].visible, true);
       });
-      console.log(`${name}: clipped and vector PSD pixels and editable project reload passed`);
+      await checkAdvanced('adjustment-effects', adjustmentAndEffectsFixture(), [
+        'Adjustment base', 'Brighten', 'Effects base / Shadow', 'Effects base / Stroke', 'Effects base',
+      ], 3, [
+        [2, 1, [255, 255, 255, 64], 'white and partial base alpha preserved', 2],
+        [5, 1, [0, 0, 0, 0], 'outside all paint'],
+        [6, 3, [255, 255, 255, 255], 'outside solid stroke'],
+        [7, 3, [200, 30, 30, 255], 'base over its effects'],
+        [7, 6, [0, 0, 0, 128], 'shadow shifted down by three pixels', 2],
+      ], async project => {
+        const [base, adjustment, shadow, stroke, effectBase] = project.layers;
+        assert(base.opacity > 0.49 && base.opacity < 0.51);
+        assert(adjustment.opacity > 0.49 && adjustment.opacity < 0.51);
+        assert.equal(adjustment.clipped, true);
+        assert.equal(adjustment.maskEnabled, false);
+        assert.equal(shadow.blendMode, 'multiply');
+        assert.equal(stroke.blendMode, 'normal');
+        assert([base, adjustment, shadow, stroke, effectBase].every(layer => layer.visible));
+      }, async (image, project) => {
+        const gray = pixelAt(image, 0, 1);
+        const basePixel = pixelAt(await decodePng(page, project.layers[0].dataUrl), 0, 1);
+        const overlayPixel = pixelAt(await decodePng(page, project.layers[1].dataUrl), 0, 1);
+        assert.equal(overlayPixel[3], 255, 'adjustment overlay must not apply base alpha twice');
+        assert(gray[0] > 100 && gray[0] < 255, `brightness must raise middle gray: ${gray}`);
+        for (let channel = 0; channel < 3; channel++) {
+          const expected = (basePixel[channel] + overlayPixel[channel]) / 2;
+          assert(Math.abs(gray[channel] - expected) <= 2,
+            `adjustment opacity must apply once: got ${gray[channel]}, expected ${expected}`);
+        }
+        assert(Math.abs(gray[3] - 64) <= 2, `base alpha and opacity applied once: ${gray}`);
+      });
+      await checkAdvanced('raster-text', rasterTextFixture(), ['Text backing', 'Verified glyph', 'Stale reference'], 1, [
+        [2, 0, [236, 165, 190, 255], 'verified partial text coverage', 2],
+        [2, 1, [229, 136, 169, 255], 'stale reference preserves source coverage', 2],
+        [4, 1, [200, 0, 70, 255], 'opaque paint is unchanged'],
+      ], async project => {
+        const glyph = await decodePng(page, project.layers[1].dataUrl);
+        const stale = await decodePng(page, project.layers[2].dataUrl);
+        assert.deepEqual([0, 1, 2, 3, 4].map(x => pixelAt(glyph, x, 0)[3]), [0, 24, 90, 155, 255]);
+        assert.deepEqual([0, 1, 2, 3, 4].map(x => pixelAt(stale, x, 0)[3]), [0, 34, 119, 187, 255]);
+      });
+      console.log(`${name}: PSD clipping, vectors, adjustments, effects, text and editable reload passed`);
     }
     await pick('Open', { name: 'nested.psd', mimeType: psdMimeType, buffer: layered });
     await page.getByRole('alert').filter({ hasText: /nested\.psd.*Compare with the original/ }).waitFor();

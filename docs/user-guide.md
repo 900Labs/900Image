@@ -10,6 +10,10 @@ Keep the original PSD. The editor uses available raster pixels first. When a sha
 
 A supported linear or reflected gradient overlay appears as a clipped pixel layer with the suffix **/ Gradient**. Hide it to compare the original paint, or change its opacity. The gradient stops are rasterized. If a standalone shape has zero fill, only the effect contributes paint. The editor keeps that paint on the shape itself.
 
+A simple Brightness/Contrast adjustment clipped directly to a paint layer can appear as a clipped copy with the adjustment’s name. Hide the copy to see the original or lower its opacity to soften the change. The copy can cover new brush marks on the layer below. Hide it before painting on the original. [Clipping requires project version 3](#clipping-layers).
+
+Supported drop shadows and solid outside strokes appear beneath the original with **/ Shadow** and **/ Stroke** in their names. Move, hide or edit these layers separately. Their pixels stay in place when you move or repaint the original. These imports have no live effect controls. Text also stays rasterized. Check lettering, soft shadows and corners against the original.
+
 The editor includes group names in layer names. Hidden groups start hidden. Active group masks combine with each base layer’s enabled mask. You can edit the combined mask. The individual masks cannot be separated again. An active group mask takes the place of a disabled child mask. Overlapping layers under a soft mask or reduced group opacity can look different from the source.
 
 Some effects, adjustments, blend modes and complex paths are unsupported. If a clip has no clear base or needs nested clipping boundaries, affected layers may start hidden. Compare the result with the original before exporting. See [examples of affected files](release/project-compatibility.md#what-the-public-files-showed).

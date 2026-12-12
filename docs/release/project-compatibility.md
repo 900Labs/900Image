@@ -1,12 +1,14 @@
 # Real projects and installed upgrades
 
-These checks cover the development build after RC2 on 12 December 2026. **Keep the original PSD.** Three of the original twelve PSDs still have maximum channel differences of 40 or more at import. The gradient design is now within five levels. One other file lacks a reliable reference. All fourteen inputs, including two JPEGs, preserved the imported result through editing, saving and reopening in Chromium and WebKit.
+These checks cover the development build after RC2 on 12 December 2026. **Keep the original PSD.** Of the nine original 8-bit PSDs with usable references, four matched exactly, four were within five levels per channel and one differed by up to 30 levels. One file lacks a reliable reference. The two 32-bit files had separate checks. All fourteen inputs, including two JPEGs, preserved the imported result through editing, saving and reopening in Chromium and WebKit.
 
 ## What changed
 
 - The editor imports simple closed RGB shapes as pixel layers when their color channels are absent. A lone shape with a confirmed merged image keeps its saved antialiasing. Files with no usable layers fall back to the merged image. An 8-bit transparency test checks for a white fringe.
 - [Live clipping](../user-guide.md#clipping-layers) preserves the base layer's coverage. Lighter Color and Darker Color compare whole pixels. Save and recovery use version 3 when a project contains clipping or either of these blend modes, including hidden layers. The published RC2 editor cannot read version 3.
 - The editor draws supported linear and reflected gradient overlays as pixels. Active group masks combine with child masks on each base. The resulting mask is editable. Separate group controls and gradient stops are unavailable.
+- A supported clipped Brightness/Contrast adjustment becomes a clipped paint layer. Simple drop shadows and solid outside strokes become separate layers behind the source. These pixels capture the effect at import time. Editing the base does not regenerate them.
+- Text edge correction requires a flat, unobstructed background and a verified match to the saved composite across the entire text rectangle. The importer keeps the original text pixels when those checks fail.
 - When editable pixels exist, the editor keeps them. A notice in all seven languages advises comparing the result with the original if the importer detects features such as clipping, vector fills, active effects or group masks. Detection is incomplete. A notice can also appear when a particular file happens to match.
 - For artwork that must look exactly like the source, compare the export with a PNG from the authoring application. Use that PNG if you can work with a single layer. Retain the source for future edits.
 
@@ -20,20 +22,29 @@ Each run opened a new browser context, imported the source, exported PNG, saved 
 | `0layers.psd`, `group.psd`, `hidden-groups.psd`, `mask-index.psd` | 1, 2, 3, 1 | Exact matches to the saved composites. |
 | Nine-layer design | 9 | At most one level per 8-bit channel differed. Chromium changed 1,505 pixels and WebKit changed 1,546 of 540,000. |
 | Eighteen-layer design | 19 | A separate gradient layer reduced the maximum channel difference from 170 to five. Of 540,000 pixels, 12,234 differed in Chromium and 12,253 in WebKit. The gradient approximation omits dithering. |
-| `masks.psd` | 19 | The reflected gradient on a zero-fill divider is visible. Shadows and strokes remain unsupported. Chromium differed at 142,792 pixels and WebKit at 142,813, by up to 65 levels. |
-| `masks2.psd` | 3 | The editor avoids applying the same shape edge twice. Differences remain around rasterized text. Chromium differed at 4,726 pixels and WebKit at 5,267, by up to 40 levels. |
-| `clipping-mask2.psd` | 9 | After importing the gradient overlay, differences fell from 202,779 pixels to 88,473 in Chromium and 92,178 in WebKit. The maximum error fell from 86 to 44. A clipped Brightness/Contrast adjustment remains unsupported. |
+| `masks.psd` | 23 | Three shadows and one stroke reduced the maximum difference from 65 to 30. Chromium differed at 38,703 pixels and WebKit at 72,592. Both had 2,223 pixels outside two levels. A heading near a shadow still differs. |
+| `masks2.psd` | 3 | The maximum difference around rasterized text fell from 40 to four. Chromium still differed at 4,726 pixels and WebKit at 5,267. |
+| `clipping-mask2.psd` | 10 | The clipped adjustment and corrected vector coverage reduced the maximum difference from 44 to two in Chromium and one in WebKit. Chromium differed at 80,310 pixels and WebKit at 84,007. Both went from 8,205 pixels outside two levels to zero. |
 | `blend-and-clipping.psd` | 13 | Recovered eight solid shapes. The file sets `hasRealMergedData` to false. Its all-white placeholder previously counted as a mismatch. A source export is needed to verify the result. |
 | `transparentbg.psd` | 1 merged | All 15,000 alpha values and the RGB values of 2,460 fully opaque pixels matched the raw 32-bit reference in both browsers. |
 | `300dpi.psd` | 3 | Previously a blank background with 4,220 incorrect pixels. Both solid shapes now import separately and all 15,000 pixels match the saved image in both browsers. |
 
 The tests used the [EXIF orientation examples](https://github.com/recurser/exif-orientation-examples/tree/219294e144531b0c01247913cb58b6f5531b5081), the [nine-layer design](https://github.com/meltingice/psd.js/blob/35c8ba457f3d046012936efd3777e3e3d61097b9/test/fixtures/example.psd), the [eighteen-layer design](https://github.com/meltingice/psd.js/blob/35c8ba457f3d046012936efd3777e3e3d61097b9/examples/images/example.psd) and [psd-tools samples](https://github.com/psd-tools/psd-tools/tree/62d8a13ead3b50e20656be9770438fdbe0763ba1/tests/psd_files). File bytes matched the Git blobs at these revisions. Third-party files stay outside this repository and CI.
 
-For the ten 8-bit PSDs, Pillow 12.3.0 read the merged pixels into PNGs. The rerun excluded the explicitly invalid white placeholder. Three files had maximum channel errors of 40 to 65, one was within five levels and another within one. For the two 32-bit files we compared the uncompressed big-endian float planes directly, using linear alpha and a 1/2.2 power transform for opaque RGB. Partially transparent RGB in those two files and color-managed appearance in other applications remain unverified. A saved composite can itself be stale.
+For the ten 8-bit PSDs, Pillow 12.3.0 read the merged pixels into PNGs. The rerun excluded the explicitly invalid white placeholder. Counts include pixels differing by just one level in a single channel. For the two 32-bit files we compared the uncompressed big-endian float planes directly, using linear alpha and a 1/2.2 power transform for opaque RGB. Partially transparent RGB in those two files and color-managed appearance in other applications remain unverified. A saved composite can itself be stale.
+
+### Additional effects and text comparisons
+
+We checked eight more files from the same psd-tools revision in both browsers. These are initial import comparisons against the saved image, separate from the 28 editing checks.
+
+- `drop-shadow-stroke-outer.psd` and `mask-fill-canvas-edge-shadow-45.psd` matched exactly, down from 1,200 and 14,308 differing pixels respectively. `text.psd` remained exact.
+- In `drop-shadow-opacity.psd` the maximum difference fell from 172 to seven in Chromium and six in WebKit. In `drop-shadow-stroke-effect.psd` 304 of 40,000 pixels still differed, with a maximum difference of 196.
+- `outside-stroke.psd` went from 224 alpha differences to 16 around the corners. `group-clips-child-stroke.psd` still differed at 284 of 3,072 pixels. Some pixels in both files differed by a full 255 levels.
+- `masks3.psd` has a group mask over a single child. Both browsers matched within one level across all 1,024 pixels. Overlapping children under a soft mask still need an independent comparison.
 
 ## Clipping and older readers
 
-The browser suite generates fixtures for nested group masks, gradient overlays, Lighter Color, Darker Color, masked siblings, offsets, hidden and missing bases, vector fills, translucent clipping and Multiply. Group mask intersections have been checked with generated files. The public examples did not provide an independent comparison for this feature. The suite checks editable masks, exported pixels, project reload, releasing the last clip by keyboard and Undo. Run `npm run test:psd -- chromium firefox webkit` after building.
+The browser suite generates fixtures for nested group masks, gradient overlays, Lighter Color, Darker Color, masked siblings, offsets, hidden and missing bases, vector fills, translucent clipping and Multiply. It also checks a clipped adjustment, strokes and shadows, and both matching and stale text composites. The suite checks editable masks, exported pixels, project reload, releasing the last clip by keyboard and Undo. Run `npm run test:psd -- chromium firefox webkit` after building.
 
 The translucent fixture exposed progressive color shifts. With alpha fixed at 128, six native PNG reloads reduced red from 199 to 187 in Linux WebKit. A separate Firefox check found that a dark channel rose from 1 to 7 over three reloads. The browser test now includes bright and dark channels and requires byte-identical layer PNGs across three consecutive save and reload cycles.
 
@@ -81,4 +92,4 @@ The `--rc2` option selects the installed version 2 workflow. CI verifies the pin
 
 ## Still open
 
-Prioritize clipped Brightness/Contrast, shadows, strokes and rasterized text. Compare overlapping soft group masks with an independently authored file and obtain a source export for `blend-and-clipping.psd`. Repeat upgrades at the intended deployment origin with real desktop shortcuts and a physical network disconnect. The Linux launch used a virtual display. Physical iOS Safari and Android Chrome, older hardware, native-speaker review and screen-reader sessions remain open. Stable promotion stays blocked.
+Check headings near shadows, stroke corners and clipped Curves and Hue/Saturation adjustments. Compare overlapping soft group masks with an independently authored file and obtain a source export for `blend-and-clipping.psd`. Repeat upgrades at the intended deployment origin with real desktop shortcuts and a physical network disconnect. The Linux launch used a virtual display. Physical iOS Safari and Android Chrome, older hardware, native-speaker review and screen-reader sessions remain open. Stable promotion stays blocked.
