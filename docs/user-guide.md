@@ -8,7 +8,11 @@ Choose **Open** or drag files onto the editor. Supported raster formats are PNG,
 
 Keep the original PSD. The editor uses available raster pixels first. When a shape has a simple closed path with a solid RGB fill, the editor can turn it into a separate pixel layer. You can paint on the result. The original path handles are unavailable. A file with no usable layers or a single vector shape with a confirmed saved image can open as one merged Background layer.
 
-The editor includes group names in layer names. Hidden groups start hidden. A flat layer stack can look different from a group with overlapping children, its own mask or reduced opacity. Some effects, adjustments, blend modes and complex paths are unsupported. If a clip has no clear base or needs nested clipping boundaries, affected layers may start hidden. Compare the result with the original before exporting. See [examples of affected files](release/project-compatibility.md#what-the-public-files-showed).
+A supported linear or reflected gradient overlay appears as a clipped pixel layer with the suffix **/ Gradient**. Hide it to compare the original paint, or change its opacity. The gradient stops are rasterized. If a standalone shape has zero fill, only the effect contributes paint. The editor keeps that paint on the shape itself.
+
+The editor includes group names in layer names. Hidden groups start hidden. Active group masks combine with each base layer’s enabled mask. You can edit the combined mask. The individual masks cannot be separated again. An active group mask takes the place of a disabled child mask. Overlapping layers under a soft mask or reduced group opacity can look different from the source.
+
+Some effects, adjustments, blend modes and complex paths are unsupported. If a clip has no clear base or needs nested clipping boundaries, affected layers may start hidden. Compare the result with the original before exporting. See [examples of affected files](release/project-compatibility.md#what-the-public-files-showed).
 
 Each imported raster image becomes a layer. Opening a PSD replaces the document. Use the layer panel to select, reorder, rename, duplicate, hide, or change the opacity of layers. Add masks and adjustment layers from the layer controls. Select a tool from the toolbar or use its shortcut below. Brush, eraser, fill, selection, text, shape, crop, and move tools act on the canvas. Clone Stamp uses Alt-click to set its source.
 
@@ -36,6 +40,10 @@ On a pixel layer, choose **Apply** to commit the preview or **Reset** to discard
 
 When an older layer already uses one of these three controls, the editor keeps its original rendering. To try the corrected controls, select that layer and choose **Update controls**. The slider values stay the same but the picture may change. Choose **Undo** to restore the previous appearance. Other layers keep their own settings.
 
+### Choosing a blend mode
+
+Select a pixel layer and open **Blend Mode**. **Lighter Color** compares the sum of red, green and blue in each pixel and keeps the color with the higher total. **Darker Color** keeps the lower total. With equal totals the upper layer wins. For a channel-by-channel comparison, choose **Lighten** or **Darken**. Opacity and masks still control how much paint appears.
+
 ### Clipping layers
 
 Put a texture or paint layer above a shape. Select the upper layer and choose **Clip to layer below**. Paint appears only where the base has visible pixels. Edit the base or its mask to change that boundary. Hiding the base hides the whole stack. Each clipped layer can still have its own mask.
@@ -48,8 +56,8 @@ Keep a copy of the original project before updating. The editor chooses the file
 
 | What the project contains | Saved version | Compatibility |
 | --- | --- | --- |
-| Any live clipping, including hidden layers | 3 | Requires a build with clipping support. RC2 cannot open it. |
-| No clipping, but a live layer uses corrected Highlights, Shadows or Vibrance at a nonzero value | 2 | Opens in RC2. RC1 cannot open it. |
+| Live clipping, Lighter Color or Darker Color, even on a hidden layer | 3 | Requires an editor with the features used in the project. RC2 cannot open it. |
+| None of the above, and a live layer uses corrected Highlights, Shadows or Vibrance at a nonzero value | 2 | Opens in RC2. RC1 cannot open it. |
 | Neither of the above | 1 | Uses the original format. |
 
 Export a flattened PNG to share the visible result with someone using an older editor. Project files retain the full pixels of hidden and clipped layers, including areas outside their visible boundaries.

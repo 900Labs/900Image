@@ -25,6 +25,7 @@ export interface ProjectLayerData {
   visible: boolean;
   blendMode: BlendMode;
   clipped?: boolean;
+  clippingPassThrough?: boolean;
   maskDataUrl?: string | null;
   maskEnabled?: boolean;
   isAdjustment?: boolean;
@@ -54,6 +55,10 @@ function readClipped(value: unknown, name: string): boolean {
   return value !== undefined && readBoolean(value, `Layer "${name}" clipping`);
 }
 
+function requiresV3Blend({ blendMode }: Pick<Layer, 'blendMode'>): boolean {
+  return blendMode === 'lighter-color' || blendMode === 'darker-color';
+}
+
 function validateClippingStack(layers: Pick<ProjectLayerData, 'name' | 'clipped' | 'isAdjustment'>[]): boolean {
   let hasImageBase = false;
   let hasClippedLayer = false;
@@ -79,13 +84,13 @@ export async function exportProject(
   validateCanvasSize(width, height, 'Project canvas');
   validateLayerCount(layers.length);
 
-  const hasClippedLayer = validateClippingStack(layers);
+  const requiresV3 = validateClippingStack(layers) || layers.some(requiresV3Blend);
   const hasUpdatedAdjustment = layers.some((layer) =>
     layer.isAdjustment && layer.adjustmentVersion === 2 && usesVersionSensitiveControls(layer.adjustmentValues),
   );
-  const version: ProjectVersion = hasClippedLayer ? 3 : hasUpdatedAdjustment ? 2 : 1;
+  const version: ProjectVersion = requiresV3 ? 3 : hasUpdatedAdjustment ? 2 : 1;
   const layerData: ProjectLayerData[] = [];
-  for (const layer of layers) {
+  for (const [index, layer] of layers.entries()) {
     const name = normalizeLayerName(layer.name);
     const adjustmentVersion = layer.isAdjustment ? readAdjustmentVersion(layer.adjustmentVersion, name) : undefined;
     validateCanvasSize(layer.width, layer.height, `Layer "${name}"`);
@@ -103,6 +108,8 @@ export async function exportProject(
       visible: layer.visible,
       blendMode: layer.blendMode,
       ...(layer.clipped ? { clipped: true } : {}),
+      ...(layer.clippingPassThrough && !layer.clipped && layers[index + 1]?.clipped
+        ? { clippingPassThrough: true } : {}),
       maskDataUrl,
       maskEnabled: layer.maskEnabled,
       isAdjustment: layer.isAdjustment,
@@ -141,6 +148,7 @@ export async function importProject(project: ProjectFile): Promise<{
     layer.visible = ld.visible;
     layer.blendMode = ld.blendMode;
     if (ld.clipped) layer.clipped = true;
+    if (ld.clippingPassThrough) layer.clippingPassThrough = true;
     layer.id = ld.id;
     layer.isAdjustment = ld.isAdjustment === true;
     layer.adjustmentValues = ld.adjustmentValues ? { ...ld.adjustmentValues } : null;
@@ -218,8 +226,11 @@ export function validateProjectFile(project: unknown): ProjectFile {
   validateLayerCount(project.layers.length);
 
   const layers = project.layers.map((layer, index) => validateProjectLayer(layer, index, version));
-  if (version === 3 && !validateClippingStack(layers)) {
-    throw new UserFacingError('Version 3 projects must contain a clipped layer.');
+  if (layers.some((layer, i) => layer.clippingPassThrough && (layer.clipped || !layers[i + 1]?.clipped))) {
+    throw new UserFacingError('Project clipping stack is invalid.');
+  }
+  if (version === 3 && !validateClippingStack(layers) && !layers.some(requiresV3Blend)) {
+    throw new UserFacingError('Version 3 projects require clipping, Lighter Color or Darker Color.');
   }
   let decodedBytes = 0;
   let effectiveAdjustmentLayers = 0;
@@ -271,6 +282,7 @@ function validateProjectLayer(layer: unknown, index: number, version: ProjectVer
   const isAdjustment = layer.isAdjustment === true;
   // Versions 1 and 2 have no clipping semantics. Preserve how earlier readers handled extra fields.
   const clipped = version === 3 && readClipped(layer.clipped, name);
+  const clippingPassThrough = version === 3 && readClipped(layer.clippingPassThrough, name);
   const adjustmentVersion = version >= 2 && isAdjustment ? readAdjustmentVersion(layer.adjustmentVersion, name) : undefined;
   if (adjustmentVersion === undefined && 'adjustmentVersion' in layer) {
     throw new UserFacingError(`Layer "${name}" adjustment version is invalid.`);
@@ -282,7 +294,7 @@ function validateProjectLayer(layer: unknown, index: number, version: ProjectVer
   const dataUrl = readProjectDataUrl(layer.dataUrl, `Layer "${name}" image`, width, height);
   const opacity = readNumberInRange(layer.opacity, `Layer "${name}" opacity`, 0, 1);
   const visible = readBoolean(layer.visible, `Layer "${name}" visibility`);
-  const blendMode = readBlendMode(layer.blendMode, `Layer "${name}" blend mode`);
+  const blendMode = readBlendMode(layer.blendMode, `Layer "${name}" blend mode`, version);
   const x = readFiniteNumber(layer.x, `Layer "${name}" x`);
   const y = readFiniteNumber(layer.y, `Layer "${name}" y`);
 
@@ -308,6 +320,7 @@ function validateProjectLayer(layer: unknown, index: number, version: ProjectVer
     visible,
     blendMode,
     ...(clipped ? { clipped: true } : {}),
+    ...(clippingPassThrough ? { clippingPassThrough: true } : {}),
     maskDataUrl,
     maskEnabled: layer.maskEnabled === true,
     isAdjustment,
@@ -429,9 +442,10 @@ function readAdjustmentValues(value: unknown, label: string): AdjustmentValues {
   };
 }
 
-function readBlendMode(value: unknown, label: string): BlendMode {
+function readBlendMode(value: unknown, label: string, version: ProjectVersion): BlendMode {
   if (typeof value === 'string' && (BLEND_MODES as readonly string[]).includes(value)) {
-    return value as BlendMode;
+    const blendMode = value as BlendMode;
+    if (version === 3 || !requiresV3Blend({ blendMode })) return blendMode;
   }
   throw new UserFacingError(`${label} is invalid.`);
 }

@@ -41,7 +41,7 @@ Modern creative software is essential infrastructure, but subscription pricing, 
 
 Download [v0.9.0-rc.2](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.2) for prerelease testing. Keep a copy of older projects before [updating adjustment controls](docs/user-guide.md#sharing-with-an-older-editor). RC1 cannot open version 2 files. Stable release remains blocked pending the [remaining validation](docs/release/0.9.0-rc.2-validation-matrix.md#checks-still-required).
 
-The development build adds [live clipping](docs/user-guide.md#clipping-layers) and imports simple solid-color PSD shapes as editable pixel layers. Projects with live clipping save as **version 3**. RC2 cannot open them. Keep an editable copy and export a PNG for people using older versions.
+The development build adds [live clipping](docs/user-guide.md#clipping-layers), Lighter Color and Darker Color. It imports supported PSD shapes and gradient overlays as pixel layers and combines nested raster masks. Projects using clipping or either new blend mode save as **version 3**. RC2 cannot open them. Keep an editable copy and export a PNG for people using older versions.
 
 [User guide](docs/user-guide.md) · [Self-hosting](docs/deployment.md) · [Roadmap](ROADMAP.md)
 
@@ -55,7 +55,7 @@ Your images never leave your browser. 900Image has no server component and makes
 
 ### Layers
 - Add, delete, duplicate, rename, and reorder layers (drag-and-drop)
-- 12 blend modes (normal, multiply, screen, overlay, darken, lighten, color-dodge, color-burn, hard-light, soft-light, difference, exclusion)
+- 14 blend modes including Lighten, Darken, Lighter Color and Darker Color
 - Per-layer opacity, visibility toggle, and blend mode
 - **Layer masks** — Select **Paint mask** and use **Hide** or **Reveal** without changing the image pixels
 - **Adjustment layers** — Edit the underlying image without changing its source pixels. [Older projects](docs/user-guide.md#adjust-light-and-color) keep their original appearance.
@@ -243,7 +243,7 @@ Designed for older hardware and low-bandwidth environments:
 
 - No virtual DOM runtime (Svelte 5 compiles to direct DOM updates)
 - Canvas 2D API (works on any GPU/driver, no WebGL required)
-- The main editor script is about 111 kB gzipped. The optional PSD parser adds about 84 kB gzipped.
+- The main editor script is about 116 kB gzipped. The optional PSD parser adds about 84 kB gzipped.
 - Editing runs locally. The service worker caches static assets and checks for app updates.
 - Resource guardrails protect lower-memory devices:
   - Maximum canvas/layer size: 8,192px per side and 16,000,000 total pixels

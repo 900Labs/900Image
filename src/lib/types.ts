@@ -4,7 +4,9 @@ export type BlendMode =
   | 'screen'
   | 'overlay'
   | 'darken'
+  | 'darker-color'
   | 'lighten'
+  | 'lighter-color'
   | 'color-dodge'
   | 'color-burn'
   | 'hard-light'
@@ -28,6 +30,8 @@ export interface Layer {
   blendMode: BlendMode;
   /** Shares the nearest non-clipped raster layer's coverage in a contiguous stack. */
   clipped?: boolean;
+  /** External clips on a flattened pass-through group see its blended backdrop. */
+  clippingPassThrough?: boolean;
   thumbnail: string;
   revision: number;
   mask: HTMLCanvasElement | null;
@@ -83,7 +87,9 @@ export const BLEND_MODES: BlendMode[] = [
   'screen',
   'overlay',
   'darken',
+  'darker-color',
   'lighten',
+  'lighter-color',
   'color-dodge',
   'color-burn',
   'hard-light',
@@ -98,7 +104,9 @@ export const BLEND_MODE_LABELS: Record<BlendMode, string> = {
   'screen': 'Screen',
   'overlay': 'Overlay',
   'darken': 'Darken',
+  'darker-color': 'Darker Color',
   'lighten': 'Lighten',
+  'lighter-color': 'Lighter Color',
   'color-dodge': 'Color Dodge',
   'color-burn': 'Color Burn',
   'hard-light': 'Hard Light',

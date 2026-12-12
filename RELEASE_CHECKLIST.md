@@ -31,7 +31,7 @@ Repeat the [desktop and language checks](docs/release/desktop-accessibility-lang
 
 Repeat the [real-project comparisons and installed RC2 upgrade](docs/release/project-compatibility.md). Record import fidelity separately from save and reload results. Check that the old build still opens offline after an interrupted update and that the retry preserves the recovery copies.
 
-Check a version 3 project with translucent clipping and a separate raster mask. Verify Save, Load, undo, recovery, export and safe rejection in the published RC2 editor. Confirm that projects without clipping still use version 1 or 2 as appropriate.
+Check a version 3 project with translucent clipping and a separate raster mask. Verify Save, Load, undo, recovery, export and safe rejection in the published RC2 editor. Repeat with Lighter Color and Darker Color alone, including hidden layers. Expect version 3. Remove all clips and switch back to Normal. Confirm the editor chooses version 1 or 2 according to the adjustment settings.
 
 For changes to PSD loading, filtering, rendering or memory limits, use the [full-size reliability checks](docs/release/large-image-and-psd.md) to compare the worker and fallback, verify recovery and check layered exports. Record the browser, memory limit and any failures alongside the result.
 

@@ -168,7 +168,7 @@ export const fr: Record<string, string> = {
   'imageInfo.rgbaDepth': 'RGBA 32 bits',
   'imageInfo.visibleLayers': 'Calques visibles',
 
-  'toast.projectSavedV3': 'Téléchargement de la version 3 lancé. L’écrêtage dynamique nécessite un éditeur plus récent que RC2.',
+  'toast.projectSavedV3': 'Téléchargement de la version 3 lancé. Ce fichier nécessite l’éditeur mis à jour. RC2 ne peut pas l’ouvrir.',
   'toast.projectSavedV2': 'Téléchargement de la version 2 lancé. Les anciens éditeurs ne peuvent pas ouvrir les projets avec les réglages mis à jour.',
   'toast.projectSaved': 'Téléchargement du projet lancé',
   'toast.projectLoaded': 'Projet chargé avec succès',
@@ -242,7 +242,9 @@ export const fr: Record<string, string> = {
   'blend.screen': 'Superposition',
   'blend.overlay': 'Incrustation',
   'blend.darken': 'Obscurcir',
+  'blend.darker-color': 'Couleur plus foncée',
   'blend.lighten': 'Éclaircir',
+  'blend.lighter-color': 'Couleur plus claire',
   'blend.color-dodge': 'Densité couleur −',
   'blend.color-burn': 'Densité couleur +',
   'blend.hard-light': 'Lumière crue',

@@ -240,6 +240,7 @@ describe('project clipping', () => {
     const second = createLayer(2, 2, 'Second clip');
     const adjustment = createLayer(2, 2, 'Original highlights');
     const updated = createLayer(2, 2, 'Updated highlights');
+    base.clippingPassThrough = true;
     first.clipped = true;
     second.clipped = true;
     second.visible = false;
@@ -265,7 +266,7 @@ describe('project clipping', () => {
     const reopened = await importProject(fromFile);
     expect(reopened.activeLayerId).toBe(first.id);
     expect(reopened.layers.map((layer) => layer.clipped)).toEqual([undefined, true, true, undefined, undefined]);
-    expect(reopened.layers[0]).toMatchObject({ x: -1, y: 2 });
+    expect(reopened.layers[0]).toMatchObject({ x: -1, y: 2, clippingPassThrough: true });
     expect(reopened.layers[1]).toMatchObject({ x: 1, y: -2 });
     expect(reopened.layers[2].visible).toBe(false);
     expect(reopened.layers[3]).toMatchObject({ adjustmentVersion: 1, adjustmentValues: { highlights: 20 } });
@@ -289,9 +290,49 @@ describe('project clipping', () => {
     expect(() => validateProjectFile({ ...project, version: 3, layers })).toThrow('Layer "Foreground" clipping is invalid.');
   });
 
-  it('requires at least one clip in a v3 project', () => {
+  it('only stores pass-through behavior on an actual clipping base', async () => {
+    stubProjectImages();
+    const base = createLayer(2, 2);
+    base.clippingPassThrough = true;
+    const paint = createLayer(2, 2);
+    paint.blendMode = 'lighter-color';
+    const saved = await exportProject([base, paint], 2, 2, paint.id);
+    expect(saved.layers[0]).not.toHaveProperty('clippingPassThrough');
+    saved.layers[0].clippingPassThrough = true;
+    expect(() => validateProjectFile(saved)).toThrow('Project clipping stack is invalid.');
+    saved.layers[1].clipped = true;
+    expect(validateProjectFile(saved).layers[0].clippingPassThrough).toBe(true);
+    saved.layers[1].clippingPassThrough = true;
+    expect(() => validateProjectFile(saved)).toThrow('Project clipping stack is invalid.');
+  });
+
+  it('requires at least one v3 feature in a v3 project', () => {
     const project = validProject();
-    expect(() => validateProjectFile({ ...project, version: 3 })).toThrow('Version 3 projects must contain a clipped layer.');
+    expect(() => validateProjectFile({ ...project, version: 3 })).toThrow('Version 3 projects require clipping, Lighter Color or Darker Color.');
+  });
+
+  it.each(['lighter-color', 'darker-color'] as const)('preserves %s without clipping in saves and recovery', async (mode) => {
+    stubProjectImages();
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    const base = createLayer(2, 2, 'Base');
+    const paint = createLayer(2, 2, 'Paint');
+    paint.blendMode = mode;
+    paint.visible = false;
+    const saved = await exportProject([base, paint], 2, 2, paint.id);
+    expect(saved.version).toBe(3);
+    expect(saved.layers[1]).not.toHaveProperty('clipped');
+    for (const version of [1, 2]) {
+      expect(() => validateProjectFile({ ...saved, version })).toThrow('blend mode is invalid');
+    }
+    const key = 'autosave:blend';
+    expect(await saveAutosave(saved, key)).toBe(true);
+    const recovered = await loadAutosave(key, saved.savedAt);
+    expect(recovered).toEqual(await loadProjectFile(new File([JSON.stringify(saved)], 'project.json')));
+    const reopened = await importProject(recovered!);
+    expect(reopened.layers[1]).toMatchObject({ blendMode: mode, visible: false });
+    reopened.layers[1].blendMode = 'lighten';
+    expect((await exportProject(reopened.layers, 2, 2, paint.id)).version).toBe(1);
   });
 
   it.each([

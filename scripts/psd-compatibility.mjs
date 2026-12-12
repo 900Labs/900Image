@@ -124,6 +124,77 @@ function translucentClippingFixture(blendMode = 'normal') {
   ] });
 }
 
+function groupMasksFixture() {
+  const mask = (left, top, width, height, defaultColor, colorAt) => ({
+    left, top, defaultColor, imageData: imageData(width, height, colorAt),
+  });
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Group background', imageData: solid(12, 10, [20, 40, 100]) },
+    { name: 'Outer mask', blendMode: 'pass through',
+      mask: mask(2, 2, 6, 4, 255, x => Array(3).fill(x < 2 ? 0 : 255)), children: [
+        { name: 'Inner mask', blendMode: 'pass through',
+          mask: mask(4, 2, 3, 4, 0, () => [255, 255, 255]), children: [
+            { name: 'Masked child', left: 1, top: 1, imageData: solid(8, 6, [220, 30, 30]),
+              mask: mask(5, 2, 2, 4, 0, () => [255, 255, 255]) },
+            { name: 'Default child', left: 8, top: 2, imageData: solid(2, 2, [220, 30, 30]) },
+          ] },
+        { name: 'Outer default', left: 9, top: 4, imageData: solid(2, 2, [220, 30, 30]) },
+      ] },
+    { name: 'Disabled group', blendMode: 'pass through',
+      mask: { ...mask(0, 7, 2, 2, 0, () => [0, 0, 0]), disabled: true }, children: [
+        { name: 'Visible child', left: 0, top: 7, imageData: solid(2, 2, [0, 180, 0]) },
+      ] },
+    { name: 'Hidden group', hidden: true, blendMode: 'pass through',
+      mask: mask(3, 7, 2, 2, 255, () => [255, 255, 255]), children: [
+        { name: 'Hidden child', left: 3, top: 7, imageData: solid(2, 2, [240, 200, 0]) },
+      ] },
+  ] });
+}
+
+function colorModesFixture() {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Mode background', imageData: solid(12, 10, [200, 20, 20]) },
+    { name: 'Lighter', left: 0, top: 0, blendMode: 'lighter color',
+      imageData: solid(6, 10, [30, 100, 100]) },
+    { name: 'Darker', left: 6, top: 0, blendMode: 'darker color',
+      imageData: solid(6, 10, [30, 100, 100]) },
+  ] });
+}
+
+function backdropFixture() {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'White backdrop', imageData: solid(6, 10, [255, 255, 255]) },
+    { name: 'Pass', blendMode: 'pass through', children: [
+      { name: 'Red', blendMode: 'exclusion', imageData: solid(12, 10, [255, 0, 0]) },
+    ] },
+    { name: 'Green', clipping: true, blendMode: 'lighter color', imageData: solid(12, 5, [0, 255, 0]) },
+    { name: 'Second pass', blendMode: 'pass through', children: [
+      { name: 'Red', top: 7, blendMode: 'exclusion', imageData: solid(5, 3, [255, 0, 0]) },
+    ] },
+    { name: 'Normal paint', top: 7, clipping: true, imageData: solid(5, 3, [0, 255, 0]) },
+    { name: 'Hidden clip', top: 7, clipping: true, hidden: true, blendMode: 'lighter color',
+      imageData: solid(5, 3, [255, 255, 255]) },
+  ] });
+}
+
+function gradientFixture() {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Gradient background', imageData: solid(12, 10, [20, 40, 100]) },
+    { name: 'Gradient base', left: 2, top: 2, opacity: 0.75, imageData: solid(8, 6, [180, 30, 30]),
+      effects: { gradientOverlay: [{ enabled: true, blendMode: 'normal', opacity: 1, align: true,
+        reverse: false, scale: 1, type: 'linear', angle: 0,
+        gradient: { name: 'Red to blue', type: 'solid', smoothness: 1, colorStops: [
+          { location: 0.25, midpoint: 0.5, color: { r: 255, g: 0, b: 0 } },
+          { location: 0.75, midpoint: 0.5, color: { r: 0, g: 0, b: 255 } },
+        ], opacityStops: [
+          { location: 0, midpoint: 0.5, opacity: 1 }, { location: 1, midpoint: 0.5, opacity: 1 },
+        ] },
+      }] } },
+    { name: 'Gradient existing clip', left: 2, top: 2, opacity: 0.5, clipping: true,
+      imageData: solid(8, 6, [0, 180, 0]) },
+  ] });
+}
+
 function tooDeepFixture() {
   let layer = { name: 'Leaf', imageData: solid(1, 1, [255, 0, 0]) };
   for (let depth = 1; depth <= 22; depth++) layer = { name: 'Group ' + depth, children: [layer] };
@@ -379,6 +450,90 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         'Translucent multiply base', 'Half opacity clipped',
       ], [[5, 5, [100, 0, 0, 128], 'multiply preserves base alpha', 3]],
       [], ['Half opacity clipped']);
+      const checkAdvanced = async (fixtureName, buffer, layerNames, version, samples, checkState) => {
+        await pick('Open', { name: `${fixtureName}.psd`, mimeType: psdMimeType, buffer });
+        await page.getByText(layerNames[0], { exact: true }).waitFor();
+        const original = await save();
+        assert.equal(original.version, version, `${fixtureName}: project version`);
+        assert.deepEqual(original.layers.map(layer => layer.name), layerNames);
+        await checkState(original);
+        const exported = await decodePng(page, await exportPng());
+        for (const [x, y, expected, label, tolerance = 0] of samples) {
+          const actual = pixelAt(exported, x, y);
+          assert(actual.every((value, i) => Math.abs(value - expected[i]) <= tolerance),
+            `${fixtureName}: ${label}: got ${actual}, expected ${expected}`);
+        }
+        await top('New').click();
+        await button('Create', dialog).click();
+        await page.getByText(layerNames[0], { exact: true }).waitFor({ state: 'hidden' });
+        await pick('Load', { name: `${fixtureName}.json`, mimeType: 'application/json',
+          buffer: Buffer.from(JSON.stringify(original)) });
+        await page.getByText(layerNames[0], { exact: true }).waitFor();
+        const reloaded = await save();
+        assert.equal(reloaded.version, version);
+        assert.equal(reloaded.layers.length, original.layers.length);
+        for (let i = 0; i < original.layers.length; i++) {
+          const { dataUrl, maskDataUrl, ...metadata } = reloaded.layers[i];
+          const { dataUrl: pixels, maskDataUrl: mask, ...expectedMetadata } = original.layers[i];
+          assert.deepEqual(metadata, expectedMetadata, `${fixtureName}: layer ${i} metadata`);
+          for (const [actual, expected] of [[dataUrl, pixels], [maskDataUrl, mask]]) {
+            if (actual === expected) continue;
+            assert(actual && expected, `${fixtureName}: layer ${i} missing image`);
+            assert.deepEqual(await decodePng(page, actual), await decodePng(page, expected),
+              `${fixtureName}: layer ${i} pixels`);
+          }
+        }
+        await checkState(reloaded);
+        assert.deepEqual(await decodePng(page, await exportPng()), exported, `${fixtureName}: reload composite`);
+      };
+      await checkAdvanced('group-masks', groupMasksFixture(), [
+        'Group background', 'Outer mask/Inner mask/Masked child', 'Outer mask/Inner mask/Default child',
+        'Outer mask/Outer default', 'Disabled group/Visible child', 'Hidden group/Hidden child',
+      ], 1, [
+        [2, 3, blue, 'outer black mask'], [4, 3, blue, 'child mask excludes inner mask'],
+        [5, 3, [220, 30, 30, 255], 'own and both parent masks overlap'],
+        [7, 3, blue, 'inner default is black'], [8, 2, blue, 'nested default fill is black'],
+        [9, 4, [220, 30, 30, 255], 'outer default fill is white'],
+        [0, 7, [0, 180, 0, 255], 'disabled group mask'], [3, 7, blue, 'hidden group'],
+      ], async project => {
+        const child = project.layers[1];
+        assert.equal(child.maskEnabled, true, 'combined child mask enabled');
+        assert.equal(project.layers[5].visible, false, 'hidden parent hides child');
+        const mask = await decodePng(page, child.maskDataUrl);
+        for (const [x, y, alpha] of [[1, 2, 0], [3, 2, 0], [4, 2, 255], [6, 2, 0]]) {
+          assert.equal(pixelAt(mask, x, y)[3], alpha, `group mask at ${x},${y}`);
+        }
+      });
+      await checkAdvanced('color-modes', colorModesFixture(), ['Mode background', 'Lighter', 'Darker'], 3, [
+        [2, 4, [200, 20, 20, 255], 'lighter selects whole backdrop color'],
+        [8, 4, [30, 100, 100, 255], 'darker selects whole source color'],
+      ], async project => {
+        assert.equal(project.layers[1].blendMode, 'lighter-color');
+        assert.equal(project.layers[2].blendMode, 'darker-color');
+      });
+      await checkAdvanced('blend-backdrop', backdropFixture(), [
+        'White backdrop', 'Pass/Red', 'Green', 'Second pass/Red', 'Normal paint', 'Hidden clip',
+      ], 3, [
+        [2, 1, [0, 255, 255, 255], 'lighter compares against cyan after exclusion'],
+        [8, 1, [0, 255, 0, 255], 'equal totals select the clipped source'],
+        [8, 8, [255, 0, 0, 255], 'uncovered base retains its color'],
+        [2, 8, [0, 255, 0, 255], 'pass-through stays active with a hidden color clip'],
+      ], async project => {
+        assert.equal(project.layers[1].clippingPassThrough, true);
+        assert.equal(project.layers[2].clipped, true);
+      });
+      await checkAdvanced('gradient-overlay', gradientFixture(), [
+        'Gradient background', 'Gradient base', 'Gradient existing clip', 'Gradient base / Gradient',
+      ], 3, [
+        [0, 0, blue, 'outside base'],
+        [2, 4, [196, 10, 25, 255], 'gradient left over clipped stack', 4],
+        [9, 4, [5, 10, 216, 255], 'gradient right over clipped stack', 4],
+      ], async project => {
+        assert(project.layers[1].opacity > 0.74 && project.layers[1].opacity < 0.76);
+        assert.equal(project.layers[2].clipped, true);
+        assert.equal(project.layers[3].clipped, true);
+        assert.equal(project.layers[3].visible, true);
+      });
       console.log(`${name}: clipped and vector PSD pixels and editable project reload passed`);
     }
     await pick('Open', { name: 'nested.psd', mimeType: psdMimeType, buffer: layered });

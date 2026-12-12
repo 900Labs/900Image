@@ -168,7 +168,7 @@ export const hi: Record<string, string> = {
   'imageInfo.rgbaDepth': '32-बिट RGBA',
   'imageInfo.visibleLayers': 'दिख रही परतें',
 
-  'toast.projectSavedV3': 'संस्करण 3 का डाउनलोड शुरू हुआ। लाइव क्लिपिंग के लिए RC2 से नया संपादक चाहिए।',
+  'toast.projectSavedV3': 'संस्करण 3 का डाउनलोड शुरू हुआ। इस फ़ाइल के लिए अपडेट किया गया संपादक चाहिए। RC2 इसे नहीं खोल सकता।',
   'toast.projectSavedV2': 'संस्करण 2 का डाउनलोड शुरू हुआ। अपडेट किए गए नियंत्रणों वाले प्रोजेक्ट पुराने संपादकों में नहीं खुलते।',
   'toast.projectSaved': 'प्रोजेक्ट डाउनलोड शुरू हुआ',
   'toast.projectLoaded': 'परियोजना सफलतापूर्वक लोड हुई',
@@ -242,7 +242,9 @@ export const hi: Record<string, string> = {
   'blend.screen': 'स्क्रीन',
   'blend.overlay': 'ओवरले',
   'blend.darken': 'गहरा करें',
+  'blend.darker-color': 'अधिक गहरा रंग',
   'blend.lighten': 'हल्का करें',
+  'blend.lighter-color': 'अधिक हल्का रंग',
   'blend.color-dodge': 'कलर डॉज',
   'blend.color-burn': 'कलर बर्न',
   'blend.hard-light': 'कठोर रोशनी',
