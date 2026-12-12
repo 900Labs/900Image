@@ -26,7 +26,7 @@ function bounds(width: number, height: number, x = 0, y = 0): Rect {
 
 function render(
   plan: PsdEffectPlan, sourceWidth: number, sourceHeight: number,
-  sourceAlpha: readonly number[], mask?: readonly number[], maskEnabled = true,
+  sourceAlpha: readonly number[], mask?: readonly number[], maskEnabled = true, opacity = 1,
 ) {
   function getImageData(alphas: readonly number[]) {
     return vi.fn((x: number, y: number, width: number, height: number) => {
@@ -42,7 +42,7 @@ function render(
   const sourceRead = getImageData(sourceAlpha);
   const maskRead = mask && getImageData(mask);
   const layer = {
-    width: sourceWidth, height: sourceHeight,
+    width: sourceWidth, height: sourceHeight, opacity,
     ctx: { getImageData: sourceRead }, mask: mask && {}, maskCtx: { getImageData: maskRead }, maskEnabled,
   } as unknown as Layer;
   const rgba = new Uint8ClampedArray(plan.width * plan.height * 4);
@@ -170,6 +170,17 @@ describe('PSD shadow and outside stroke', () => {
     expect(result.at(20, -5)).toEqual(result.at(-5, 20));
   });
 
+  it('conservatively bounds a thin soft shadow and returns zero outside its footprint', () => {
+    const [plan] = planPsdEffects({
+      effects: { dropShadow: [shadow({ size: px(100), distance: px(2) })] },
+    }, bounds(811, 133, -107, -31));
+    expect(plan.maxAlphaIn?.(bounds(250, 39, 194, 188))).toBe(4);
+    expect(plan.maxAlphaIn?.(bounds(20, 10, 0, 60))).toBeGreaterThan(200);
+    expect(plan.maxAlphaIn?.(bounds(5, 5, 1000, 1000))).toBe(0);
+    const [hard] = planPsdEffects({ effects: { dropShadow: [shadow()] } }, bounds(4, 4));
+    expect(hard.maxAlphaIn).toBeUndefined();
+  });
+
   it('paints a circular one-pixel outside outline without painting the source interior', () => {
     const [plan] = planPsdEffects({ effects: { stroke: [stroke()] } }, bounds(1, 1, 3, 4));
     expect(plan).toMatchObject({ x: 2, y: 3, width: 3, height: 3, blendMode: 'normal', suffix: ' / Stroke' });
@@ -178,7 +189,29 @@ describe('PSD shadow and outside stroke', () => {
     expect(result.at(3, 3)).toEqual([25, 125, 225, 128]);
     expect(result.at(3, 5)).toEqual([25, 125, 225, 128]);
     expect(result.at(4, 4)).toEqual([25, 125, 225, 128]);
-    expect(result.at(2, 3)[3]).toBe(0);
+    expect(result.at(2, 3)[3]).toBe(44);
+    expect(result.at(2, 5)[3]).toBe(44);
+  });
+
+  it('fills only the missing coverage under a semitransparent edge', () => {
+    const [plan] = planPsdEffects({ effects: { stroke: [stroke()] } }, bounds(2, 1));
+    const result = render(plan, 2, 1, [128, 255]);
+    expect(result.at(-1, 0)[3]).toBe(128);
+    expect(result.at(0, 0)[3]).toBe(255);
+    expect(result.at(1, 0)[3]).toBe(0);
+  });
+
+  it('retains the hard outline when antialiasing would exceed the stroke work limit', () => {
+    const [plan] = planPsdEffects({ effects: { stroke: [stroke({ size: px(10) })] } }, bounds(1000, 1000));
+    expect(plan.workPixels).toBe(1020 * 1020 * 23);
+  });
+
+  it('keeps the expanded edge at the effective layer opacity when composited', () => {
+    const [plan] = planPsdEffects({ effects: { stroke: [stroke()] } }, bounds(2, 1));
+    const result = render(plan, 2, 1, [128, 255], undefined, true, 0.5);
+    const baseAlpha = 128 / 255 * 0.5;
+    const outlineAlpha = result.at(0, 0)[3] / 255 * 0.5;
+    expect(baseAlpha + outlineAlpha * (1 - baseAlpha)).toBeCloseTo(0.5, 2);
   });
 
   it('returns enabled effects in bottom-to-top order with strokes nearest the base', () => {

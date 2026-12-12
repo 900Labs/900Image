@@ -212,6 +212,34 @@ function adjustmentAndEffectsFixture() {
   ] });
 }
 
+function overlapMaskFixture() {
+  return writePsdBuffer({ width: 10, height: 5, children: [
+    { name: 'Soft group', blendMode: 'pass through',
+      mask: { left: 2, top: 1, defaultColor: 255, imageData: solid(6, 3, [128, 128, 128]) },
+      children: [
+        { name: 'Red', left: 1, top: 0, imageData: solid(8, 5, [255, 0, 0]) },
+        { name: 'Green', left: 3, top: 1, imageData: solid(5, 3, [0, 255, 0]),
+          mask: { left: 3, top: 1, imageData: solid(5, 3, [128, 128, 128]) } },
+        { name: 'Blue', left: 4, top: 2, imageData: solid(3, 1, [0, 0, 255, 128]) },
+        { name: 'Cover', left: 6, top: 2, imageData: solid(1, 1, [255, 255, 255]) },
+      ] },
+  ] });
+}
+
+function curvesAndHueFixture() {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Curve base', left: 0, top: 0, opacity: 0.5,
+      imageData: imageData(4, 4, x => [40, 80, 120, x === 0 ? 255 : 128]) },
+    { name: 'Invert curve', clipping: true,
+      adjustment: { type: 'curves', rgb: [{ input: 0, output: 255 }, { input: 255, output: 0 }] } },
+    { name: 'Hue base', left: 7, top: 0, opacity: 0.5,
+      imageData: solid(4, 4, [255, 0, 0, 128]) },
+    { name: 'Rotate hue', clipping: true, opacity: 0.5,
+      adjustment: { type: 'hue/saturation',
+        master: { a: 0, b: 0, c: 0, d: 0, hue: 120, saturation: 0, lightness: 0 } } },
+  ] });
+}
+
 function rasterTextFixture() {
   const reference = [[255, 255, 255], [248, 233, 236], [230, 170, 184], [216, 107, 134], [200, 0, 70]];
   const glyph = imageData(5, 1, x => [200, 0, 70, [0, 34, 119, 187, 255][x]]);
@@ -538,6 +566,21 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
           assert.equal(pixelAt(mask, x, y)[3], alpha, `group mask at ${x},${y}`);
         }
       });
+      await checkAdvanced('overlapping-soft-mask', overlapMaskFixture(), [
+        'Soft group/Red', 'Soft group/Green', 'Soft group/Blue', 'Soft group/Cover',
+      ], 1, [
+        [1, 2, [255, 0, 0, 255], 'default outside group mask'],
+        [2, 2, [255, 0, 0, 128], 'single masked layer', 1],
+        [3, 2, [127, 128, 0, 128], 'intersect child and group masks once', 3],
+        [4, 2, [63, 64, 128, 128], 'three overlapping layers', 3],
+        [6, 2, [255, 255, 255, 128], 'opaque upper paint obscures lower siblings', 1],
+      ], async project => {
+        assert(project.layers.every(layer => layer.maskEnabled && !layer.clipped));
+        const bottom = project.layers[0];
+        const mask = await decodePng(page, bottom.maskDataUrl);
+        assert.equal(pixelAt(mask, 5, 2)[3], 0);
+        assert.deepEqual(pixelAt(await decodePng(page, bottom.dataUrl), 5, 2), [255, 0, 0, 255]);
+      });
       await checkAdvanced('color-modes', colorModesFixture(), ['Mode background', 'Lighter', 'Darker'], 3, [
         [2, 4, [200, 20, 20, 255], 'lighter selects whole backdrop color'],
         [8, 4, [30, 100, 100, 255], 'darker selects whole source color'],
@@ -597,6 +640,33 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
             `adjustment opacity must apply once: got ${gray[channel]}, expected ${expected}`);
         }
         assert(Math.abs(gray[3] - 64) <= 2, `base alpha and opacity applied once: ${gray}`);
+      });
+      await checkAdvanced('curves-hue-clips', curvesAndHueFixture(), [
+        'Curve base', 'Invert curve', 'Hue base', 'Rotate hue',
+      ], 3, [
+        [5, 1, [0, 0, 0, 0], 'adjustments do not paint outside their bases'],
+      ], async project => {
+        const [curveBase, curve, hueBase, hue] = project.layers;
+        assert([curveBase, curve, hueBase, hue].every(layer => layer.visible));
+        assert.equal(curve.clipped, true);
+        assert.equal(hue.clipped, true);
+        assert.equal(curve.maskEnabled, false);
+        assert.equal(hue.maskEnabled, false);
+        for (const layer of [curveBase, hueBase, hue]) {
+          assert(layer.opacity > 0.49 && layer.opacity < 0.51, `${layer.name} opacity`);
+        }
+        assert.deepEqual(pixelAt(await decodePng(page, curve.dataUrl), 0, 1), [215, 175, 135, 255]);
+        assert.deepEqual(pixelAt(await decodePng(page, hue.dataUrl), 0, 1), [0, 255, 0, 255]);
+      }, exported => {
+        // Compare translucent colors in the premultiplied byte space used by
+        // canvas. At alpha 64 one stored step spans four straight RGB levels.
+        for (const [x, rgb] of [[1, [215, 175, 135]], [8, [127, 128, 0]]]) {
+          const pixel = pixelAt(exported, x, 1);
+          assert.equal(pixel[3], 64, 'apply base opacity and coverage exactly once');
+          const premultiply = value => Math.round(value * pixel[3] / 255);
+          assert(rgb.every((value, i) => Math.abs(premultiply(pixel[i]) - premultiply(value)) <= 1),
+            `clipped adjustment at x=${x} produced ${pixel}, expected ${rgb} at alpha 64`);
+        }
       });
       await checkAdvanced('raster-text', rasterTextFixture(), ['Text backing', 'Verified glyph', 'Stale reference'], 1, [
         [2, 0, [236, 165, 190, 255], 'verified partial text coverage', 2],

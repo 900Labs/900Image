@@ -7,13 +7,16 @@ const MODERN_MIN_CONTRAST = -50;
 const LEGACY_SLIDER_LIMIT = 100;
 const STRIP_PIXELS = 65_536;
 
-export interface PsdBrightnessPlan {
+export interface PsdAdjustmentPlan {
+  passes: number;
   draw(ctx: CanvasRenderingContext2D, base: Layer): void;
 }
 
+export type PsdAdjustmentTransfer = (pixels: Uint8ClampedArray, index: number) => void;
+
 // Approximate the RGB transfer function separately from PSD compositing. The
 // importer validates the source mask, effects, bit depth and clipping stack.
-export function planPsdBrightness(source: PsdLayer): PsdBrightnessPlan | undefined {
+export function planPsdBrightness(source: PsdLayer): PsdAdjustmentPlan | undefined {
   const adjustment = source.adjustment;
   if (adjustment?.type !== 'brightness/contrast' || !source.clipping ||
       (source.blendMode ?? 'normal') !== 'normal' || adjustment.auto || adjustment.labColorOnly) return;
@@ -42,7 +45,16 @@ export function planPsdBrightness(source: PsdLayer): PsdBrightnessPlan | undefin
   }
   if (transfer.every((output, input) => output === input)) return;
 
+  return createPsdAdjustmentPlan((data, i) => {
+    data[i] = transfer[data[i]];
+    data[i + 1] = transfer[data[i + 1]];
+    data[i + 2] = transfer[data[i + 2]];
+  });
+}
+
+export function createPsdAdjustmentPlan(transfer: PsdAdjustmentTransfer, passes = 1): PsdAdjustmentPlan {
   return {
+    passes,
     draw(ctx, base) {
       const { width, height } = base;
       const stripHeight = Math.max(1, Math.floor(STRIP_PIXELS / width));
@@ -51,9 +63,7 @@ export function planPsdBrightness(source: PsdLayer): PsdBrightnessPlan | undefin
         const { data } = pixels;
         for (let i = 0; i < data.length; i += 4) {
           if (data[i + 3] === 0) continue;
-          data[i] = transfer[data[i]];
-          data[i + 1] = transfer[data[i + 1]];
-          data[i + 2] = transfer[data[i + 2]];
+          transfer(data, i);
           // The normal clipping stack applies the base coverage to this layer.
           // Leaving the paint opaque avoids attenuating antialiased edges twice.
           data[i + 3] = 255;

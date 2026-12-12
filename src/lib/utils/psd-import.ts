@@ -2,12 +2,13 @@ import type { BlendMode, Layer, Rect } from '../types';
 import type { Layer as PsdLayer, LayerMaskData, PixelData, Psd } from 'ag-psd';
 import { BLEND_MODES } from '../types';
 import { createLayer, normalizeLayerName, updateThumbnail } from '../canvas/layer';
-import { planPsdBrightness, type PsdBrightnessPlan } from './psd-brightness';
+import { planPsdBrightness, type PsdAdjustmentPlan } from './psd-brightness';
+import { planPsdColorAdjustment } from './psd-color-adjustments';
 import { MAX_LAYER_EFFECT_WORK_PIXELS, planPsdEffects, type PsdEffectPlan } from './psd-effects';
 import { planPsdGradient, type PsdGradientPlan } from './psd-gradient';
-import { applyPsdMaskIntersection, decodeZipMask, hasSoftPsdMask, projectPsdMask } from './psd-mask';
+import { applyPsdMaskIntersection, balanceGroupMask, decodeZipMask, hasSoftPsdMask, projectPsdMask } from './psd-mask';
 import { correctPsdTextAlpha } from './psd-text';
-import { flatTextBackdrop } from './psd-text-backdrop';
+import { fitsTextShadowBudget, flatTextBackdrop } from './psd-text-backdrop';
 import { planPsdVector, type PsdVectorPlan } from './psd-vector';
 import { canCheckVectorCoverage, matchesVectorCoverage } from './psd-vector-coverage';
 import {
@@ -48,8 +49,8 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
     skipLinkedFilesData: true,
     totalMemoryLimit: LIMITS.maxDecodedDocumentBytes,
   };
-  // Keep a view of the merged bytes. A layer list can consist entirely of
-  // empty placeholders. Only decode the composite if there are no pixel layers.
+  // Keep a view of the merged bytes for the empty-layer fallback and for
+  // verifying text on a flat backing. Neither path requires eager decoding.
   const psd = readPsd(buffer, { ...options, useRawData: true });
 
   const width = psd.width;
@@ -148,17 +149,28 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
         let pixels = groupPixels.get(mask);
         if (!pixels) {
           pixels = await decodeAdditionalMask(mask);
-          if (usage.overlaps && hasSoftPsdMask(mask.source, pixels)) approximate = true;
+          if (usage.overlaps && hasSoftPsdMask(mask.source, pixels)) {
+            approximate = true;
+            if (canBalanceGroup(mask, usage.visibleLeaves)) usage.stack = [];
+          }
           groupPixels.set(mask, pixels);
         }
-        if (--usage.remaining === 0) {
-          groupPixels.delete(mask);
-          delete mask.owner.rawData;
-        }
+        if (layer.visible && layer.opacity > 0) usage.stack?.push(layer);
         projections.push(projectPsdMask(layer, mask.owner.left ?? 0, mask.owner.top ?? 0, mask.source, pixels));
       }
       if (ownMask && ownPixels) projections.push(projectPsdMask(layer, layer.x, layer.y, ownMask.source, ownPixels));
       applyPsdMaskIntersection(layer, projections);
+      for (const mask of item.inheritedMasks) {
+        const usage = groupMaskUsage.get(mask)!;
+        if (--usage.remaining !== 0) continue;
+        if (usage.stack) {
+          const projection = projectPsdMask({ x: 0, y: 0 }, mask.owner.left ?? 0, mask.owner.top ?? 0,
+            mask.source, groupPixels.get(mask)!);
+          balanceGroupMask(usage.stack, projection);
+        }
+        groupPixels.delete(mask);
+        delete mask.owner.rawData;
+      }
     } else if (ownMask && ownPixels) {
       importPsdMask(layer, ownMask.source, ownPixels);
     }
@@ -208,8 +220,8 @@ function insertPsdStyles(items: ImportablePsdLayer[], layers: Layer[]) {
       updateThumbnail(paint);
       return paint;
     });
-    if (item.brightness) {
-      const { name, plan, opacity, visible } = item.brightness;
+    if (item.adjustment) {
+      const { name, plan, opacity, visible } = item.adjustment;
       const paint = createLayer(base.width, base.height, name, base.x, base.y);
       plan.draw(paint.ctx, base);
       paint.clipped = true;
@@ -314,7 +326,7 @@ interface ImportablePsdLayer {
   source: PsdLayer;
   vector?: PsdVectorPlan;
   gradient?: PsdGradientPlan;
-  brightness?: { plan: PsdBrightnessPlan; name: string; opacity: number; visible: boolean };
+  adjustment?: { plan: PsdAdjustmentPlan; name: string; opacity: number; visible: boolean };
   effects?: PsdEffectPlan[];
   textBacking?: number;
   clipped: boolean;
@@ -336,6 +348,20 @@ interface GroupMaskUsage {
   remaining: number;
   visibleLeaves: ImportablePsdLayer[];
   overlaps: boolean;
+  stack?: Layer[];
+}
+
+function canBalanceGroup(mask: PsdRasterMask, siblings: ImportablePsdLayer[]): boolean {
+  const { owner, source } = mask;
+  // A single, shared 8-bit mask over direct source-over children. Independent
+  // blend stacks or nested groups need their own compositing boundaries.
+  return owner.rawData?.bitsPerChannel === 8 && !owner.clipping && (owner.opacity ?? 1) === 1 &&
+    (owner.fillOpacity ?? 1) === 1 && (!owner.blendMode || ['normal', 'pass through'].includes(owner.blendMode)) &&
+    (source.userMaskDensity ?? 1) === 1 && !source.userMaskFeather &&
+    (source.defaultColor === undefined || source.defaultColor === 0 || source.defaultColor === 255) &&
+    siblings.every(item => !item.clipped && item.inheritedMasks.length === 1 &&
+      owner.children?.includes(item.source) && (item.source.blendMode ?? 'normal') === 'normal' &&
+      !item.gradient && !item.clippingPassThrough && item.layerOpacity === (item.source.opacity ?? 1));
 }
 
 export function validatePsdStructure(psd: Psd): void {
@@ -426,9 +452,9 @@ function collectPsdLayers(psd: Psd) {
         // Never attach across a skipped layer, another clip or a group boundary.
         const base = result[result.length - 1];
         if (hasBase && base && base.source === psdLayers[index - 1] && !base.source.clipping &&
-            psdLayer.adjustment?.type === 'brightness/contrast' && canPaintBrightness(psdLayer)) {
-          const plan = planPsdBrightness(psdLayer);
-          if (plan) base.brightness = { plan, name, opacity: ownOpacity, visible };
+            psdLayer.adjustment && canPaintAdjustment(psdLayer)) {
+          const plan = planPsdBrightness(psdLayer) ?? planPsdColorAdjustment(psdLayer);
+          if (plan) base.adjustment = { plan, name, opacity: ownOpacity, visible };
         }
         continue;
       }
@@ -472,8 +498,8 @@ function collectPsdLayers(psd: Psd) {
         groupMaskUsage.set(mask, usage);
       }
       usage.remaining++;
-      if (layer.visible && layer.opacity > 0 && !usage.overlaps) {
-        usage.overlaps = usage.visibleLeaves.some(other => rectanglesOverlap(layer, other));
+      if (layer.visible && layer.opacity > 0) {
+        usage.overlaps ||= usage.visibleLeaves.some(other => rectanglesOverlap(layer, other));
         usage.visibleLeaves.push(layer);
       }
     }
@@ -510,7 +536,7 @@ function collectPsdLayers(psd: Psd) {
   return { items: result, approximate: approximate || styles.approximate, groupMaskUsage };
 }
 
-function canPaintBrightness(source: PsdLayer): boolean {
+function canPaintAdjustment(source: PsdLayer): boolean {
   if (!source.clipping || source.effects && !source.effects.disabled || source.vectorMask && !source.vectorMask.disable) return false;
   for (const field of ['mask', 'realMask'] as const) {
     const mask = source[field];
@@ -545,9 +571,15 @@ function planStyles(psd: Psd, items: ImportablePsdLayer[], bytes: number) {
     const fill = layer.source.fillOpacity ?? 1;
     const area = estimatePixelBytes(layer.width, layer.height);
     const strip = Math.min(area, 256 * 1024);
-    if (layer.brightness && (!eligible || fill !== 1 || layer.clippingPassThrough || !reserve(area, strip))) {
-      layer.brightness = undefined;
-      approximate = true;
+    if (layer.adjustment) {
+      const cost = layer.width * layer.height * layer.adjustment.plan.passes;
+      if (eligible && fill === 1 && !layer.clippingPassThrough &&
+          work + cost <= MAX_LAYER_EFFECT_WORK_PIXELS && reserve(area, strip)) {
+        work += cost;
+      } else {
+        layer.adjustment = undefined;
+        approximate = true;
+      }
     }
     if (!eligible || !layer.source.effects) continue;
     if (fill === 1 || (fill === 0 && !items[index + 1]?.clipped)) {
@@ -578,19 +610,21 @@ function planTextChecks(psd: Psd, items: ImportablePsdLayer[], bytes: number, la
   if (bytes + canvasBytes + estimatePixelBytes(psd.width, psd.height) + 512 * 1024 > LIMITS.maxDecodedDocumentBytes) return;
   for (const [index, layer] of items.entries()) {
     if (!layer.source.text || !layer.visible || layer.opacity !== 1 || layer.vector || layer.mask ||
-        layer.inheritedMasks.length || layer.clipped || layer.brightness || layer.source.effects ||
+        layer.inheritedMasks.length || layer.clipped || layer.adjustment || layer.source.effects ||
         layer.source.blendMode !== 'normal' || layer.x < 0 || layer.y < 0 ||
         layer.x + layer.width > psd.width || layer.y + layer.height > psd.height) continue;
-    const overlaps = (other: ImportablePsdLayer) => other.visible && (
-      (other.opacity > 0 && rectanglesOverlap(other, layer)) ||
-      other.effects?.some(effect => rectanglesOverlap(effect, layer))
+    const overlapsPaint = (other: ImportablePsdLayer) => other.visible && rectanglesOverlap(other, layer) && (
+      other.opacity > 0 || (other.gradient && other.gradient.opacity > 0 && other.layerOpacity > 0)
     );
-    if (items.slice(index + 1).some(overlaps)) continue;
+    const above = items.slice(index + 1);
+    if (above.some(overlapsPaint)) continue;
     let backing = index - 1;
-    while (backing >= lastSkipped && !overlaps(items[backing])) backing--;
+    while (backing >= lastSkipped && !overlapsPaint(items[backing])) backing--;
     if (backing < lastSkipped) continue;
     const below = items[backing];
-    if (!below.clipped && !below.brightness && !below.gradient && !items[backing + 1]?.clipped) layer.textBacking = backing;
+    if (below.clipped || below.adjustment || below.gradient || items[backing + 1]?.clipped) continue;
+    if (!fitsTextShadowBudget([...items.slice(backing + 1, index), ...above], layer)) continue;
+    layer.textBacking = backing;
   }
 }
 

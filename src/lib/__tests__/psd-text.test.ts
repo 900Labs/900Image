@@ -1,6 +1,7 @@
 import type { PixelData } from 'ag-psd';
 import { describe, expect, it } from 'vitest';
 import { correctPsdTextAlpha } from '../utils/psd-text';
+import { fitsTextShadowBudget } from '../utils/psd-text-backdrop';
 
 const backdrop = [255, 255, 255] as const;
 const paint = [200, 0, 70] as const;
@@ -93,5 +94,40 @@ describe('Photoshop text gamma inference', () => {
     const original = [...text.data];
     expect(correctPsdTextAlpha(text, photoshopDefaultPixels(), 1, 0, backdrop)).toBe(false);
     expect([...text.data]).toEqual(original);
+  });
+});
+
+describe('PSD text near a layer style', () => {
+  const textBounds = { x: 3, y: 1, width: 5, height: 1 };
+  const nearby = { x: 0, y: 0, width: 12, height: 2, opacity: 0.18 };
+
+  it('allows one bounded shadow tail and still requires an exact merged fit', () => {
+    const tail = { ...nearby, maxAlphaIn: () => 4 };
+    expect(fitsTextShadowBudget([{ visible: true, layerOpacity: 1, effects: [tail] }], textBounds)).toBe(true);
+
+    const text = textRaster();
+    const original = [...text.data];
+    const merged = photoshopDefaultPixels();
+    // Even a single stale or shadow-altered sample must fail exact matching.
+    merged.data[10]--;
+    expect(correctPsdTextAlpha(text, merged, 0, 0, backdrop)).toBe(false);
+    expect([...text.data]).toEqual(original);
+  });
+
+  it('rejects cumulative, unverified, and strong overlapping effects', () => {
+    const effect = (alpha: number) => ({ ...nearby, maxAlphaIn: () => alpha });
+    const layer = (effects: (typeof nearby & { maxAlphaIn?: () => number })[]) => ({ visible: true, layerOpacity: 1, effects });
+    expect(fitsTextShadowBudget([layer([effect(4)]), layer([effect(4)])], textBounds)).toBe(false);
+    expect(fitsTextShadowBudget([layer([nearby])], textBounds)).toBe(false);
+    expect(fitsTextShadowBudget([layer([effect(6)])], textBounds)).toBe(false);
+    expect(fitsTextShadowBudget([layer([effect(4), effect(0)])], textBounds)).toBe(true);
+  });
+
+  it('ignores hidden, fully transparent and out-of-bounds effects', () => {
+    expect(fitsTextShadowBudget([
+      { visible: false, layerOpacity: 1, effects: [nearby] },
+      { visible: true, layerOpacity: 0, effects: [nearby] },
+      { visible: true, layerOpacity: 1, effects: [{ ...nearby, y: 2 }] },
+    ], textBounds)).toBe(true);
   });
 });

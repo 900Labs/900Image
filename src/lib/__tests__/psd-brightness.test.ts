@@ -1,13 +1,13 @@
 import type { BrightnessAdjustment, Layer as PsdLayer } from 'ag-psd';
 import { describe, expect, it, vi } from 'vitest';
 import type { Layer } from '../types';
-import { planPsdBrightness, type PsdBrightnessPlan } from '../utils/psd-brightness';
+import { planPsdBrightness, type PsdAdjustmentPlan } from '../utils/psd-brightness';
 
 function layer(adjustment: Partial<BrightnessAdjustment> = {}, options: Partial<PsdLayer> = {}): PsdLayer {
   return { clipping: true, adjustment: { type: 'brightness/contrast', ...adjustment }, ...options };
 }
 
-function render(plan: PsdBrightnessPlan, rgba: Uint8ClampedArray, width = rgba.length / 4, height = 1) {
+function render(plan: PsdAdjustmentPlan, rgba: Uint8ClampedArray, width = rgba.length / 4, height = 1) {
   const output = new Uint8ClampedArray(rgba.length);
   const getImageData = vi.fn((_x: number, y: number, w: number, h: number) => {
     return new ImageData(rgba.slice(y * width * 4, (y + h) * width * 4), w, h);

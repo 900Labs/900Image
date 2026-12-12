@@ -1,9 +1,10 @@
 import { getLayerMaskImageData, readPsd, writePsd, type Layer as PsdLayer, type LayerMaskData } from 'ag-psd';
 import { describe, expect, it } from 'vitest';
 import type { Layer } from '../types';
+import { createLayer } from '../canvas/layer';
 import { LIMITS } from '../utils/limits';
 import { importPsdFromBuffer, validatePsdStructure } from '../utils/psd-import';
-import { decodeZipMask } from '../utils/psd-mask';
+import { balanceGroupMask, decodeZipMask, projectPsdMask } from '../utils/psd-mask';
 
 describe('PSD 8-bit ZIP mask channels', () => {
   const samples = [120, 10, 250, 17, 255, 1];
@@ -126,7 +127,7 @@ describe('PSD group masks', () => {
     { soft: true, overlap: true, notice: 'approximate' },
     { soft: true, overlap: false, notice: undefined },
     { soft: false, overlap: true, notice: undefined },
-  ])('intersects layers independently and reports overlap only with soft coverage ($soft, $overlap)', async ({ soft, overlap, notice }) => {
+  ])('reports only soft overlap and preserves masks on empty paint ($soft, $overlap)', async ({ soft, overlap, notice }) => {
     const middle = soft ? 128 : 255;
     const bytes = writePsd({ width: 4, height: 1, children: [{
       name: 'Group', blendMode: 'pass through', mask: rowMask([255, middle, 0, 255]), children: [
@@ -137,6 +138,50 @@ describe('PSD group masks', () => {
     const result = await importPsdFromBuffer(bytes);
     expect(result.notice).toBe(notice);
     expect(result.layers.map(alphas)).toEqual([[255, middle], overlap ? [middle, 0] : [0, 255]]);
+  });
+});
+
+describe('shared soft group coverage', () => {
+  function member(alpha: number[], mask: number[], opacity = 1): Layer {
+    const layer = createLayer(alpha.length, 1, 'Child', -2, 1);
+    layer.opacity = opacity;
+    layer.maskCtx = createLayer(alpha.length, 1).ctx;
+    const data = pixels(alpha.length, 1);
+    alpha.forEach((value, i) => { data.data[4 * i + 3] = value; });
+    layer.ctx.putImageData(data, 0, 0);
+    const coverage = pixels(alpha.length, 1);
+    mask.forEach((value, i) => { coverage.data[i * 4 + 3] = value; });
+    layer.maskCtx.putImageData(coverage, 0, 0);
+    return layer;
+  }
+
+  function projection(values: number[]) {
+    return projectPsdMask({ x: 0, y: 0 }, -3, 0, {
+      left: 1, top: 1, positionRelativeToLayer: true,
+    }, pixels(values.length, 1, values));
+  }
+
+  it('changes only the lower mask behind overlapping paint on a partial group pixel', () => {
+    const mask = [0, 255, 128, 128, 128];
+    const bottom = member([255, 255, 255, 255, 255], mask);
+    const top = member([255, 255, 0, 255, 128], mask);
+    balanceGroupMask([bottom, top], projection(mask));
+    expect(alphas(bottom)).toEqual([0, 255, 128, 0, 85]);
+    expect(alphas(top)).toEqual(mask);
+    expect(bottom.ctx.getImageData(0, 0, 5, 1).data[15]).toBe(255);
+  });
+
+  it('tracks original transmission across three siblings, including opacity and a child mask', () => {
+    const bottom = member([255], [128]);
+    const middle = member([255], [64]);
+    const top = member([255], [128], 0.5);
+    balanceGroupMask([bottom, middle, top], projection([128]));
+    expect([bottom, middle, top].map(alphas)).toEqual([[51], [43], [128]]);
+    const alpha = [bottom, middle, top].reduce((a, layer) => {
+      const current = alphas(layer)[0] * layer.opacity / 255;
+      return current + a * (1 - current);
+    }, 0);
+    expect(alpha).toBeCloseTo(128 / 255, 2);
   });
 });
 

@@ -1,0 +1,125 @@
+import type { AdjustmentLayer, HueSaturationAdjustmentChannel, Layer as PsdLayer } from 'ag-psd';
+import { describe, expect, it, vi } from 'vitest';
+import type { Layer } from '../types';
+import type { PsdAdjustmentPlan } from '../utils/psd-brightness';
+import { planPsdColorAdjustment } from '../utils/psd-color-adjustments';
+
+function plan(adjustment: AdjustmentLayer, options: Partial<PsdLayer> = {}) {
+  return planPsdColorAdjustment({ clipping: true, adjustment, ...options });
+}
+
+function render(plan: PsdAdjustmentPlan, source: number[], width = source.length / 4, height = 1) {
+  const original = Uint8ClampedArray.from(source);
+  const output = new Uint8ClampedArray(original.length);
+  const getImageData = vi.fn((_x: number, y: number, w: number, h: number) => {
+    return new ImageData(original.slice(y * width * 4, (y + h) * width * 4), w, h);
+  });
+  const putImageData = vi.fn((pixels: ImageData, x: number, y: number) => {
+    output.set(pixels.data, (x + y * width) * 4);
+  });
+  plan.draw({ putImageData } as unknown as CanvasRenderingContext2D, { width, height, ctx: { getImageData } } as unknown as Layer);
+  return { output: [...output], getImageData, putImageData };
+}
+
+function hueChannel(overrides: Partial<HueSaturationAdjustmentChannel> = {}): HueSaturationAdjustmentChannel {
+  return { a: 0, b: 0, c: 0, d: 0, hue: 0, saturation: 0, lightness: 0, ...overrides };
+}
+
+const RED_RANGE = { a: 315, b: 345, c: 15, d: 45 };
+const BLUE_RANGE = { a: 195, b: 225, c: 255, d: 285 };
+
+describe('clipped PSD Curves transfers', () => {
+  it('uses a natural spline, constant extension, and the channel curve before the master curve', () => {
+    const curves = plan({
+      type: 'curves',
+      rgb: [{ input: 26, output: 3 }, { input: 55, output: 84 }, { input: 171, output: 170 }, { input: 255, output: 255 }],
+      blue: [{ input: 0, output: 0 }, { input: 167, output: 110 }, { input: 255, output: 166 }],
+    })!;
+    const { output } = render(curves, [24, 50, 59, 255, 113, 134, 159, 128, 64, 51, 58, 255]);
+    expect(output).toEqual([3, 72, 42, 255, 153, 159, 150, 255, 103, 74, 42, 255]);
+  });
+
+  it('honors descending authored outputs and clamps spline overshoot', () => {
+    const curves = plan({
+      type: 'curves',
+      red: [
+        { input: 49, output: 60 }, { input: 94, output: 218 }, { input: 102, output: 0 },
+        { input: 185, output: 229 }, { input: 195, output: 36 },
+      ],
+    })!;
+    const { output } = render(curves, [84, 55, 60, 255, 94, 40, 100, 255, 102, 40, 100, 255, 255, 15, 23, 255]);
+    expect(output).toEqual([255, 55, 60, 255, 218, 40, 100, 255, 0, 40, 100, 255, 36, 15, 23, 255]);
+  });
+
+  it.each([
+    [], [{ input: 127, output: 127 }], [{ input: 2, output: 2 }, { input: 1, output: 0 }],
+    [{ input: 2, output: 2 }, { input: 2, output: 0 }], [{ input: 0, output: 0 }, { input: 255, output: 256 }],
+    [{ input: 0, output: 0 }, { input: NaN, output: 0 }], Array.from({ length: 257 }, () => ({ input: 0, output: 0 })),
+  ].map(points => ({ points })))('rejects invalid curve nodes %#', ({ points }) => {
+    expect(plan({ type: 'curves', blue: points })).toBeUndefined();
+  });
+
+  it('skips neutral curves, including mutually canceling curves', () => {
+    const reverse = [{ input: 0, output: 255 }, { input: 255, output: 0 }];
+    expect(plan({ type: 'curves' })).toBeUndefined();
+    expect(plan({ type: 'curves', rgb: reverse, red: reverse, green: reverse, blue: reverse })).toBeUndefined();
+  });
+});
+
+describe('clipped PSD Hue/Saturation transfers', () => {
+  it('matches the master fixture’s hue shift and partial desaturation', () => {
+    const hue = plan({ type: 'hue/saturation', master: hueChannel({ hue: 60, saturation: -50 }) })!;
+    const { output } = render(hue, [200, 100, 50, 128, 44, 44, 44, 255, 0, 0, 0, 0]);
+    const corrected = [138, 163, 88, 255];
+    expect(output.slice(0, 4).every((value, i) => Math.abs(value - corrected[i]) <= 1)).toBe(true);
+    expect(output.slice(4)).toEqual([44, 44, 44, 255, 0, 0, 0, 0]);
+  });
+
+  it('combines the master with disjoint targeted ranges using original hue and a wrap through red', () => {
+    const hue = plan({
+      type: 'hue/saturation', master: hueChannel({ hue: 60 }),
+      reds: hueChannel({ ...RED_RANGE, hue: 120 }), blues: hueChannel({ ...BLUE_RANGE, saturation: -100 }),
+    })!;
+    expect(render(hue, [255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 255]).output).toEqual([
+      0, 255, 255, 255, 128, 128, 128, 255, 0, 255, 255, 255,
+    ]);
+  });
+
+  it('feathers target changes across the hue range boundaries', () => {
+    const hue = plan({ type: 'hue/saturation', reds: hueChannel({ ...RED_RANGE, saturation: -100 }) })!;
+    const { output } = render(hue, [255, 0, 0, 255, 255, 0, 128, 255, 0, 255, 0, 255]);
+    expect(output).toEqual([128, 128, 128, 255, 192, 63, 128, 255, 0, 255, 0, 255]);
+  });
+
+  it('applies master lightness to gray while saturation alone leaves it gray', () => {
+    const hue = plan({ type: 'hue/saturation', master: hueChannel({ lightness: 50, saturation: 100 }) })!;
+    const { output } = render(hue, [65, 65, 65, 128, 0, 0, 0, 0]);
+    expect(output).toEqual([160, 160, 160, 255, 0, 0, 0, 0]);
+  });
+
+  it('skips neutral, Colorize, overlapping or invalid targeted settings', () => {
+    expect(plan({ type: 'hue/saturation', master: hueChannel() })).toBeUndefined();
+    expect(plan({ type: 'hue/saturation', master: hueChannel({ a: 256, saturation: 50 }) })).toBeUndefined();
+    expect(plan({ type: 'hue/saturation', master: hueChannel({ hue: Infinity }) })).toBeUndefined();
+    expect(plan({ type: 'hue/saturation', reds: hueChannel({ ...RED_RANGE, saturation: -101 }) })).toBeUndefined();
+    expect(plan({ type: 'hue/saturation', reds: hueChannel({ ...RED_RANGE, a: -1, saturation: -1 }) })).toBeUndefined();
+    expect(plan({
+      type: 'hue/saturation', reds: hueChannel({ ...RED_RANGE, hue: 120 }), yellows: hueChannel({ ...RED_RANGE, hue: 10 }),
+    })).toBeUndefined();
+  });
+});
+
+it('only plans normal clipped supported adjustments, and draws bounded layer-local strips', () => {
+  const adjustment = { type: 'curves', red: [{ input: 0, output: 255 }, { input: 255, output: 0 }] } as const;
+  const source: AdjustmentLayer = { ...adjustment, red: [...adjustment.red] };
+  expect(plan(source, { clipping: false })).toBeUndefined();
+  expect(plan(source, { blendMode: 'overlay' })).toBeUndefined();
+  expect(plan({ type: 'invert' })).toBeUndefined();
+  const width = 1024;
+  const height = 66;
+  const { getImageData, putImageData } = render(plan(source)!, Array(width * height * 4).fill(0), width, height);
+  expect(getImageData.mock.calls).toEqual([[0, 0, width, 64], [0, 64, width, 2]]);
+  expect(putImageData.mock.calls.map(([image, x, y]) => [image.width, image.height, x, y])).toEqual([
+    [width, 64, 0, 0], [width, 2, 0, 64],
+  ]);
+});
