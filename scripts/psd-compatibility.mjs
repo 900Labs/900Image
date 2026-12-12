@@ -118,7 +118,7 @@ function vectorFixture() {
 
 function translucentClippingFixture(blendMode = 'normal') {
   return writePsdBuffer({ width: 12, height: 10, children: [
-    { name: `Translucent ${blendMode} base`, imageData: solid(12, 10, [200, 0, 0, 128]) },
+    { name: `Translucent ${blendMode} base`, imageData: solid(12, 10, [200, 1, 0, 128]) },
     { name: 'Half opacity clipped', clipping: true, opacity: 0.5, blendMode,
       imageData: solid(12, 10, [0, 0, 200]) },
   ] });

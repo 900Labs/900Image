@@ -33,7 +33,9 @@ For the ten 8-bit PSDs, Pillow 12.3.0 read the merged pixels into PNGs. The reru
 
 The browser suite generates separate fixtures for masked siblings, offsets, hidden and missing bases, vector fills, translucent clipping and Multiply. It checks editable masks, exported pixels, project reload, releasing the last clip by keyboard and Undo. Run `npm run test:psd -- chromium firefox webkit` after building.
 
-The translucent fixture exposed progressive color loss in Linux WebKit. With alpha fixed at 128, six consecutive native PNG reloads reduced red from 199 to 187. The test now feeds each saved project into the next reload and requires byte-identical layer PNGs across three cycles. A runtime check selects direct pixel restoration for supported RGBA PNGs on affected engines. Other PNG formats and engines without native decompression keep browser decoding.
+The translucent fixture exposed progressive color shifts. With alpha fixed at 128, six native PNG reloads reduced red from 199 to 187 in Linux WebKit. A separate Firefox check found that a dark channel rose from 1 to 7 over three reloads. The browser test now includes bright and dark channels and requires byte-identical layer PNGs across three consecutive save and reload cycles.
+
+An additional local check used a 257 × 256 test image covering all 256 alpha levels. The saved layer PNG stayed byte-identical across three cycles in each of Linux Chromium, Firefox and WebKit. A [runtime check](../architecture.md) selects direct pixel restoration for supported RGBA PNGs on affected engines. Other PNG formats and engines without native decompression keep browser decoding.
 
 The following comparisons used eleven additional [psd-tools files](https://github.com/psd-tools/psd-tools/tree/62d8a13ead3b50e20656be9770438fdbe0763ba1/tests/psd_files). These are separate from the fourteen inputs above.
 

@@ -19,13 +19,13 @@ const expected = [
 ];
 
 function chunk(type: string, data = new Uint8Array()): Uint8Array<ArrayBuffer> {
-  const content = Uint8Array.of(...new TextEncoder().encode(type), ...data);
+  const content = Uint8Array.from([...new TextEncoder().encode(type), ...data]);
   let crc = ~0;
   for (const byte of content) {
     crc ^= byte;
     for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
   }
-  return Uint8Array.of(...uint32s([data.length]), ...content, ...uint32s([~crc]));
+  return Uint8Array.from([...uint32s([data.length]), ...content, ...uint32s([~crc])]);
 }
 
 function uint32s(values: number[]): Uint8Array<ArrayBuffer> {
@@ -36,7 +36,7 @@ function uint32s(values: number[]): Uint8Array<ArrayBuffer> {
 }
 
 function pngUrl(...chunks: Uint8Array[]): string {
-  return bytesToDataUrl(Uint8Array.of(...signature, ...chunks.flatMap((part) => [...part])), 'image/png');
+  return bytesToDataUrl(Uint8Array.from([...signature, ...chunks.flatMap((part) => [...part])]), 'image/png');
 }
 
 function header({ width = 2, height = 5, depth = 8, type = 6, interlace = 0 } = {}): Uint8Array<ArrayBuffer> {
@@ -75,7 +75,7 @@ describe('project PNG pixel restoration', () => {
       header(), chunk('sBIT', Uint8Array.of(8, 8, 8, 8)), chunk('sRGB', Uint8Array.of(0)),
       chunk('gAMA', uint32s([45455])), chunk('cHRM', uint32s([31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000])),
       chunk('IDAT', compressed.subarray(0, 3)), chunk('IDAT'), chunk('IDAT', compressed.subarray(3)),
-      text, end,
+      text, chunk('deBG', new TextEncoder().encode('0123456789ABCDEF')), end,
     );
     const { ctx, putImageData } = context();
     await expect(restoreRgbaPng(ctx, url)).resolves.toBe(true);
@@ -83,6 +83,32 @@ describe('project PNG pixel restoration', () => {
     const [image, x, y] = putImageData.mock.calls[0];
     expect([x, y, image.width, image.height]).toEqual([0, 0, 2, 5]);
     expect([...image.data]).toEqual(expected);
+  });
+
+  it('keeps every saved channel and alpha pair stable on canvases that round up', async () => {
+    const scanlines = [];
+    for (let alpha = 0; alpha < 256; alpha++) {
+      scanlines.push(0);
+      for (let value = 0; value < 256; value++) {
+        const stored = Math.ceil(value * alpha / 255);
+        const saved = alpha ? Math.round(stored * 255 / alpha) : 0;
+        scanlines.push(saved, saved, saved, alpha);
+      }
+    }
+    const url = pngUrl(header({ width: 256, height: 256 }), chunk('IDAT', await deflate(scanlines)), end);
+    const { ctx, putImageData } = context();
+    ctx.canvas.width = ctx.canvas.height = 256;
+    await expect(restoreRgbaPng(ctx, url, 'rounds-up')).resolves.toBe(true);
+    const { data } = putImageData.mock.calls[0][0];
+    for (let i = 0; i < data.length; i += 4) {
+      const alpha = Math.floor(i / (256 * 4));
+      const value = (i / 4) % 256;
+      const stored = Math.ceil(value * alpha / 255);
+      if (data[i + 3] !== alpha || data[i] !== data[i + 1] || data[i] !== data[i + 2]
+        || Math.ceil(data[i] * alpha / 255) !== stored) {
+        throw new Error(`Channel ${value} at alpha ${alpha} did not survive the write`);
+      }
+    }
   });
 
   it.each([
@@ -96,6 +122,8 @@ describe('project PNG pixel restoration', () => {
     ['misplaced color chunk', pngUrl(header(), idat, chunk('sRGB', Uint8Array.of(0)), end)],
     ['incorrect CRC', pngUrl(header(), idat.map((value, i) => i === 8 ? value ^ 1 : value), end)],
     ['interrupted IDAT', pngUrl(header(), chunk('IDAT'), text, idat, end)],
+    ['misplaced Firefox metadata', pngUrl(header(), chunk('deBG', new Uint8Array(16)), idat, end)],
+    ['unexpected Firefox metadata length', pngUrl(header(), idat, chunk('deBG', Uint8Array.of(1)), end)],
     ['missing IEND', pngUrl(header(), idat)],
     ['trailing chunks', pngUrl(header(), idat, end, end)],
     ['no compressed data', pngUrl(header(), chunk('IDAT'), end)],

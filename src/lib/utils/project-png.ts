@@ -8,9 +8,11 @@ const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, value) => {
   return value;
 });
 
-// Some WebKit builds round translucent colors differently when drawing a decoded PNG.
+export type RgbaWriteMode = 'direct' | 'rounds-up';
+
+// Some browsers round translucent colors differently when drawing a decoded PNG.
 // Only this canvas-generated PNG subset can be copied directly as sRGB RGBA bytes.
-export async function restoreRgbaPng(ctx: CanvasRenderingContext2D, url: string): Promise<boolean> {
+export async function restoreRgbaPng(ctx: CanvasRenderingContext2D, url: string, mode: RgbaWriteMode = 'direct'): Promise<boolean> {
   try {
     if (typeof DecompressionStream !== 'function' || !url.startsWith(PNG_PREFIX) || url.length > LIMITS.maxProjectFileBytes) return false;
     const { width, height } = ctx.canvas;
@@ -44,10 +46,24 @@ export async function restoreRgbaPng(ctx: CanvasRenderingContext2D, url: string)
       await reader.cancel().catch(() => undefined);
     }
     if (rows !== height) return false;
+    if (mode === 'rounds-up') compensateForUpwardRounding(pixels.data);
     ctx.putImageData(pixels, 0, 0);
     return true;
   } catch {
     return false;
+  }
+}
+
+// Recover the nearest premultiplied channel from the saved PNG. On canvases
+// that round up on write, floor the inverse so the next save keeps that value.
+function compensateForUpwardRounding(data: Uint8ClampedArray): void {
+  for (let i = 0; i < data.length; i += 4) {
+    const alpha = data[i + 3];
+    if (alpha === 0 || alpha === 255) continue;
+    for (let j = i; j < i + 3; j++) {
+      const channel = Math.round(data[j] * alpha / 255);
+      data[j] = Math.floor(channel * 255 / alpha);
+    }
   }
 }
 
@@ -90,6 +106,10 @@ function readImageDataRegion(bytes: Uint8Array, width: number, height: number): 
       return length === 0 && next === bytes.length && hasCompressedData ? { start, end } : null;
     } else {
       switch (type) {
+        case 'deBG':
+          // Firefox canvas PNGs can include this metadata after the image data.
+          if (!hasCompressedData || length !== 16) return null;
+          break;
         case 'pHYs': case 'bKGD': case 'tIME': case 'tEXt': case 'zTXt': case 'iTXt':
           break;
         case 'sRGB': case 'sBIT': case 'gAMA': case 'cHRM':

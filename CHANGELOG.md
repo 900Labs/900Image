@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
 
 ### Fixed
-- Prevent gradual color loss when repeatedly opening and saving translucent PNG layers in affected WebKit builds.
+- Prevent gradual color shifts when repeatedly opening and saving translucent PNG layers in affected WebKit and Firefox builds.
 - Keep the base layer's alpha when applying clipped paint. Preserve separate masks and hide clipped content when its base is hidden or missing.
 - Open the saved composite when PSD records contain no editable raster. Preserve partially transparent colors and flag complex designs that may differ from the original in all seven languages.
 - Keep keyboard focus in dialogs and return it to the initiating control. Improve keyboard operation of Batch, layer masks, adjustments and history.

@@ -1,7 +1,7 @@
 import type { AdjustmentValues, AdjustmentVersion, BlendMode, Layer } from '../types';
 import { BLEND_MODES } from '../types';
 import { createLayer, normalizeLayerName, updateThumbnail } from '../canvas/layer';
-import { restoreRgbaPng } from './project-png';
+import { restoreRgbaPng, type RgbaWriteMode } from './project-png';
 import {
   LIMITS,
   UserFacingError,
@@ -129,12 +129,12 @@ export async function importProject(project: ProjectFile): Promise<{
 }> {
   const safeProject = validateProjectFile(project);
   const layers: Layer[] = [];
-  const preserveStraightAlpha = await needsStraightAlphaDecode();
+  const pngMode = await projectPngMode();
 
   for (const ld of safeProject.layers) {
     const layer = createLayer(ld.width, ld.height, ld.name, ld.x, ld.y);
     // Avoid holding two full decoded copies of a large layer on affected engines.
-    if (!preserveStraightAlpha || !await restoreRgbaPng(layer.ctx, ld.dataUrl)) {
+    if (pngMode === 'native' || !await restoreRgbaPng(layer.ctx, ld.dataUrl, pngMode)) {
       layer.ctx.drawImage(await loadProjectImage(ld.dataUrl), 0, 0);
     }
     layer.opacity = ld.opacity;
@@ -326,26 +326,31 @@ function canvasToPngDataUrl(canvas: HTMLCanvasElement): string {
   return canvas.toDataURL('image/png');
 }
 
-// Some canvas implementations truncate color on each PNG reload at partial
+// Some canvas implementations shift color on each PNG reload at partial
 // alpha. Probe the actual read/write path once, without relying on a user agent.
-let straightAlphaProbe: Promise<boolean> | undefined;
-function needsStraightAlphaDecode(): Promise<boolean> {
-  return straightAlphaProbe ??= probePngRoundTrip().catch(() => false);
+type PngMode = 'native' | RgbaWriteMode;
+let straightAlphaProbe: Promise<PngMode> | undefined;
+function projectPngMode(): Promise<PngMode> {
+  return straightAlphaProbe ??= probePngRoundTrip().catch(() => 'native' as const);
 }
 
-async function probePngRoundTrip(): Promise<boolean> {
-  if (typeof DecompressionStream === 'undefined') return false;
+async function probePngRoundTrip(): Promise<PngMode> {
+  if (typeof DecompressionStream === 'undefined') return 'native';
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
   const ctx = canvas.getContext('2d')!;
   const pixel = ctx.createImageData(1, 1);
-  pixel.data.set([200, 0, 0, 128]);
+  // WebKit can darken bright channels, while Firefox can lighten dark ones.
+  pixel.data.set([200, 1, 2, 128]);
   ctx.putImageData(pixel, 0, 0);
-  const red = ctx.getImageData(0, 0, 1, 1).data[0];
+  const before = ctx.getImageData(0, 0, 1, 1).data;
   const img = await loadProjectImage(canvas.toDataURL('image/png'));
   ctx.clearRect(0, 0, 1, 1);
   ctx.drawImage(img, 0, 0);
-  return ctx.getImageData(0, 0, 1, 1).data[0] !== red;
+  const after = ctx.getImageData(0, 0, 1, 1).data;
+  if (before.every((value, i) => value === after[i])) return 'native';
+  // A blue value of 2 at half alpha reads back as 3 with upward rounding.
+  return before[2] === 3 ? 'rounds-up' : 'direct';
 }
 
 function loadProjectImage(dataUrl: string): Promise<HTMLImageElement> {
