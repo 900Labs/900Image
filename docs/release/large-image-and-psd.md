@@ -30,18 +30,18 @@ Use `--browser=chrome` for the installed Chrome raster test. The PSD script also
 
 ## Measurements on 12 December 2026
 
-The production service worker had SHA-256 prefix `183791c3f175`. Each row used a fresh Linux ARM64 Playwright 1.62.0 container with two CPUs, no external network, 256 MiB of shared memory and no swap. An earlier run in installed Chrome on macOS also passed the full JPEG comparison and PSD workflow separately without a container cap.
+The production service worker had SHA-256 prefix `d76eb843c7d3`. Each row used a fresh Linux ARM64 Playwright 1.62.0 container with two CPUs, no external network, 256 MiB of shared memory and no swap. An earlier run in installed Chrome on macOS also passed the full JPEG comparison and PSD workflow separately without a container cap.
 
 | Input and browser | Memory cap | Peak in bytes | Outcome |
 | --- | ---: | ---: | --- |
 | JPEG, Chromium worker | 1536 MiB | 1,610,612,736 | Passed |
 | JPEG, Chromium fallback | 1536 MiB | 1,610,612,736 | Passed |
-| PSD, Chromium | 2048 MiB | 1,528,983,552 | Passed |
-| PSD, Firefox | 2560 MiB | 1,698,656,256 | Passed |
-| PSD, WebKit | 2560 MiB | 2,290,933,760 | Passed |
-| PSD, WebKit repeat | 2560 MiB | 2,289,979,392 | Passed |
+| PSD, Chromium | 2048 MiB | 1,372,508,160 | Passed |
+| PSD, Firefox | 2560 MiB | 1,607,651,328 | Passed |
+| PSD, WebKit | 2560 MiB | 2,302,300,160 | Passed |
+| PSD, WebKit repeat | 2560 MiB | 2,284,150,784 | Passed |
 
-The JPEG was 3,633,207 bytes. Chromium saved a 55,832,957-byte project and a 41,874,407-byte PNG in both modes. The layered PSD was 3,046,514 bytes. All rows recorded zero out-of-memory events. The first JPEG container could not open the test runner. Both fresh JPEG runs verified the runner and build hashes before starting. Both JPEG paths reached the cap, leaving little memory headroom.
+The JPEG was 3,633,207 bytes. Chromium saved a 55,832,957-byte project and a 41,874,407-byte PNG in both modes. The layered PSD was 3,046,514 bytes. All rows recorded zero out-of-memory events. Both JPEG paths reached the cap, leaving little memory headroom.
 
 The Linux cgroup counter `memory.peak` includes the browser, runner, fixture generation and cached files. These measurements cannot establish the editor's memory use alone or minimum device RAM. For comparable measurements, prepare dependencies and the build before isolating the network, start one process per container, set the memory and memory-plus-swap limits equal and record `memory.peak` and `memory.events` before exit.
 

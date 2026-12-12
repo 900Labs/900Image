@@ -62,7 +62,7 @@ The [user guide for the development build](docs/user-guide.md) covers selections
 
 900Image imports PSD files and saves editable work in its own project format. Complex files can look different from the source. Compare your first export with a reference image before making changes.
 
-The development build imports supported Brightness/Contrast, Curves and Hue/Saturation stacks as separate pixel layers with editable masks. It can also import supported outside and centered strokes. These layers capture the appearance at import time. Editing the source does not regenerate them. See the [examples and known differences](docs/release/project-compatibility.md).
+The development build turns supported PSD adjustments and effects into pixel layers. These include Curves, Hue/Saturation with Colorize, Invert, Brightness/Contrast, offset-only Exposure and solid inside, centered and outside strokes. You can edit the imported layers and masks. Changes to the original paint do not regenerate the effects. See the [examples and known differences](docs/release/project-compatibility.md).
 
 ## Data and privacy
 
@@ -72,7 +72,7 @@ The editor periodically saves [recovery copies](docs/user-guide.md#recover-a-pro
 
 ## Performance and limits
 
-The editor uses Canvas 2D and loads the PSD parser on demand. In the development build measured on 12 December 2026, the editor script was about 126 kB and the optional PSD parser was about 84 kB, both gzipped.
+The editor uses Canvas 2D and loads the PSD parser on demand. In the development build measured on 12 December 2026, the editor script was about 128 kB and the optional PSD parser was about 84 kB, both gzipped.
 
 | Resource | Limit |
 | --- | --- |

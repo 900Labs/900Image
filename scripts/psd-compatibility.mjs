@@ -270,6 +270,62 @@ function documentAdjustmentsFixture(translucent = false) {
   ] });
 }
 
+function insideStrokeAndColorizeFixture() {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Colorize gray', left: 1, top: 1, imageData: solid(3, 3, [128, 128, 128]) },
+    { name: 'Red colorize', clipping: true, adjustment: { type: 'hue/saturation',
+      master: { a: 256, b: 0, c: 100, d: 0, hue: 0, saturation: 0, lightness: 0 } } },
+    { name: 'Inside source', left: 7, top: 4, imageData: solid(4, 4, [20, 40, 100]),
+      effects: { stroke: [{ enabled: true, position: 'inside', fillType: 'color', blendMode: 'normal',
+        color: { r: 255, g: 255, b: 255 }, opacity: 1, size: { units: 'Pixels', value: 1 } }] } },
+  ] });
+}
+
+function nestedSoftMasksFixture() {
+  const soft = () => ({ left: 0, top: 0, defaultColor: 0, imageData: solid(12, 10, [128, 128, 128]) });
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'White paper', imageData: solid(12, 10, [255, 255, 255]) },
+    { name: 'Soft outer', blendMode: 'pass through', mask: soft(), children: [
+      { name: 'Outer green', left: 0, top: 1, imageData: solid(2, 4, [0, 255, 0]) },
+      { name: 'Soft inner', blendMode: 'pass through', mask: soft(), children: [
+        { name: 'Lower red', left: 2, top: 1, imageData: solid(5, 4, [255, 0, 0]) },
+        { name: 'Upper blue', left: 4, top: 1, imageData: solid(5, 4, [0, 0, 255]) },
+      ] },
+    ] },
+  ] });
+}
+
+function passThroughAdjustmentFixture() {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Group backdrop', imageData: solid(12, 10, [255, 0, 0]) },
+    { name: 'Pass group', blendMode: 'pass through', children: [
+      { name: 'Masked group invert', adjustment: { type: 'curves',
+        rgb: [{ input: 0, output: 255 }, { input: 255, output: 0 }] },
+        mask: { left: 3, top: 2, defaultColor: 0, imageData: solid(4, 4, [255, 255, 255]) } },
+      { name: 'Group foreground', left: 5, top: 2, imageData: solid(2, 4, [0, 0, 255]) },
+    ] },
+  ] });
+}
+
+function isolatedGroupFixture() {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Isolated group', blendMode: 'normal', children: [
+      { name: 'Isolated base', imageData: imageData(12, 10,
+        x => [255, 0, 0, x < 3 ? 0 : x < 6 ? 128 : 255]) },
+      { name: 'Isolated invert', adjustment: { type: 'invert' } },
+      { name: 'Isolated black', clipping: true, opacity: 0.5, imageData: solid(12, 10, [0, 0, 0]) },
+    ] },
+  ] });
+}
+
+function exposureFixture() {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Exposure gray', imageData: solid(12, 10, [76, 76, 76]) },
+    { name: 'Offset exposure', clipping: true,
+      adjustment: { type: 'exposure', exposure: 0, offset: 0.1738000065088272, gamma: 1 } },
+  ] });
+}
+
 function rasterTextFixture() {
   const reference = [[255, 255, 255], [248, 233, 236], [230, 170, 184], [216, 107, 134], [200, 0, 70]];
   const glyph = imageData(5, 1, x => [200, 0, 70, [0, 34, 119, 187, 255][x]]);
@@ -784,6 +840,94 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         assert(project.layers.every(layer => layer.visible && layer.clipped !== true));
         assert.deepEqual(pixelAt(await decodePng(page, project.layers[0].dataUrl), 1, 3), [255, 0, 0, 128]);
         assert.deepEqual(pixelAt(await decodePng(page, project.layers[1].dataUrl), 0, 0), [0, 0, 255, 255]);
+      });
+      await checkAdvanced('inside-stroke-colorize', insideStrokeAndColorizeFixture(), [
+        'Colorize gray', 'Red colorize', 'Inside source', 'Inside source / Stroke',
+      ], 3, [
+        [2, 2, [255, 1, 1, 255], 'colorize produces saturated red', 2],
+        [6, 5, [0, 0, 0, 0], 'inside stroke does not extend outside'],
+        [7, 5, [255, 255, 255, 255], 'inside stroke covers source edge'],
+        [8, 5, [20, 40, 100, 255], 'inside stroke preserves source interior'],
+      ], async project => {
+        const [gray, colorize, source, stroke] = project.layers;
+        assert([gray, colorize, source, stroke].every(layer => layer.visible));
+        assert.equal(colorize.clipped, true);
+        assert.equal(stroke.clipped, true, 'inside stroke is clipped to its paint base');
+        assert.deepEqual(pixelAt(await decodePng(page, gray.dataUrl), 1, 1), [128, 128, 128, 255]);
+        assert.deepEqual(pixelAt(await decodePng(page, source.dataUrl), 0, 1), [20, 40, 100, 255]);
+        const color = pixelAt(await decodePng(page, colorize.dataUrl), 1, 1);
+        assert(color.every((v, i) => Math.abs(v - [255, 1, 1, 255][i]) <= 2), `colorize pixels ${color}`);
+      });
+      await checkAdvanced('nested-soft-masks', nestedSoftMasksFixture(), [
+        'White paper', 'Soft outer/Outer green', 'Soft outer/Soft inner/Lower red', 'Soft outer/Soft inner/Upper blue',
+      ], 1, [
+        [0, 2, [127, 255, 127, 255], 'outer-only green at half coverage', 2],
+        [2, 2, [255, 191, 191, 255], 'inner-only red at quarter coverage', 2],
+        [4, 2, [191, 191, 255, 255], 'overlap shows blue at quarter coverage without red leak', 2],
+        [8, 2, [191, 191, 255, 255], 'inner-only blue at quarter coverage', 2],
+        [10, 2, [255, 255, 255, 255], 'outside groups remains white'],
+      ], async project => {
+        const [, green, red, blueLayer] = project.layers;
+        for (const layer of [green, red, blueLayer]) assert.equal(layer.maskEnabled, true, `${layer.name} editable mask`);
+        assert.deepEqual(pixelAt(await decodePng(page, green.dataUrl), 0, 0), [0, 255, 0, 255]);
+        assert.deepEqual(pixelAt(await decodePng(page, red.dataUrl), 0, 0), [255, 0, 0, 255]);
+        assert.deepEqual(pixelAt(await decodePng(page, blueLayer.dataUrl), 0, 0), [0, 0, 255, 255]);
+        const greenMask = await decodePng(page, green.maskDataUrl);
+        const redMask = await decodePng(page, red.maskDataUrl);
+        const blueMask = await decodePng(page, blueLayer.maskDataUrl);
+        assert(Math.abs(pixelAt(greenMask, 0, 1)[3] - 128) <= 1, 'outer mask coverage');
+        assert(Math.abs(pixelAt(redMask, 0, 1)[3] - 64) <= 1, 'nested mask coverage');
+        assert(Math.abs(pixelAt(blueMask, 0, 1)[3] - 64) <= 1, 'overlapping upper mask coverage');
+      });
+      await checkAdvanced('pass-through-adjustment', passThroughAdjustmentFixture(), [
+        'Group backdrop', 'Pass group/Masked group invert', 'Pass group/Group foreground',
+      ], 1, [
+        [1, 3, [255, 0, 0, 255], 'mask default preserves the backdrop'],
+        [3, 3, [0, 255, 255, 255], 'masked group adjustment inverts backdrop'],
+        [5, 3, [0, 0, 255, 255], 'offset foreground paints over adjustment'],
+        [8, 3, [255, 0, 0, 255], 'outside mask remains original'],
+      ], async project => {
+        const [backdrop, invert, foreground] = project.layers;
+        assert([backdrop, invert, foreground].every(layer => layer.visible && layer.clipped !== true));
+        assert.equal(invert.maskEnabled, true);
+        assert.deepEqual(pixelAt(await decodePng(page, backdrop.dataUrl), 3, 3), [255, 0, 0, 255]);
+        assert.deepEqual(pixelAt(await decodePng(page, foreground.dataUrl), 0, 0), [0, 0, 255, 255]);
+        const mask = await decodePng(page, invert.maskDataUrl);
+        assert.deepEqual([2, 3, 6, 7].map(x => pixelAt(mask, x, 3)[3]), [0, 255, 255, 0]);
+      });
+      await checkAdvanced('isolated-group', isolatedGroupFixture(), [
+        'Isolated group/Isolated base', 'Isolated group/Isolated invert', 'Isolated group/Isolated black',
+      ], 3, [
+        [1, 2, [0, 0, 0, 0], 'transparent base remains transparent'],
+        [8, 2, [0, 127, 127, 255], 'inverted opaque base under half black', 2],
+      ], async project => {
+        const [base, invert, black] = project.layers;
+        assert([base, invert, black].every(layer => layer.visible));
+        assert.equal(invert.clipped, true);
+        assert.equal(black.clipped, true);
+        assert(black.opacity > 0.49 && black.opacity < 0.51);
+        assert.deepEqual(pixelAt(await decodePng(page, base.dataUrl), 8, 2), [255, 0, 0, 255]);
+        assert.deepEqual(pixelAt(await decodePng(page, invert.dataUrl), 8, 2), [0, 255, 255, 255]);
+      }, image => {
+        const pixel = pixelAt(image, 4, 2);
+        assert.equal(pixel[3], 128, 'isolated group applies partial coverage once');
+        const premultiply = value => Math.round(value * pixel[3] / 255);
+        assert([0, 127, 127].every((value, i) => Math.abs(premultiply(pixel[i]) - premultiply(value)) <= 1),
+          `isolated group partial composite: ${pixel}`);
+      });
+      await checkAdvanced('exposure-offset', exposureFixture(), [
+        'Exposure gray', 'Offset exposure',
+      ], 3, [
+        [5, 5, [134, 134, 134, 255], 'offset-only exposure', 2],
+      ], async project => {
+        const [base, exposure] = project.layers;
+        assert(base.visible && exposure.visible);
+        assert.equal(exposure.clipped, true);
+        assert.equal(exposure.maskEnabled, false);
+        assert.deepEqual(pixelAt(await decodePng(page, base.dataUrl), 5, 5), [76, 76, 76, 255]);
+        const actual = pixelAt(await decodePng(page, exposure.dataUrl), 5, 5);
+        assert(actual.every((value, i) => Math.abs(value - [134, 134, 134, 255][i]) <= 2),
+          `offset exposure pixels: ${actual}`);
       });
       await checkAdvanced('raster-text', rasterTextFixture(), ['Text backing', 'Verified glyph', 'Stale reference'], 1, [
         [2, 0, [236, 165, 190, 255], 'verified partial text coverage', 2],

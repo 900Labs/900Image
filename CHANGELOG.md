@@ -8,8 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Import consecutive Brightness/Contrast, Curves and Hue/Saturation adjustments from 8-bit RGB PSDs as separate pixel layers with editable masks. This includes supported clips and top-level adjustments over opaque artwork.
-- Import supported drop shadows, outside strokes and centered strokes as separate pixel layers.
+- Import supported stacks of Brightness/Contrast, Curves, Hue/Saturation with Colorize, Invert and offset-only Exposure from 8-bit RGB PSDs as pixel layers with editable masks. Preserve the order of supported adjustments inside pass-through groups and above opaque artwork.
+- Keep a simple isolated group’s adjustment and following clipped paint on the same raster base.
+- Import supported drop shadows and solid inside, centered and outside strokes as separate pixel layers.
 - Import supported linear and reflected PSD gradient overlays as pixel layers and carry nested group masks onto editable layers.
 - Choose Lighter Color or Darker Color in all seven languages. Either mode requires project version 3, including on hidden layers. RC2 cannot open these projects.
 - Clip paint to the visible area of the layer beneath it. Keep clipping editable through Undo, Save, Load and offline recovery. **Clipped projects use version 3 and require a newer editor than RC2.**
@@ -20,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Improve PSD color accuracy for overlapping hue ranges and near-gray pixels at high saturation.
-- Reduce excess opacity where normal paint layers overlap under one soft PSD group mask.
+- Reduce excess opacity where normal paint layers overlap under one or more soft PSD group masks.
 - Smooth corners of outside strokes and preserve partial coverage under translucent edges.
 - Reduce color differences around rasterized text near faint shadows when the saved PSD image confirms how the text blends into a uniform background.
 - Avoid applying antialiased vector edges twice when the stored layer and mask prove that coverage is already present.
