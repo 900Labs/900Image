@@ -118,6 +118,22 @@ describe('PSD style admission and placement', () => {
       planner.mockRestore();
     }
   });
+
+  it('counts earlier effects before adding a clipped color transfer', async () => {
+    const plan = effects.planPsdEffects(styled(), { x: 0, y: 0, width: 2, height: 1 })[0];
+    const planner = vi.spyOn(effects, 'planPsdEffects').mockReturnValue([
+      { ...plan, workPixels: effects.MAX_LAYER_EFFECT_WORK_PIXELS - 1 },
+    ]);
+    try {
+      const { layers, notice } = await load([styled(), { name: 'Image', imageData: white() }, {
+        clipping: true, adjustment: { type: 'curves', rgb: [{ input: 0, output: 255 }, { input: 255, output: 0 }] },
+      }]);
+      expect(layers.map(l => l.name)).toEqual(['Card / Shadow', 'Card', 'Image']);
+      expect(notice).toBe('approximate');
+    } finally {
+      planner.mockRestore();
+    }
+  });
 });
 
 describe('flat text backing', () => {

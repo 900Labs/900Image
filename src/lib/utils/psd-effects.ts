@@ -14,11 +14,14 @@ export interface PsdEffectPlan extends Rect {
   /** Peak working bytes, excluding the existing base and retained effect canvas. */
   transientBytes: number;
   workPixels: number;
+  /** Upper bound on raster alpha over this document-space region, before effect opacity. */
+  maxAlphaIn?(rect: Rect): number;
   draw(ctx: CanvasRenderingContext2D, base: Layer): void;
 }
 
 interface StrokePlan extends PsdEffectPlan {
   radius: number;
+  antialias: boolean;
 }
 
 function isValidBounds({ x, y, width, height }: Rect): boolean {
@@ -140,6 +143,7 @@ function planShadow(
   const knockout = hideUnderBase && stroke && overlaps(bounds, stroke) ? stroke : undefined;
   const needsScratch = padding > 0 || (hideUnderBase && !knockout);
   const knockoutBytes = knockout ? strokeAlphaBytes(knockout) : 0;
+  let verticalEnvelope: Uint8Array | undefined;
   return {
     ...bounds,
     suffix: ' / Shadow',
@@ -147,6 +151,31 @@ function planShadow(
     blendMode: paint.blendMode,
     transientBytes: area * (needsScratch ? 2 : 1) + knockoutBytes + 2 * STRIP_PIXELS * 4,
     workPixels: area * (3 + 2 * radii.filter(radius => radius > 0).length) + (knockout?.workPixels ?? 0),
+    ...(padding > 0 ? {
+      maxAlphaIn(rect: Rect) {
+        if (!overlaps(bounds, rect)) return 0;
+        if (!verticalEnvelope) {
+          // Horizontal passes cannot increase a row maximum. Repeat the
+          // vertical passes with an opaque upper bound on the source rows.
+          let alpha = new Uint8Array(bounds.height);
+          let scratch = new Uint8Array(bounds.height);
+          alpha.fill(255, padding, padding + source.height);
+          for (const radius of radii) {
+            if (radius === 0) continue;
+            boxBlur(alpha, scratch, bounds.height, 1, radius);
+            [alpha, scratch] = [scratch, alpha];
+          }
+          verticalEnvelope = alpha;
+        }
+        let maximum = 0;
+        const top = Math.max(0, Math.floor(rect.y - bounds.y));
+        const bottom = Math.min(bounds.height, Math.ceil(rect.y + rect.height - bounds.y));
+        for (let y = top; y < bottom; y++) {
+          maximum = Math.max(maximum, sampleAlpha(verticalEnvelope, 1, bounds.height, 0, y - fy));
+        }
+        return Math.ceil(maximum);
+      },
+    } : {}),
     draw(ctx, base) {
       const { width, height } = bounds;
       const alpha = new Uint8Array(area);
@@ -167,7 +196,7 @@ function planShadow(
 
       // Photoshop also conceals this shadow beneath the outside stroke's
       // silhouette, even when the stroke itself is drawn at reduced opacity.
-      const strokeAlpha = knockout ? readStrokeAlpha(base, knockout, knockout.radius).expanded : undefined;
+      const strokeAlpha = knockout ? readStrokeAlpha(base, knockout).expanded : undefined;
       writeEffect(ctx, width, height, paint.rgb, (x, y, index) => {
         const opacity = fx || fy ? sampleAlpha(alpha, width, height, x - fx, y - fy) : alpha[index];
         if (knockout && strokeAlpha) {
@@ -283,39 +312,73 @@ function planStroke(effect: LayerEffectStroke, source: Rect, scale: number): Str
   };
   const { width, height } = bounds;
   const area = width * height;
-  if (!isValidBounds(bounds) || area * (radius * 2 + 1) > MAX_STROKE_WORK_PIXELS) return;
-  return {
+  const hardWork = area * (radius * 2 + 1);
+  if (!isValidBounds(bounds) || hardWork > MAX_STROKE_WORK_PIXELS) return;
+  let fringeTaps = 0;
+  for (let dy = -radius; dy <= radius; dy++) {
+    fringeTaps += 2 * (diskFringe(radius, dy) - diskCore(radius, dy));
+  }
+  const softWork = hardWork + fringeTaps * area;
+  const antialias = softWork <= MAX_STROKE_WORK_PIXELS;
+  const plan: StrokePlan = {
     ...bounds,
     radius,
+    antialias,
     suffix: ' / Stroke',
     opacity: paint.opacity,
     blendMode: paint.blendMode,
     transientBytes: strokeAlphaBytes(bounds) + 2 * STRIP_PIXELS * 4,
-    workPixels: area * (radius * 2 + 3),
+    workPixels: (antialias ? softWork : hardWork) + 2 * area,
     draw(ctx, base) {
-      const { alpha, expanded } = readStrokeAlpha(base, bounds, radius);
-      writeEffect(ctx, width, height, paint.rgb, (_x, _y, index) => expanded[index] - alpha[index]);
+      const { alpha, expanded } = readStrokeAlpha(base, plan);
+      writeEffect(ctx, width, height, paint.rgb, (_x, _y, index) => {
+        const baseAlpha = alpha[index];
+        // The source is composited above the stroke. Fill the missing share
+        // of coverage under partial edge pixels without dimming the stroke twice.
+        // The parent opacity is also applied when the paint layers are drawn.
+        // Only the effective base alpha blocks the stroke behind it.
+        return baseAlpha === 255 ? 0 : (expanded[index] - baseAlpha) * 255 / (255 - baseAlpha * base.opacity);
+      });
     },
   };
+  return plan;
 }
 
 function strokeAlphaBytes({ width, height }: Rect): number {
-  return 2 * width * height + 4 * width;
+  return 2 * width * height + 5 * width;
 }
 
-function readStrokeAlpha(base: Layer, { width, height }: Rect, radius: number) {
+function readStrokeAlpha(base: Layer, { width, height, radius, antialias }: StrokePlan) {
   const alpha = new Uint8Array(width * height);
   const expanded = new Uint8Array(width * height);
   readBaseAlpha(base, alpha, width, height, radius, radius);
-  expandDisk(alpha, expanded, width, height, radius);
+  expandDisk(alpha, expanded, width, height, radius, antialias);
   return { alpha, expanded };
 }
 
-function expandDisk(input: Uint8Array, output: Uint8Array, width: number, height: number, radius: number): void {
+function diskCore(radius: number, dy: number): number {
+  return Math.floor(Math.sqrt(radius * radius - dy * dy));
+}
+
+function diskFringe(radius: number, dy: number): number {
+  // The footprint beyond the full disk is limited to one pixel of radial reach.
+  return Math.min(radius, Math.ceil(Math.sqrt((radius + 1) ** 2 - dy * dy)) - 1);
+}
+
+function expandDisk(
+  input: Uint8Array, output: Uint8Array, width: number, height: number, radius: number, antialias: boolean,
+): void {
   // For each disk chord, a monotonic queue finds the row maximum in O(width).
   const queue = new Int32Array(width);
+  const fringe = new Uint8Array(radius + 1);
   for (let dy = -radius; dy <= radius; dy++) {
-    const halfWidth = Math.floor(Math.sqrt(radius * radius - dy * dy));
+    const halfWidth = diskCore(radius, dy);
+    const outer = antialias ? diskFringe(radius, dy) : halfWidth;
+    for (let dx = halfWidth + 1; dx <= outer; dx++) {
+      const reach = radius + 1 - Math.hypot(dx, dy);
+      // The fringe approximates the area of partial corner coverage.
+      fringe[dx] = Math.round(reach * reach * 255);
+    }
     for (let y = Math.max(0, -dy); y < Math.min(height, height - dy); y++) {
       const srcRow = y * width;
       const dstRow = (y + dy) * width;
@@ -326,8 +389,14 @@ function expandDisk(input: Uint8Array, output: Uint8Array, width: number, height
           queue[tail++] = next++;
         }
         while (queue[head] < x - halfWidth) head++;
-        const alpha = input[srcRow + queue[head]];
-        if (alpha > output[dstRow + x]) output[dstRow + x] = alpha;
+        const index = dstRow + x;
+        let alpha = Math.max(input[srcRow + queue[head]], output[index]);
+        for (let dx = halfWidth + 1; dx <= outer && alpha < 255; dx++) {
+          const right = x + dx < width ? input[srcRow + x + dx] : 0;
+          const left = x >= dx ? input[srcRow + x - dx] : 0;
+          alpha = Math.max(alpha, Math.round(Math.max(left, right) * fringe[dx] / 255));
+        }
+        output[index] = alpha;
       }
     }
   }

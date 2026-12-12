@@ -62,7 +62,7 @@ function maxSample(pixels: PixelData): number {
 }
 
 export function projectPsdMask(
-  layer: Layer, ownerX: number, ownerY: number, mask: LayerMaskData, pixels: PixelData,
+  layer: Pick<Layer, 'x' | 'y'>, ownerX: number, ownerY: number, mask: LayerMaskData, pixels: PixelData,
 ): PsdMaskProjection {
   const x = (mask.left ?? 0) + (mask.positionRelativeToLayer ? ownerX : 0) - layer.x;
   const y = (mask.top ?? 0) + (mask.positionRelativeToLayer ? ownerY : 0) - layer.y;
@@ -122,4 +122,53 @@ function applyDefaultCoverage(coverage: Float64Array, from: number, to: number, 
   if (alpha === 1) return;
   if (alpha === 0) coverage.fill(0, from, to);
   else for (let i = from; i < to; i++) coverage[i] *= alpha;
+}
+
+// For source-over siblings, the group mask should attenuate their composite
+// just once. The existing editable masks already contain group * child mask.
+// Lower their coverage where separately masked upper paint would expose too
+// much of the lower layer. Original paint and fully black/white masks stay put.
+export function balanceGroupMask(layers: Layer[], group: PsdMaskProjection): void {
+  const { pixels, x, y } = group;
+  const { width, height } = pixels;
+  if (layers.length < 2 || group.maxValue !== 255) return;
+  // Two RGBA readbacks plus one float strip, below the scratch cost of
+  // applyPsdMaskIntersection. Black and white defaults need no outside pass.
+  const rows = Math.max(1, Math.floor(65_536 / width));
+  const transmission = new Float32Array(width * Math.min(height, rows));
+  for (let row = 0; row < height; row += rows) {
+    transmission.fill(1);
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const layer = layers[i];
+      const left = Math.max(x, layer.x);
+      const top = Math.max(y + row, layer.y);
+      const w = Math.min(x + width, layer.x + layer.width) - left;
+      const h = Math.min(y + Math.min(row + rows, height), layer.y + layer.height) - top;
+      if (w <= 0 || h <= 0 || !layer.maskCtx) continue;
+      const mask = layer.maskCtx.getImageData(left - layer.x, top - layer.y, w, h);
+      const paint = layer.ctx.getImageData(left - layer.x, top - layer.y, w, h).data;
+      let changed = false;
+      for (let dy = 0; dy < h; dy++) {
+        let index = (top - y - row + dy) * width + left - x;
+        for (let dx = 0; dx < w; dx++, index++) {
+          const value = pixels.data[(row * width + index) * 4];
+          if (value === 0 || value === 255) continue;
+          const offset = (dy * w + dx) * 4 + 3;
+          const coverage = mask.data[offset];
+          const alpha = paint[offset] * layer.opacity / 255;
+          if (!coverage || !alpha) continue;
+          const through = transmission[index];
+          // With g = group coverage and t = original transmission from above,
+          // the masked stack transmits 1 - g + g*t. Preserve the desired
+          // contribution (coverage * t) through that partially opaque stack.
+          if (through < 1) {
+            mask.data[offset] = coverage * through / (1 - (value / 255) * (1 - through));
+            changed = true;
+          }
+          transmission[index] = through * (1 - alpha * coverage / value);
+        }
+      }
+      if (changed) layer.maskCtx.putImageData(mask, left - layer.x, top - layer.y);
+    }
+  }
 }

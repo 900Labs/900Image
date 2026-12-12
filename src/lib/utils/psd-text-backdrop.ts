@@ -1,4 +1,32 @@
 import type { Layer, Rect } from '../types';
+import type { PsdEffectPlan } from './psd-effects';
+
+interface TextNeighbor {
+  visible: boolean;
+  layerOpacity: number;
+  effects?: readonly Pick<PsdEffectPlan, 'x' | 'y' | 'width' | 'height' | 'opacity' | 'maxAlphaIn'>[];
+}
+
+// Recompose only where every overlapping effect is either proved empty or
+// together bounded to one output level. Round each contribution up because
+// the canvas can quantize successive draws separately.
+export function fitsTextShadowBudget(neighbors: readonly TextNeighbor[], text: Rect): boolean {
+  let bound = 0;
+  for (const neighbor of neighbors) {
+    if (!neighbor.visible || neighbor.layerOpacity <= 0) continue;
+    for (const effect of neighbor.effects ?? []) {
+      if (text.x >= effect.x + effect.width || text.x + text.width <= effect.x ||
+          text.y >= effect.y + effect.height || text.y + text.height <= effect.y) continue;
+      const alpha = effect.maxAlphaIn?.(text);
+      if (alpha === undefined || !Number.isFinite(alpha) || alpha < 0 || alpha > 255) return false;
+      const contribution = alpha * neighbor.layerOpacity * effect.opacity;
+      if (!Number.isFinite(contribution) || contribution < 0) return false;
+      bound += Math.ceil(contribution);
+      if (bound > 1) return false;
+    }
+  }
+  return true;
+}
 
 // Verify the backing independently of the merged PSD. An opaque rectangle
 // in Normal mode also rules out contributions from the layers below it.
