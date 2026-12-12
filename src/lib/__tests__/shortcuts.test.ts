@@ -3,6 +3,7 @@ import { fireEvent, render, waitFor, within } from '@testing-library/svelte';
 import App from '../../App.svelte';
 import { editor } from '../stores/editor.svelte';
 import * as storage from '../utils/storage';
+import { formatShortcut, readToolShortcuts, saveToolShortcuts } from '../utils/shortcuts';
 
 describe('editor keyboard and mobile controls', () => {
   beforeEach(() => {
@@ -12,6 +13,20 @@ describe('editor keyboard and mobile controls', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('displays the correct keyboard modifier for each platform', () => {
+    expect(formatShortcut('Ctrl+Shift+Z', 'MacIntel')).toBe('⌘⇧Z');
+    expect(formatShortcut('Ctrl++', 'MacIntel')).toBe('⌘+');
+    expect(formatShortcut('Ctrl+S', 'Linux x86_64')).toBe('Ctrl+S');
+    expect(formatShortcut('Ctrl+S', 'Win32')).toBe('Ctrl+S');
+  });
+
+  it('keeps shortcut preferences usable when storage is denied', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('Storage disabled'); });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage disabled'); });
+    expect(readToolShortcuts()).toBe(true);
+    expect(() => saveToolShortcuts(false)).not.toThrow();
   });
 
   it.each(['ctrlKey', 'metaKey'])('supports shifted redo and paste in place with %s', async modifier => {
@@ -38,6 +53,47 @@ describe('editor keyboard and mobile controls', () => {
     expect(editor.tool).toBe('move');
     await fireEvent.keyDown(window, { key: 'd' });
     expect(editor.tool).toBe('gradient');
+  });
+
+  it('uses the physical letter for non-Latin layouts and the typed letter on Latin layouts', async () => {
+    const undo = vi.spyOn(editor, 'undo').mockImplementation(() => {});
+    const { container } = render(App);
+    await fireEvent.keyDown(window, { key: 'لا', code: 'KeyB' });
+    expect(editor.tool).toBe('brush');
+    await fireEvent.keyDown(window, { key: 'स्', code: 'KeyE' });
+    expect(editor.tool).toBe('eraser');
+    await fireEvent.keyDown(window, { key: 'z', code: 'KeyW' });
+    expect(editor.tool).toBe('eraser');
+    await fireEvent.keyDown(window, { key: 'ئ', code: 'KeyZ', ctrlKey: true });
+    expect(undo).toHaveBeenCalledOnce();
+    for (const extra of [{ isComposing: true }, { altKey: true }, { key: 'Dead' }, { key: 'Process' }]) {
+      await fireEvent.keyDown(window, { key: 'ق', code: 'KeyR', ...extra });
+    }
+    await fireEvent.keyDown(container.querySelector('select')!, { key: 'ق', code: 'KeyR' });
+    expect(editor.tool).toBe('eraser');
+  });
+
+  it('allows single-letter shortcuts to be turned off across reloads while retaining Undo', async () => {
+    const undo = vi.spyOn(editor, 'undo').mockImplementation(() => {});
+    const toggle = { name: 'Single-letter shortcuts' };
+    const initial = render(App);
+    try {
+      await fireEvent.click(initial.getByRole('checkbox', toggle));
+      await fireEvent.keyDown(window, { key: 'b' });
+      expect(editor.tool).toBe('move');
+      initial.unmount();
+      const { getByRole } = render(App);
+      expect(getByRole('checkbox', toggle)).not.toBeChecked();
+      await fireEvent.keyDown(window, { key: 'ق', code: 'KeyR' });
+      expect(editor.tool).toBe('move');
+      await fireEvent.keyDown(window, { key: 'z', metaKey: true });
+      expect(undo).toHaveBeenCalledOnce();
+      await fireEvent.click(getByRole('checkbox', toggle));
+      await fireEvent.keyDown(window, { key: 'b' });
+      expect(editor.tool).toBe('brush');
+    } finally {
+      localStorage.removeItem('900image.toolShortcuts');
+    }
   });
 
   it.each([

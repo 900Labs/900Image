@@ -10,6 +10,11 @@
   let editingId: string | null = $state(null);
   let editName = $state('');
   let opacityPreviewStart: { id: string; opacity: number } | null = null;
+  let layerList = $state<HTMLDivElement>();
+  let addLayerButton = $state<HTMLButtonElement>();
+  let addMaskButton = $state<HTMLButtonElement>();
+  let maskPaintButton = $state<HTMLButtonElement>();
+  let maskToggleButton = $state<HTMLButtonElement>();
 
   function focusName(node: HTMLInputElement) {
     node.focus();
@@ -26,6 +31,43 @@
       editor.renameLayer(editingId, editName);
       editingId = null;
     }
+  }
+
+  async function onLayerKeydown(e: KeyboardEvent & { currentTarget: HTMLButtonElement }, layer: Layer, index: number) {
+    if (e.isComposing || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.key === 'F2' && !e.altKey) {
+      e.preventDefault();
+      startEdit(layer);
+    } else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault();
+      const row = e.currentTarget;
+      editor.moveLayer(index, index + (e.key === 'ArrowUp' ? 1 : -1));
+      await tick();
+      row.focus();
+    }
+  }
+
+  async function addMask(e: MouseEvent) {
+    editor.addLayerMask();
+    if (e.detail !== 0) return;
+    await tick();
+    (maskPaintButton ?? maskToggleButton)?.focus();
+  }
+
+  async function removeMask(e: MouseEvent) {
+    editor.removeLayerMask();
+    if (e.detail !== 0) return;
+    await tick();
+    addMaskButton?.focus();
+  }
+
+  async function focusAfterDisabled(e: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    if (e.detail !== 0) return;
+    const action = e.currentTarget;
+    await tick();
+    if (!action.disabled) return;
+    const selected = layerList?.querySelector<HTMLButtonElement>('[draggable=true][aria-pressed=true]:not([hidden])');
+    (selected ?? addLayerButton)?.focus();
   }
 
   function handleDragStart(e: DragEvent, index: number) {
@@ -91,6 +133,7 @@
     <span class="text-xs font-semibold uppercase tracking-wide text-gray-500">{i18n.t('layer.title')}</span>
     <div class="flex flex-wrap gap-1">
       <button
+        bind:this={addLayerButton}
         class="px-2 py-0.5 rounded text-xs hover:bg-surface-lighter text-gray-400 disabled:opacity-30"
         onclick={() => editor.addBlankLayer()}
         disabled={!editor.hasImage}
@@ -105,8 +148,9 @@
         aria-label={i18n.t('layer.duplicate')}
       >⎘</button>
       <button
+        bind:this={addMaskButton}
         class="px-2 py-0.5 rounded text-xs hover:bg-surface-lighter text-gray-400 disabled:opacity-30"
-        onclick={() => editor.addLayerMask()}
+        onclick={addMask}
         disabled={!editor.activeLayer || (editor.activeLayer.mask !== null)}
         title={i18n.t('layer.maskAdd')}
         aria-label={i18n.t('layer.maskAdd')}
@@ -120,7 +164,7 @@
       >☀</button>
       <button
         class="px-2 py-0.5 rounded text-xs hover:bg-surface-lighter text-gray-400 disabled:opacity-30"
-        onclick={mergeDown}
+        onclick={(e) => { mergeDown(); void focusAfterDisabled(e); }}
         disabled={!editor.canMergeDown}
         title={i18n.t(editor.mergeDownUnsafe ? 'layer.mergeUnsafe' : 'layer.mergeDown')}
         aria-label={i18n.t('layer.mergeDown')}
@@ -131,14 +175,18 @@
       {/if}
       <button
         class="px-2 py-0.5 rounded text-xs hover:bg-surface-lighter text-gray-400 disabled:opacity-30"
-        onclick={() => editor.flattenAll()}
+        onclick={(e) => { editor.flattenAll(); void focusAfterDisabled(e); }}
         disabled={editor.layers.length <= 1}
         title={i18n.t('layer.flatten')}
         aria-label={i18n.t('layer.flatten')}
       >⬢</button>
       <button
         class="px-2 py-0.5 rounded text-xs hover:bg-surface-lighter text-gray-400 disabled:opacity-30"
-        onclick={() => editor.activeLayerId && editor.deleteLayer(editor.activeLayerId)}
+        onclick={(e) => {
+          if (!editor.activeLayerId) return;
+          editor.deleteLayer(editor.activeLayerId);
+          void focusAfterDisabled(e);
+        }}
         disabled={!editor.activeLayer}
         title={i18n.t('layer.delete')}
         aria-label={i18n.t('layer.delete')}
@@ -146,65 +194,66 @@
     </div>
   </div>
 
-  <div class="px-2 pb-2 space-y-1 max-h-48 overflow-y-auto">
+  <p id="layer-keyboard-hint" class="sr-only">{i18n.t('layer.keyboardHint')}</p>
+  <div bind:this={layerList} class="px-2 pb-2 space-y-1 max-h-48 overflow-y-auto">
     {#each [...editor.layers].reverse() as layer, i (layer.id)}
       {@const realIndex = editor.layers.length - 1 - i}
-      <div
-        class="flex items-center gap-2 px-2 py-1.5 rounded cursor-pointer transition-colors {editor.activeLayerId === layer.id ? 'bg-accent/20 ring-1 ring-accent' : 'hover:bg-surface-lighter'}"
-        draggable="true"
-        role="button"
-        tabindex="0"
-        ondragstart={(e) => handleDragStart(e, realIndex)}
-        ondragover={handleDragOver}
-        ondrop={(e) => handleDrop(e, realIndex)}
-        onclick={() => editor.setActiveLayer(layer.id)}
-        onkeydown={(e) => {
-          if (e.target !== e.currentTarget) return;
-          if (e.key === 'F2') { e.preventDefault(); startEdit(layer); }
-          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); editor.setActiveLayer(layer.id); }
-        }}
-      >
+      <div class="flex items-center gap-2 px-2 py-1.5 rounded transition-colors {editor.activeLayerId === layer.id ? 'bg-accent/20 ring-1 ring-accent' : 'hover:bg-surface-lighter'}">
         <button
           class="text-sm w-4 text-center"
-          onclick={(e) => { e.stopPropagation(); editor.toggleLayerVisibility(layer.id); }}
+          onclick={() => editor.toggleLayerVisibility(layer.id)}
           title={i18n.t('layer.toggleVisibility')}
           aria-label="{i18n.t('layer.toggleVisibility')} {layer.name}" aria-pressed={layer.visible}
         >
           {layer.visible ? '👁' : '⊘'}
         </button>
 
-        {#if layer.thumbnail && !layer.isAdjustment}
-          <img src={layer.thumbnail} alt="" class="w-8 h-8 rounded object-cover bg-surface-dark" />
-        {:else if layer.isAdjustment}
-          <div class="w-8 h-8 rounded bg-surface-dark flex items-center justify-center text-sm">☀</div>
-        {:else}
-          <div class="w-8 h-8 rounded bg-surface-dark"></div>
-        {/if}
-
-        <div class="flex-1 min-w-0">
-          {#if editingId === layer.id}
-            <input
-              bind:value={editName}
-              maxlength={LIMITS.maxLayerNameLength}
-              aria-label={i18n.t('layer.rename')}
-              use:focusName
-              class="w-full bg-surface-dark text-xs px-1 py-0.5 rounded outline-none"
-              onblur={commitEdit}
-              onkeydown={async (e) => {
-                e.stopPropagation();
-                if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return;
-                e.preventDefault();
-                const row = e.currentTarget.closest<HTMLElement>('[draggable=true]');
-                if (e.key === 'Enter') commitEdit();
-                else editingId = null;
-                await tick();
-                if (!editingId && row?.isConnected) row.focus({ preventScroll: true });
-              }}
-            />
+        <button
+          class="flex flex-1 min-w-0 items-center gap-2 rounded text-start"
+          class:hidden={editingId === layer.id}
+          hidden={editingId === layer.id}
+          draggable="true"
+          aria-pressed={editor.activeLayerId === layer.id}
+          aria-describedby="layer-keyboard-hint"
+          aria-keyshortcuts="F2 Alt+ArrowUp Alt+ArrowDown"
+          ondragstart={(e) => handleDragStart(e, realIndex)}
+          ondragover={handleDragOver}
+          ondrop={(e) => handleDrop(e, realIndex)}
+          onclick={() => editor.setActiveLayer(layer.id)}
+          ondblclick={() => startEdit(layer)}
+          onkeydown={(e) => onLayerKeydown(e, layer, realIndex)}
+        >
+          {#if layer.thumbnail && !layer.isAdjustment}
+            <img src={layer.thumbnail} alt="" class="w-8 h-8 shrink-0 rounded object-cover bg-surface-dark" />
+          {:else if layer.isAdjustment}
+            <span aria-hidden="true" class="w-8 h-8 shrink-0 rounded bg-surface-dark flex items-center justify-center text-sm">☀</span>
           {:else}
-            <p class="text-xs truncate" ondblclick={() => startEdit(layer)}>{layer.name}</p>
+            <span class="w-8 h-8 shrink-0 rounded bg-surface-dark"></span>
           {/if}
-        </div>
+          <bdi class="text-xs truncate">{layer.name}</bdi>
+        </button>
+
+        {#if editingId === layer.id}
+          <input
+            bind:value={editName}
+            dir="auto"
+            maxlength={LIMITS.maxLayerNameLength}
+            aria-label={i18n.t('layer.rename')}
+            use:focusName
+            class="flex-1 min-w-0 h-8 bg-surface-dark text-xs px-1 py-0.5 rounded outline-none"
+            onblur={commitEdit}
+            onkeydown={async (e) => {
+              e.stopPropagation();
+              if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return;
+              e.preventDefault();
+              const row = e.currentTarget.parentElement?.querySelector<HTMLButtonElement>('[draggable=true]');
+              if (e.key === 'Enter') commitEdit();
+              else editingId = null;
+              await tick();
+              if (!editingId && row?.isConnected) row.focus({ preventScroll: true });
+            }}
+          />
+        {/if}
       </div>
     {/each}
 
@@ -218,6 +267,7 @@
       {#if editor.activeLayer.mask}
         <div class="flex items-center gap-2">
           <button
+            bind:this={maskToggleButton}
             class="px-2 py-0.5 rounded text-xs {editor.activeLayer.maskEnabled ? 'text-accent' : 'text-gray-500'} hover:bg-surface-lighter"
             onclick={() => editor.toggleLayerMask()}
             title={i18n.t('layer.maskToggle')}
@@ -227,13 +277,14 @@
           <span class="text-xs text-gray-500">{i18n.t(editor.activeLayer.maskEnabled ? 'layer.maskEnabled' : 'layer.maskDisabled')}</span>
           <button
             class="ml-auto px-2 py-0.5 rounded text-xs hover:bg-surface-lighter text-gray-400"
-            onclick={() => editor.removeLayerMask()}
+            onclick={removeMask}
             title={i18n.t('layer.maskRemove')}
             aria-label={i18n.t('layer.maskRemove')}
           >✕</button>
         </div>
         {#if !editor.activeLayer.isAdjustment}
           <button
+            bind:this={maskPaintButton}
             class="px-2 py-1 rounded text-xs disabled:opacity-40 {editor.isPaintingMask ? 'bg-accent text-surface-dark' : 'bg-surface-dark hover:bg-surface-lighter'}"
             aria-pressed={editor.isPaintingMask}
             disabled={!editor.activeLayer.maskEnabled}
@@ -253,7 +304,7 @@
         {/if}
       {/if}
       <div>
-        <label for="layer-opacity" class="text-xs text-gray-500">{i18n.t('layer.opacity')} {Math.round(editor.activeLayer.opacity * 100)}%</label>
+        <label for="layer-opacity" class="text-xs text-gray-500">{i18n.t('layer.opacity')} <span aria-hidden="true">{Math.round(editor.activeLayer.opacity * 100)}%</span></label>
         <input
           id="layer-opacity"
           type="range"

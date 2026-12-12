@@ -1,8 +1,10 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import LanguageSwitcher from '../components/LanguageSwitcher.svelte';
 import NewCanvasDialog from '../components/NewCanvasDialog.svelte';
 import { i18n, LOCALES } from '../utils/i18n.svelte';
+
+const preferenceKey = '900image.locale';
 
 describe('i18n', () => {
   beforeEach(() => {
@@ -10,7 +12,9 @@ describe('i18n', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     i18n.setLocale('en');
+    window.localStorage.removeItem(preferenceKey);
   });
 
   it('defaults to English', () => {
@@ -63,6 +67,52 @@ describe('i18n', () => {
     expect(document.documentElement.dir).toBe('ltr');
   });
 
+  it('restores a persisted locale and its document metadata when the editor loads', async () => {
+    i18n.setLocale('ar');
+    expect(window.localStorage.getItem(preferenceKey)).toBe('ar');
+
+    vi.resetModules();
+    const { i18n: reloaded } = await import('../utils/i18n.svelte');
+    expect(reloaded.locale).toBe('ar');
+    expect(reloaded.t('action.undo')).toBe('تراجع');
+    expect(document.documentElement.lang).toBe('ar');
+    expect(document.documentElement.dir).toBe('rtl');
+    expect(document.title).toBe('900Image — محرر صور يعمل في المتصفح');
+  });
+
+  it('ignores a saved locale that the editor does not support', async () => {
+    window.localStorage.setItem(preferenceKey, 'unsupported');
+
+    vi.resetModules();
+    const { i18n: reloaded } = await import('../utils/i18n.svelte');
+    expect(reloaded.locale).toBe('en');
+    expect(document.documentElement.lang).toBe('en');
+    expect(document.documentElement.dir).toBe('ltr');
+  });
+
+  it('applies language changes for the current page even if storage is unavailable', async () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Storage denied', 'SecurityError');
+    });
+
+    vi.resetModules();
+    const { i18n: withoutStorage } = await import('../utils/i18n.svelte');
+    expect(withoutStorage.locale).toBe('en');
+    withoutStorage.setLocale('fr');
+    expect(withoutStorage.t('action.undo')).toBe('Annuler');
+    expect(document.documentElement.lang).toBe('fr');
+  });
+
+  it('isolates filenames, sizes and key chords in Arabic messages', () => {
+    i18n.setLocale('ar');
+    expect(i18n.t('toast.fileLoadFailed', { name: 'نسخة (2).psd', detail: 'Too large' }))
+      .toBe('تعذر تحميل \u2068نسخة (2).psd\u2069: \u2068Too large\u2069');
+    expect(i18n.t('resize.current', { width: 1200, height: 900 })).toContain('\u20661200 × 900\u2069');
+    expect(i18n.t('batch.results', { success: 2, total: 3 })).toContain('\u20662/3\u2069');
+    expect(i18n.t('shortcut.hint', { label: 'تراجع', shortcut: 'Ctrl+Shift+Z' }))
+      .toBe('تراجع (\u2066Ctrl+Shift+Z\u2069)');
+  });
+
   it('switches to Hindi', () => {
     i18n.setLocale('hi');
     expect(i18n.t('tool.move')).toBe('खिसकाएँ');
@@ -86,6 +136,16 @@ describe('i18n', () => {
         expect(i18n.dict[key].trim(), `${code}: ${key}`).not.toBe('');
         expect(placeholders(i18n.dict[key]), `${code}: ${key}`).toEqual(placeholders(english[key]));
       }
+    }
+  });
+
+  it.each([
+    ['ar', /\p{Script=Devanagari}/u],
+    ['hi', /\p{Script=Arabic}/u],
+  ] as const)('uses the expected script in the %s catalog', (code, otherScript) => {
+    i18n.setLocale(code);
+    for (const [key, text] of Object.entries(i18n.dict)) {
+      expect(text, key).not.toMatch(otherScript);
     }
   });
 

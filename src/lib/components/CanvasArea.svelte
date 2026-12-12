@@ -11,6 +11,7 @@
   let canvasEl: HTMLCanvasElement;
   let ctx: CanvasRenderingContext2D;
   let containerEl: HTMLDivElement;
+  let cropActions = $state<HTMLDivElement>();
 
   let isPanning = false;
   let isDragging = false;
@@ -53,6 +54,10 @@
 
   let resizeRaf = 0;
   let renderRaf = 0;
+  const keyboardPan: Readonly<Record<string, Point | undefined>> = {
+    ArrowLeft: { x: 40, y: 0 }, ArrowRight: { x: -40, y: 0 },
+    ArrowUp: { x: 0, y: 40 }, ArrowDown: { x: 0, y: -40 },
+  };
 
   function setupCanvas() {
     const rect = containerEl.getBoundingClientRect();
@@ -249,6 +254,7 @@
   }
 
   function onPointerDown(e: PointerEvent) {
+    if (editor.hasImage) canvasEl.focus({ preventScroll: true });
     canvasEl.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, getPointerPos(e));
     pointerPressure = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 1;
@@ -539,18 +545,20 @@
     gestureBlocked = pointers.size > 0;
   }
 
-  function applyCrop() {
+  function applyCrop(e?: MouseEvent) {
     if (cropRect && cropRect.width > 1 && cropRect.height > 1) {
       editor.applyCrop(Math.round(cropRect.x), Math.round(cropRect.y), Math.round(cropRect.width), Math.round(cropRect.height));
     }
     cropRect = null;
     editor.setTool('move');
     render();
+    if (e?.detail === 0) canvasEl.focus({ preventScroll: true });
   }
 
-  function cancelCrop() {
+  function cancelCrop(e?: MouseEvent) {
     cropRect = null;
     render();
+    if (e?.detail === 0) canvasEl.focus({ preventScroll: true });
   }
 
   function drawBrush(pos: Point, prev: Point | null = null) {
@@ -722,12 +730,15 @@
   }
 
   function onTextKeydown(e: KeyboardEvent) {
+    if (e.isComposing) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       commitText();
+      canvasEl.focus({ preventScroll: true });
     } else if (e.key === 'Escape') {
       e.preventDefault();
       cancelText();
+      canvasEl.focus({ preventScroll: true });
     }
   }
 
@@ -740,19 +751,41 @@
     render();
   }
 
+  function navigateCanvas(key: string): boolean {
+    if (key === '+' || key === '=') editor.zoomIn();
+    else if (key === '-') editor.zoomOut();
+    else if (key === 'Home') editor.fitToScreen();
+    else {
+      if (!Object.hasOwn(keyboardPan, key)) return false;
+      const pan = keyboardPan[key];
+      if (!pan) return false;
+      editor.setPan(editor.viewport.panX + pan.x, editor.viewport.panY + pan.y);
+      editor.triggerRender();
+    }
+    return true;
+  }
+
   function onKeydown(e: KeyboardEvent) {
-    if (e.target instanceof HTMLInputElement) return;
+    if (e.defaultPrevented || e.isComposing) return;
+    if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('input, textarea, select'))) return;
+    const canvasFocused = e.target === canvasEl || e.target === canvasEl?.closest('main');
+    if (canvasFocused && editor.hasImage && !pointers.size && !e.ctrlKey && !e.metaKey && !e.altKey && navigateCanvas(e.key)) {
+      e.preventDefault();
+      return;
+    }
     if (e.key === 'Escape' && gradientDrag) {
       e.preventDefault();
       clearGradientDrag();
       return;
     }
-    if (e.key === 'Enter' && editor.tool === 'crop' && cropRect) {
+    if (canvasFocused && e.key === 'Enter' && editor.tool === 'crop' && cropRect) {
       e.preventDefault();
       applyCrop();
     } else if (e.key === 'Escape' && cropRect) {
       e.preventDefault();
+      const returnFocus = e.target instanceof Node && cropActions?.contains(e.target);
       cancelCrop();
+      if (returnFocus) canvasEl.focus({ preventScroll: true });
     } else if (e.key === 'Escape' && textPos) {
       e.preventDefault();
       cancelText();
@@ -789,7 +822,9 @@
 <div bind:this={containerEl} class="absolute inset-0 overflow-hidden">
   <canvas
     bind:this={canvasEl}
+    tabindex={editor.hasImage ? 0 : undefined}
     aria-label={i18n.t('canvas.label')}
+    aria-describedby={editor.hasImage ? 'canvas-keyboard-hint' : undefined}
     onpointerdown={onPointerDown}
     onpointermove={onPointerMove}
     onpointerup={onPointerUp}
@@ -797,8 +832,11 @@
     onlostpointercapture={onPointerCancel}
     onwheel={onWheel}
     style="touch-action: none;"
-    class="cursor-{editor.tool === 'crop' ? 'crosshair' : editor.tool === 'brush' ? 'crosshair' : editor.tool === 'eraser' ? 'crosshair' : editor.tool === 'fill' || editor.tool === 'gradient' ? 'crosshair' : editor.tool === 'eyedropper' ? 'crosshair' : editor.tool === 'select' ? 'crosshair' : editor.tool === 'rectangle' ? 'crosshair' : editor.tool === 'ellipse' ? 'crosshair' : editor.tool === 'line' ? 'crosshair' : editor.tool === 'text' ? 'text' : 'default'}"
+    class="focus-visible:outline-offset-[-3px] cursor-{editor.tool === 'crop' ? 'crosshair' : editor.tool === 'brush' ? 'crosshair' : editor.tool === 'eraser' ? 'crosshair' : editor.tool === 'fill' || editor.tool === 'gradient' ? 'crosshair' : editor.tool === 'eyedropper' ? 'crosshair' : editor.tool === 'select' ? 'crosshair' : editor.tool === 'rectangle' ? 'crosshair' : editor.tool === 'ellipse' ? 'crosshair' : editor.tool === 'line' ? 'crosshair' : editor.tool === 'text' ? 'text' : 'default'}"
   ></canvas>
+  {#if editor.hasImage}
+    <p id="canvas-keyboard-hint" class="sr-only">{i18n.t('canvas.keyboardHint')}</p>
+  {/if}
 
   {#if !editor.hasImage}
     <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
@@ -810,13 +848,13 @@
         </svg>
         <p class="text-lg mb-1 text-gray-400">{i18n.t('canvas.empty.title')}</p>
         <p class="text-sm">{i18n.t('canvas.empty.description')}</p>
-        <p class="text-xs mt-2 text-gray-700">{i18n.t('canvas.empty.formats')}</p>
+        <p class="text-xs mt-2 text-gray-400">{i18n.t('canvas.empty.formats')}</p>
       </div>
     </div>
   {/if}
 
   {#if editor.tool === 'crop' && cropRect && cropRect.width > 5}
-    <div class="absolute bottom-4 left-1/2 -translate-x-1/2 flex gap-2 bg-surface-light rounded-lg px-3 py-2 shadow-lg">
+    <div bind:this={cropActions} class="absolute bottom-4 left-1/2 -translate-x-1/2 flex gap-2 bg-surface-light rounded-lg px-3 py-2 shadow-lg">
       <button class="px-3 py-1 rounded bg-accent text-surface-dark text-sm font-medium" onclick={applyCrop}>
         {i18n.t('canvas.applyCrop')}
       </button>

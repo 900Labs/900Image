@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { i18n } from '../utils/i18n.svelte';
   import { defaultBatchOptions, processImageFile, type BatchOptions, type BatchResult } from '../utils/batch';
   import { supportsCanvasWebP, WEBP_UNAVAILABLE_MESSAGE } from '../utils/canvas-encoder';
@@ -15,6 +16,10 @@
   let { onclose }: { onclose: () => void } = $props();
 
   let files = $state<File[]>([]);
+  let fileInput: HTMLInputElement;
+  let filePicker: HTMLButtonElement;
+  let progressStatus = $state<HTMLDivElement>();
+  let downloadButton = $state<HTMLButtonElement>();
   let options = $state<BatchOptions>({ ...defaultBatchOptions });
   let processing = $state(false);
   let results = $state<BatchResult[]>([]);
@@ -36,11 +41,20 @@
     }
   }
 
-  async function processAll() {
+  async function processAll(trigger: HTMLButtonElement) {
+    if (files.length === 0 || processing) return;
     const batchOptions = { ...options };
+    const focusProgress = document.activeElement === trigger;
     processing = true;
     results = [];
     progress = 0;
+    if (focusProgress) {
+      await tick();
+      if (document.activeElement === trigger || document.activeElement === document.body) {
+        progressStatus?.focus();
+      }
+    }
+
     let retainedOutputBytes = 0;
     for (let i = 0; i < files.length; i++) {
       let result = await processImageFile(files[i], batchOptions);
@@ -59,12 +73,20 @@
       results = [...results, result];
       progress = Math.round(((i + 1) / files.length) * 100);
     }
+    const focusResult = document.activeElement === progressStatus;
     processing = false;
     const failed = results.filter((result) => !result.success).length;
     if (failed > 0) {
       toast.error(i18n.t('batch.failed', { count: failed }));
     } else {
       toast.success(i18n.t('batch.complete'));
+    }
+    if (focusResult) {
+      await tick();
+      if (!trigger.isConnected || document.activeElement !== document.body) return;
+      const outputAction = downloadButton?.disabled === false ? downloadButton : undefined;
+      const next = outputAction ?? (trigger.disabled ? filePicker : trigger);
+      next.focus();
     }
   }
 
@@ -80,7 +102,8 @@
     }
   }
 
-  function removeFile(index: number) {
+  function removeFile(index: number, trigger: HTMLButtonElement) {
+    if (document.activeElement === trigger && index === files.length - 1) filePicker.focus();
     files = files.filter((_, i) => i !== index);
   }
 
@@ -108,6 +131,7 @@
   <div
     class="bg-surface-light rounded-lg shadow-xl w-full max-w-2xl max-h-[85vh] overflow-y-auto p-5"
     role="dialog"
+    aria-modal="true"
     aria-label={i18n.t('batch.title')}
     tabindex="-1"
     onclick={(e) => e.stopPropagation()}
@@ -121,24 +145,24 @@
     <div class="space-y-4">
       <div>
         <span class="text-xs font-semibold uppercase tracking-wide text-gray-500 block mb-2">{i18n.t('batch.files', { count: files.length })}</span>
-        <div
-          class="border-2 border-dashed border-surface-lighter rounded-lg p-4 text-center text-sm text-gray-500"
-          role="button"
-          tabindex="0"
+        <input bind:this={fileInput} id="batch-file-input" type="file" accept={fileAccept} multiple class="hidden" onchange={handleFileSelect} />
+        <button
+          bind:this={filePicker}
+          type="button"
+          data-dialog-focus
+          class="w-full border-2 border-dashed border-surface-lighter rounded-lg p-4 text-center text-sm text-gray-500 hover:text-gray-300"
+          onclick={() => fileInput.click()}
           ondrop={handleDrop}
           ondragover={(e) => e.preventDefault()}
         >
-          <input type="file" accept={fileAccept} multiple class="hidden" onchange={handleFileSelect} id="batch-file-input" />
-          <label for="batch-file-input" class="cursor-pointer hover:text-gray-300">
-            {i18n.t('batch.chooseFiles')}
-          </label>
-        </div>
+          {i18n.t('batch.chooseFiles')}
+        </button>
         {#if files.length > 0}
           <div class="mt-2 space-y-1 max-h-32 overflow-y-auto">
             {#each files as file, i}
               <div class="flex items-center justify-between text-xs text-gray-400 px-2 py-1 rounded hover:bg-surface-lighter">
-                <span class="truncate">{file.name}</span>
-                <button class="text-gray-500 hover:text-red-400 ml-2" onclick={() => removeFile(i)} aria-label={i18n.t('batch.removeFile', { name: file.name })}>✕</button>
+                <span class="truncate"><bdi>{file.name}</bdi></span>
+                <button class="text-gray-500 hover:text-red-400 ml-2" onclick={(event) => removeFile(i, event.currentTarget)} aria-label={i18n.t('batch.removeFile', { name: file.name })}>✕</button>
               </div>
             {/each}
           </div>
@@ -180,17 +204,17 @@
         {#if options.adjustmentsEnabled}
           <div class="space-y-2">
             <div>
-              <label class="text-xs text-gray-500 flex justify-between"><span>{i18n.t('adjustments.brightness')}</span><span>{options.brightness}</span>
+              <label class="text-xs text-gray-500 flex justify-between"><span>{i18n.t('adjustments.brightness')}</span><span aria-hidden="true">{options.brightness}</span>
                 <input type="range" min="-100" max="100" bind:value={options.brightness} class="w-full" />
               </label>
             </div>
             <div>
-              <label class="text-xs text-gray-500 flex justify-between"><span>{i18n.t('adjustments.contrast')}</span><span>{options.contrast}</span>
+              <label class="text-xs text-gray-500 flex justify-between"><span>{i18n.t('adjustments.contrast')}</span><span aria-hidden="true">{options.contrast}</span>
                 <input type="range" min="-100" max="100" bind:value={options.contrast} class="w-full" />
               </label>
             </div>
             <div>
-              <label class="text-xs text-gray-500 flex justify-between"><span>{i18n.t('adjustments.saturation')}</span><span>{options.saturation}</span>
+              <label class="text-xs text-gray-500 flex justify-between"><span>{i18n.t('adjustments.saturation')}</span><span aria-hidden="true">{options.saturation}</span>
                 <input type="range" min="-100" max="100" bind:value={options.saturation} class="w-full" />
               </label>
             </div>
@@ -218,7 +242,7 @@
           <div>
             <label class="text-xs text-gray-500">
               {i18n.t('export.qualityValue', { value: options.quality })}
-              <input type="range" min="10" max="100" bind:value={options.quality} class="w-full mt-1" />
+              <input type="range" min="10" max="100" bind:value={options.quality} aria-label={i18n.t('export.quality')} class="w-full mt-1" />
             </label>
           </div>
         </div>
@@ -228,11 +252,12 @@
       </div>
 
       {#if processing}
-        <div>
-          <div class="w-full bg-surface-dark rounded-full h-2 overflow-hidden">
+        <div bind:this={progressStatus} role="group" aria-label={i18n.t('batch.processing')} tabindex="-1">
+          <div class="w-full bg-surface-dark rounded-full h-2 overflow-hidden"
+            role="progressbar" aria-label={i18n.t('batch.processing')} aria-valuenow={progress}>
             <div class="bg-accent h-full transition-all" style="width: {progress}%"></div>
           </div>
-          <p class="text-xs text-gray-500 text-center mt-1">{progress}%</p>
+          <p class="text-xs text-gray-500 text-center mt-1" aria-hidden="true">{progress}%</p>
         </div>
       {/if}
 
@@ -241,6 +266,7 @@
           <div class="flex items-center justify-between mb-2">
             <span class="text-xs font-semibold uppercase tracking-wide text-gray-500">{i18n.t('batch.results', { success: results.filter(r => r.success).length, total: results.length })}</span>
             <button
+              bind:this={downloadButton}
               class="px-3 py-1 rounded text-xs bg-accent text-surface-dark hover:bg-accent-hover"
               onclick={downloadAll}
               disabled={results.filter(r => r.success).length === 0}
@@ -250,7 +276,7 @@
             {#each results as result}
               <div class="flex items-center justify-between text-xs px-2 py-1 rounded {result.success ? 'text-gray-400' : 'text-red-400'}">
                 <div class="min-w-0">
-                  <p class="truncate">{result.filename}</p>
+                  <p class="truncate"><bdi>{result.filename}</bdi></p>
                   {#if result.error}
                     <p class="break-words">{result.error}</p>
                   {/if}
@@ -266,7 +292,7 @@
       <div class="flex gap-2 pt-2">
         <button
           class="flex-1 px-4 py-2 rounded bg-accent text-surface-dark hover:bg-accent-hover disabled:opacity-30 text-sm font-medium"
-          onclick={processAll}
+          onclick={(event) => processAll(event.currentTarget)}
           disabled={files.length === 0 || processing}
         >
           {i18n.t(processing ? 'batch.processing' : 'batch.process')}

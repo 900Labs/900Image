@@ -109,8 +109,8 @@ Your images never leave your browser. 900Image has no server component and makes
 - **Status bar** — Cursor coordinates, canvas dimensions, layer count, zoom level
 - **Image info** — Dimensions, file size estimate, layer count
 - **Toast notifications** — Non-blocking success/error messages
-- **Keyboard shortcuts** — Full tool and action shortcuts
-- **Languages** — English, Spanish, French, Portuguese, Arabic (RTL), Hindi and Swahili. Native-speaker review is pending.
+- **Keyboard controls** let you pan and zoom, reorder layers, operate masks and navigate dialogs. You can turn off single-letter shortcuts in the status bar.
+- **Languages** include English, Spanish, French, Portuguese, Arabic (RTL), Hindi and Swahili. The browser remembers the selected language offline when local storage is available. Native-speaker review is pending.
 - **Mobile layout** — Collapse **Editor panels** to enlarge the canvas. Scroll the tool and status bars horizontally.
 
 ### Privacy & Offline
@@ -179,12 +179,16 @@ npm run test:psd -- chromium
 npm run test:large-image -- --size=smoke
 npm run test:adjustments -- chromium
 npm run test:history -- chromium
+npm run test:accessibility -- chromium
+npm run test:languages -- chromium
 npm run test:input -- chromium
 npm run test:upgrade -- chromium
 npm run test:installed -- chromium
 ```
 
 See the [architecture guide](docs/architecture.md) for the document model, recovery rules, image processing and test coverage. The [large-image and PSD checks](docs/release/large-image-and-psd.md) include optional full-size runs and their memory limits.
+
+The [desktop and language checks](docs/release/desktop-accessibility-languages.md) cover native file pickers, keyboard focus, translated controls and offline language selection.
 
 ## Usage
 
@@ -195,6 +199,8 @@ See the [architecture guide](docs/architecture.md) for the document model, recov
 5. **Save project** — Use "Save" to serialize your work to a JSON file for later editing
 
 ### Keyboard Shortcuts
+
+Use **Skip to canvas** to reach the editor. See the [keyboard guide](docs/user-guide.md#keyboard-shortcuts) for layer navigation, canvas focus and shortcut preferences.
 
 | Key | Action |
 |-----|--------|

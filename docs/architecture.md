@@ -74,11 +74,19 @@ The renderer releases temporary mask and adjustment canvases after drawing. Sing
 
 Blur and sharpen use `src/lib/filters/filter-worker.ts` at 262,144 pixels or more. The worker transfers the pixel buffer. The editor checks whether the active document state still matches before applying the returned pixels. Preserve the synchronous path for small images and the fallback when the worker cannot start. The [large-image and PSD checks](release/large-image-and-psd.md) verify a completed transfer and compare decoded output across both paths.
 
+## Keyboard access and language
+
+`src/App.svelte` manages modal focus and blocks editor shortcuts during text composition, field editing and modal interaction. Dialogs pass their trigger explicitly for browsers that leave clicked buttons unfocused. A control that disappears or becomes unavailable hands off keyboard focus to a related action. The startup recovery choice stays explicit.
+
+`src/lib/utils/i18n.svelte.ts` validates the stored language against the seven catalogs and updates the document title, language, direction and diagnostics. The local storage keys `900image.locale` and `900image.toolShortcuts` are optional. A fresh profile uses English and enables single-letter tools. The settings survive reloads independently of IndexedDB recovery and the service worker cache.
+
 ## Tests and CI
 
 Vitest uses jsdom and canvas mocks for fast unit and component tests. Tests under `src/lib/__tests__/` cover limits, project validation, history, rendering, gestures, filters, exports, and diagnostics. Canvas mocks cannot establish browser rendering or decoder behavior.
 
 Run `npm run build` and `npm run fixtures:release` before the production browser checks. `npm run test:browser -- chromium firefox webkit` checks layout and imports, samples output pixels, exercises masks and history, waits for IndexedDB recovery, then verifies offline reload. The same script supports `chrome` and `msedge` channels.
+
+`npm run test:accessibility -- chromium` checks keyboard focus, modal navigation, layer order, mask controls and recovery. `npm run test:languages -- chromium` checks all seven languages on wide and narrow layouts, then stops the server and checks offline reloads. See the [desktop validation record](release/desktop-accessibility-languages.md) for manual checks and limitations.
 
 `npm run test:history -- chromium` checks eleven edits through the desktop UI. It captures the project Blob at the download link and compares project metadata and decoded layer pixels before and after each Undo and Redo. Only the save timestamp is excluded. `npm run test:recovery -- chromium` checks actual downloads against a restored copy after the next checkpoint, even when **Save** has cleared the unsaved indicator.
 

@@ -27,6 +27,7 @@
   import PrintDialog from './lib/components/PrintDialog.svelte';
   import { toast } from './lib/stores/toast.svelte';
   import { i18n } from './lib/utils/i18n.svelte';
+  import { readToolShortcuts, saveToolShortcuts, shortcutKey } from './lib/utils/shortcuts';
   import { RecoverySession } from './lib/utils/recovery';
   import { clearAutosave, listAutosaves, loadAutosave, type AutosaveEntry } from './lib/utils/storage';
   import { getErrorMessage } from './lib/utils/limits';
@@ -34,6 +35,12 @@
   type Dialog = 'export' | 'resize' | 'new' | 'rotate' | 'batch' | 'print' | 'info';
 
   let panelsOpen = $state(true);
+  let toolShortcuts = $state(readToolShortcuts());
+
+  function setToolShortcuts(enabled: boolean): void {
+    toolShortcuts = enabled;
+    saveToolShortcuts(enabled);
+  }
   let dialog = $state<Dialog | null>(null);
   const recovery = new RecoverySession();
   let entries = $state.raw<AutosaveEntry[] | null>(null);
@@ -60,9 +67,10 @@
   async function restoreFocus() {
     await tick();
     if (activeDialog) return;
-    const target = previousFocus?.isConnected && !previousFocus.matches(':disabled') ? previousFocus : canvas;
-    target?.focus({ preventScroll: true });
+    const target = previousFocus;
     previousFocus = null;
+    if (target?.isConnected) target.focus({ preventScroll: true });
+    if (!target || document.activeElement !== target) canvas?.focus({ preventScroll: true });
   }
 
   function closeDialog(expected = dialog) {
@@ -81,14 +89,26 @@
         !element.closest('[hidden], .hidden, [inert]'));
   }
 
+  function focusDialog(panel: HTMLElement) {
+    const stops = dialogTabStops(panel);
+    const initial = stops.find((stop) => stop.hasAttribute('data-dialog-focus')) ?? stops[0] ?? panel;
+    initial.focus({ preventScroll: true });
+  }
+
   $effect(() => {
-    if (!activeDialog || recoveryBusy) return;
+    if (!activeDialog) return;
+    const busy = recoveryBusy;
     const panel = dialogPanel();
     if (!panel) return;
-    panel.setAttribute('aria-modal', 'true');
-    const initial = panel.querySelector<HTMLElement>('[data-dialog-focus]') ?? dialogTabStops(panel)[0] ?? panel;
-    initial.focus({ preventScroll: true });
+    if (busy) panel.focus({ preventScroll: true });
+    else if (!panel.contains(document.activeElement) || document.activeElement === panel) focusDialog(panel);
   });
+
+  function handleDialogFocus(e: FocusEvent) {
+    if (!activeDialog) return;
+    const panel = dialogPanel();
+    if (panel && e.target instanceof Node && !panel.contains(e.target)) focusDialog(panel);
+  }
 
   function handleDialogKeydown(e: KeyboardEvent) {
     if (!activeDialog) return;
@@ -100,7 +120,7 @@
       e.stopPropagation();
       if (activeDialog !== 'autosave') closeDialog();
       else if (returning && !recoveryBusy) closeRecovery();
-    } else if (e.key === 'Tab') {
+    } else if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey) {
       if (!panel) return;
       const stops = dialogTabStops(panel);
       const edge = e.shiftKey ? stops[0] : stops.at(-1);
@@ -119,7 +139,7 @@
 
   function handleKeydown(e: KeyboardEvent) {
     if (activeDialog || e.defaultPrevented || e.isComposing || e.altKey || editingField(e.target)) return;
-    const key = e.key.toLowerCase();
+    const key = shortcutKey(e);
     if (e.metaKey || e.ctrlKey) {
       if (key === 'z' && !e.shiftKey) editor.undo();
       else if (key === 'y' || (key === 'z' && e.shiftKey)) editor.redo();
@@ -136,6 +156,7 @@
       e.preventDefault();
       return;
     }
+    if (!toolShortcuts) return;
     const tools = {
       v: 'move', c: 'crop', b: 'brush', e: 'eraser', g: 'fill', d: 'gradient',
       i: 'eyedropper', s: 'clone', t: 'text', m: 'select', w: 'wand',
@@ -183,13 +204,13 @@
     input.value = '';
   }
 
-  async function checkRecovery(manual = false) {
+  async function checkRecovery(manual = false, trigger?: HTMLElement) {
     const request = ++checkId;
     const version = editor.changeVersion;
     try {
       const available = await listAutosaves();
       if (request !== checkId || activeDialog || (!manual && (!available.length || version !== editor.changeVersion))) return;
-      rememberFocus();
+      rememberFocus(trigger);
       returning = manual;
       entries = available;
     } catch (error) {
@@ -288,7 +309,7 @@
   });
 </script>
 
-<svelte:window onkeydowncapture={handleDialogKeydown} onkeydown={handleKeydown} onpaste={handlePaste} />
+<svelte:window onkeydowncapture={handleDialogKeydown} onfocusincapture={handleDialogFocus} onkeydown={handleKeydown} onpaste={handlePaste} />
 
 <ErrorBoundary>
   <div class="editor-shell flex flex-col h-screen h-dvh w-screen bg-surface text-gray-200" inert={activeDialog !== null}>
@@ -296,15 +317,16 @@
     <input bind:this={projectFileInput} type="file" accept=".json" class="hidden" onchange={handleProjectFileChange} />
 
     <Toolbar
-      onexport={() => openDialog('export')}
-      onresize={() => openDialog('resize')}
-      onnewcanvas={() => openDialog('new')}
-      onrotate={() => openDialog('rotate')}
-      onbatch={() => openDialog('batch')}
-      onprint={() => openDialog('print')}
+      {toolShortcuts}
+      onexport={(trigger) => openDialog('export', trigger)}
+      onresize={(trigger) => openDialog('resize', trigger)}
+      onnewcanvas={(trigger) => openDialog('new', trigger)}
+      onrotate={(trigger) => openDialog('rotate', trigger)}
+      onbatch={(trigger) => openDialog('batch', trigger)}
+      onprint={(trigger) => openDialog('print', trigger)}
       onsaveproject={handleSaveProject}
       onloadproject={handleLoadProject}
-      onrecover={() => checkRecovery(true)}
+      onrecover={(trigger) => checkRecovery(true, trigger)}
       canReplace={confirmReplacement}
       blocked={!!activeDialog}
     />
@@ -349,7 +371,7 @@
       </aside>
     </div>
 
-    <StatusBar oninfo={(trigger) => openDialog('info', trigger)} />
+    <StatusBar oninfo={(trigger) => openDialog('info', trigger)} {toolShortcuts} onshortcuts={setToolShortcuts} />
   </div>
 </ErrorBoundary>
 

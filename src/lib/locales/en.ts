@@ -66,9 +66,10 @@ export const en: Record<string, string> = {
   'layer.maskPaint': 'Paint mask',
   'layer.maskHide': 'Hide',
   'layer.maskReveal': 'Reveal',
-  'layer.maskPaintEffect': 'Mask brush effect',
+  'layer.maskPaintEffect': 'Mask brush mode',
   'layer.maskEditing': 'Painting layer mask',
   'layer.rename': 'Rename layer',
+  'layer.keyboardHint': 'Press F2 to rename, or Alt+Up Arrow or Alt+Down Arrow to move the layer.',
 
   // Brush settings
   'brush.color': 'Color',
@@ -146,11 +147,12 @@ export const en: Record<string, string> = {
   // Canvas
   'canvas.empty.title': 'No Image Loaded',
   'canvas.empty.description': 'Open an image or create a new canvas to start editing',
-  'canvas.empty.formats': 'Supports PNG, JPEG, WebP, BMP, and GIF',
+  'canvas.empty.formats': 'Supports PNG, JPEG, WebP, BMP, GIF, and PSD',
   'canvas.applyCrop': 'Apply crop',
   'canvas.label': 'Editing canvas',
   'canvas.text': 'Enter text',
-  'canvas.textHint': 'Enter to commit · Esc to cancel',
+  'canvas.textHint': 'Enter to apply · Shift+Enter for a new line · Esc to cancel',
+  'canvas.keyboardHint': 'Use the arrow keys to pan, plus and minus to zoom, and Home to fit the image.',
 
   // Dialogs
   'dialog.newCanvas': 'New Canvas',
@@ -160,10 +162,10 @@ export const en: Record<string, string> = {
   'dialog.create': 'Create',
   'dialog.close': 'Close',
   'dialog.lockAspect': 'Lock aspect ratio',
-  'dialog.locked': 'Lock',
+  'dialog.locked': 'Locked',
   'dialog.presets': 'Presets',
   'dialog.square': 'Square',
-  'dialog.unlocked': 'Free',
+  'dialog.unlocked': 'Unlocked',
 
   // Image info
   'imageInfo.title': 'Image Information',
@@ -174,12 +176,11 @@ export const en: Record<string, string> = {
   'imageInfo.memory': 'Memory Estimate',
   'imageInfo.zoom': 'Zoom Level',
   'imageInfo.rgbaDepth': '32-bit RGBA',
-  'imageInfo.short': 'Info',
   'imageInfo.visibleLayers': 'Visible layers',
 
   // Toast messages
   'toast.projectSavedV2': 'Version 2 download started. Older editors cannot open projects with updated controls.',
-  'toast.projectSaved': 'Project saved successfully',
+  'toast.projectSaved': 'Project download started',
   'toast.projectLoaded': 'Project loaded successfully',
   'toast.saveFailed': 'Failed to save project',
   'toast.loadFailed': 'Failed to load project',
@@ -210,7 +211,7 @@ export const en: Record<string, string> = {
   // Language
   'language.label': 'Language',
 
-  'autosave.details': 'An autosaved project was found from {date}. Layers: {count}. Dimensions: {width} × {height} px.',
+  'autosave.details': 'Autosaved on {date}. Layers: {count}. Dimensions: {width} × {height} px.',
   'autosave.discard': 'Discard',
   'autosave.restore': 'Restore',
   'autosave.title': 'Recover Previous Session?',
@@ -299,13 +300,14 @@ export const en: Record<string, string> = {
   'shape.color': 'Shape color',
   'shape.cornerRadius': 'Corner Radius',
   'shape.fill': 'Fill (solid)',
-  'shape.hint': 'Click and drag on the canvas to draw. Hold Shift to constrain.',
+  'shape.hint': 'Drag on the canvas to draw. Hold Shift to draw a square or circle, or snap a line to 45° steps.',
   'shape.mode': 'Mode',
   'shape.stroke': 'Stroke (outline)',
   'shape.strokeWidth': 'Stroke Width',
   'shape.title': 'Shape',
 
   'shortcut.hint': '{label} ({shortcut})',
+  'shortcut.singleLetter': 'Single-letter shortcuts',
 
   'text.bold': 'Bold',
   'text.font': 'Font',

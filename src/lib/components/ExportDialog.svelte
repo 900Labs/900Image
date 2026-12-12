@@ -79,7 +79,7 @@
 </script>
 
 <div class="fixed inset-0 bg-black/50 flex items-center justify-center z-50" role="presentation" onclick={() => onclose?.()} onkeydown={(e) => e.key === 'Escape' && onclose?.()}>
-  <div class="bg-surface-light rounded-lg p-6 w-96 shadow-2xl" role="dialog" aria-label={i18n.t('export.title')} tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
+  <div class="bg-surface-light rounded-lg p-6 w-96 shadow-2xl" role="dialog" aria-modal="true" aria-label={i18n.t('export.title')} tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
     <h2 class="text-lg font-semibold mb-4">{i18n.t('export.title')}</h2>
 
     <div class="space-y-4">
@@ -118,7 +118,7 @@
         <div>
           <label class="text-xs text-gray-500 block mb-1">
             {i18n.t('export.qualityValue', { value: quality })}
-            <input type="range" min="1" max="100" bind:value={quality} class="w-full mt-1" />
+            <input type="range" min="1" max="100" bind:value={quality} aria-label={i18n.t('export.quality')} class="w-full mt-1" />
           </label>
         </div>
       {/if}
@@ -143,6 +143,7 @@
               oninput={onWidthChange}
               class="w-20 bg-surface-dark px-2 py-1 rounded text-sm outline-none"
               placeholder={i18n.t('dialog.width')}
+              aria-label={i18n.t('dialog.width')}
             />
             <span class="text-gray-500">x</span>
             <input
@@ -151,6 +152,7 @@
               oninput={onHeightChange}
               class="w-20 bg-surface-dark px-2 py-1 rounded text-sm outline-none"
               placeholder={i18n.t('dialog.height')}
+              aria-label={i18n.t('dialog.height')}
             />
             <button
               class="px-2 py-1 text-xs rounded hover:bg-surface-lighter {aspectLock ? 'text-accent' : 'text-gray-500'}"
@@ -170,7 +172,7 @@
       <button class="flex-1 px-4 py-2 rounded bg-surface-dark hover:bg-surface-lighter text-gray-400 text-sm" onclick={() => onclose?.()}>
         {i18n.t('dialog.cancel')}
       </button>
-      <button class="flex-1 px-4 py-2 rounded bg-accent text-surface-dark hover:bg-accent-hover font-medium text-sm disabled:opacity-50" onclick={doExport} disabled={exporting}>
+      <button class="flex-1 px-4 py-2 rounded bg-accent text-surface-dark hover:bg-accent-hover font-medium text-sm aria-disabled:opacity-50" onclick={doExport} aria-disabled={exporting}>
         {i18n.t(exporting ? 'export.exporting' : 'action.export')}
       </button>
     </div>

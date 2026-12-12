@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { i18n } from '../utils/i18n.svelte';
+  import { formatShortcut } from '../utils/shortcuts';
   import { editor } from '../stores/editor.svelte';
   import type { ToolType } from '../types';
   import { toast } from '../stores/toast.svelte';
@@ -13,22 +15,25 @@
   } from '../utils/limits';
 
   let fileInput: HTMLInputElement;
+  let undoButton: HTMLButtonElement;
+  let redoButton: HTMLButtonElement;
 
   interface Props {
-    onexport?: () => void;
-    onresize?: () => void;
-    onnewcanvas?: () => void;
+    onexport?: (trigger: HTMLButtonElement) => void;
+    onresize?: (trigger: HTMLButtonElement) => void;
+    onnewcanvas?: (trigger: HTMLButtonElement) => void;
     onsaveproject?: () => void;
     onloadproject?: () => void;
-    onrecover?: () => void;
+    onrecover?: (trigger: HTMLButtonElement) => void;
     canReplace?: () => boolean;
     blocked?: boolean;
-    onrotate?: () => void;
-    onbatch?: () => void;
-    onprint?: () => void;
+    toolShortcuts?: boolean;
+    onrotate?: (trigger: HTMLButtonElement) => void;
+    onbatch?: (trigger: HTMLButtonElement) => void;
+    onprint?: (trigger: HTMLButtonElement) => void;
   }
 
-  let { onexport, onresize, onnewcanvas, onsaveproject, onloadproject, onrotate, onbatch, onprint, onrecover, canReplace, blocked }: Props = $props();
+  let { onexport, onresize, onnewcanvas, onsaveproject, onloadproject, onrotate, onbatch, onprint, onrecover, canReplace, blocked, toolShortcuts = true }: Props = $props();
 
   const tools: { id: ToolType; shortcut: string; icon: string }[] = [
     { id: 'move', shortcut: 'V', icon: '↖' },
@@ -127,22 +132,38 @@
   function isImportableFile(file: File): boolean {
     return isPsdFile(file) || isRasterImageFile(file);
   }
+
+  async function activateHistory(action: 'undo' | 'redo', event: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    const trigger = event.currentTarget;
+    editor[action]();
+    if (event.detail !== 0) return;
+    await tick();
+    if (!trigger.disabled || !trigger.isConnected) return;
+    if (document.activeElement !== trigger && document.activeElement !== document.body) return;
+
+    const opposite = action === 'undo' ? redoButton : undoButton;
+    if (!opposite.disabled) opposite.focus();
+    else document.getElementById('editor-canvas')?.focus({ preventScroll: true });
+  }
 </script>
 
 <svelte:window ondrop={handleDrop} ondragover={(e) => e.preventDefault()} />
 
 <header class="flex shrink-0 items-center gap-2 overflow-x-auto px-3 py-2 bg-surface-dark border-b border-surface-lighter">
-  <div class="flex items-center gap-2 mr-4">
-    <img src="/favicon.svg" alt="900Image" class="w-6 h-6" />
-    <span class="font-semibold text-sm">900Image</span>
+  <div class="hidden md:flex items-center gap-2 mr-4">
+    <img src="/favicon.svg" alt="" class="w-6 h-6" />
+    <h1 class="font-semibold text-sm">{i18n.t('app.title')}</h1>
   </div>
+  <h1 class="sr-only md:hidden">{i18n.t('app.title')}</h1>
 
   <div class="flex items-center gap-1">
     {#each tools as t}
+      {@const label = i18n.t(`tool.${t.id}`)}
       <button
         class="px-3 py-1.5 rounded text-sm transition-colors {editor.tool === t.id ? 'bg-accent text-surface-dark' : 'hover:bg-surface-lighter text-gray-400'}"
-        title={i18n.t('shortcut.hint', { label: i18n.t(`tool.${t.id}`), shortcut: t.shortcut })}
-        aria-label={i18n.t(`tool.${t.id}`)}
+        title={toolShortcuts ? i18n.t('shortcut.hint', { label, shortcut: t.shortcut }) : label}
+        aria-label={label}
+        aria-keyshortcuts={toolShortcuts ? t.shortcut : undefined}
         aria-pressed={editor.tool === t.id}
         onclick={() => editor.setTool(t.id)}
       >
@@ -154,17 +175,21 @@
   <div class="w-px h-6 bg-surface-lighter mx-1"></div>
 
   <button
+    bind:this={undoButton}
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
-    onclick={() => editor.undo()}
+    onclick={(event) => activateHistory('undo', event)}
     disabled={!editor.canUndo}
-    title={i18n.t('shortcut.hint', { label: i18n.t('action.undo'), shortcut: 'Ctrl+Z' })}
+    title={i18n.t('shortcut.hint', { label: i18n.t('action.undo'), shortcut: formatShortcut('Ctrl+Z') })}
+    aria-keyshortcuts="Control+Z Meta+Z"
     aria-label={i18n.t('action.undo')}
   >↶</button>
   <button
+    bind:this={redoButton}
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
-    onclick={() => editor.redo()}
+    onclick={(event) => activateHistory('redo', event)}
     disabled={!editor.canRedo}
-    title={i18n.t('shortcut.hint', { label: i18n.t('action.redo'), shortcut: 'Ctrl+Shift+Z' })}
+    title={i18n.t('shortcut.hint', { label: i18n.t('action.redo'), shortcut: formatShortcut('Ctrl+Shift+Z') })}
+    aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y Meta+Y"
     aria-label={i18n.t('action.redo')}
   >↷</button>
 
@@ -200,23 +225,26 @@
   >⇵</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
-    onclick={() => onrotate?.()}
+    onclick={(event) => onrotate?.(event.currentTarget)}
     disabled={!editor.hasImage}
     title={i18n.t('action.freeRotate')}
     aria-label={i18n.t('action.freeRotate')}
+    aria-haspopup="dialog"
   >⟲</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors"
-    onclick={() => onbatch?.()}
+    onclick={(event) => onbatch?.(event.currentTarget)}
     title={i18n.t('batch.title')}
     aria-label={i18n.t('batch.title')}
+    aria-haspopup="dialog"
   >⚙</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
-    onclick={() => onprint?.()}
+    onclick={(event) => onprint?.(event.currentTarget)}
     disabled={!editor.hasImage}
     title={i18n.t('print.title')}
     aria-label={i18n.t('print.title')}
+    aria-haspopup="dialog"
   >⎙</button>
 
   <div class="flex-1"></div>
@@ -225,13 +253,14 @@
 
   {#if editor.isDirty}<span id="unsaved-status" hidden>{i18n.t('autosave.unsaved')}</span>{/if}
   <button class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors" onclick={openFile}>{i18n.t('action.open')}</button>
-  <button class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors" onclick={() => onnewcanvas?.()}>{i18n.t('action.new')}</button>
+  <button class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors" aria-haspopup="dialog" onclick={(event) => onnewcanvas?.(event.currentTarget)}>{i18n.t('action.new')}</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={() => onsaveproject?.()}
     disabled={!editor.hasImage}
     aria-describedby={editor.isDirty ? 'unsaved-status' : undefined}
-    title={i18n.t('shortcut.hint', { label: i18n.t('action.saveProject'), shortcut: 'Ctrl+S' })}
+    title={i18n.t('shortcut.hint', { label: i18n.t('action.saveProject'), shortcut: formatShortcut('Ctrl+S') })}
+    aria-keyshortcuts="Control+S Meta+S"
   >{i18n.t('action.save')}{#if editor.isDirty}<span aria-hidden="true" class="text-accent"> •</span>{/if}</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors"
@@ -243,16 +272,20 @@
     title={i18n.t('autosave.recover')}
     aria-label={i18n.t('autosave.recover')}
     aria-haspopup="dialog"
-    onclick={() => onrecover?.()}
+    onclick={(event) => onrecover?.(event.currentTarget)}
   >↺</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
-    onclick={() => onresize?.()}
+    onclick={(event) => onresize?.(event.currentTarget)}
     disabled={!editor.hasImage}
+    aria-haspopup="dialog"
   >{i18n.t('export.resize')}</button>
   <button
     class="px-3 py-1.5 rounded text-sm bg-accent text-surface-dark hover:bg-accent-hover transition-colors disabled:opacity-30 font-medium"
-    onclick={() => onexport?.()}
+    onclick={(event) => onexport?.(event.currentTarget)}
     disabled={!editor.hasImage}
+    title={i18n.t('shortcut.hint', { label: i18n.t('action.export'), shortcut: formatShortcut('Ctrl+E') })}
+    aria-keyshortcuts="Control+E Meta+E"
+    aria-haspopup="dialog"
   >{i18n.t('action.export')}</button>
 </header>

@@ -42,6 +42,8 @@
     "test:large-image": "node scripts/large-image.mjs",
     "test:adjustments": "node scripts/adjustment-smoke.mjs",
     "test:history": "node scripts/desktop-history.mjs",
+    "test:accessibility": "node scripts/desktop-accessibility.mjs",
+    "test:languages": "node scripts/language-smoke.mjs",
     "test:input": "node scripts/input-smoke.mjs",
     "test:upgrade": "node scripts/offline-upgrade.mjs",
     "test:installed": "node scripts/offline-installed.mjs",
