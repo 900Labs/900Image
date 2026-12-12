@@ -17,7 +17,7 @@
 ## Next in order
 
 1. Collect RC2 feedback on project compatibility, layered PSD import and offline recovery. Reproduce reported regressions and repeat the [dependency checks](RELEASE_CHECKLIST.md#required-local-checks) when the offline build tools change.
-2. Improve the [remaining PSD differences](docs/release/project-compatibility.md#what-the-public-files-showed). Start with clipped Brightness/Contrast, then compare shadows, strokes and rasterized text against source exports. Check overlapping soft group masks with an independently authored file. Obtain a separate export for the file with no real merged image.
+2. Reduce the [remaining PSD differences](docs/release/project-compatibility.md#what-the-public-files-showed) around text near shadows and corners of outside strokes. Check overlapping soft group masks against an independent export. Test clipped Curves and Hue/Saturation next. Obtain a separate export for the file with no real merged image.
 3. Repeat the [installed RC2 upgrade](docs/release/project-compatibility.md#upgrade-from-the-shipped-rc2-app) at the deployment origin using native shortcuts and a network disconnect. Run the [large-image checks](docs/release/large-image-and-psd.md) on older hardware and the [desktop checks](docs/release/desktop-accessibility-languages.md) with the native Firefox picker and physical printers. Keep iOS Safari and Android Chrome open until devices are available.
 4. Follow up the automated seven-language, focus and keyboard checks with independent native-speaker review, real pen testing and screen-reader sessions. Triage failures before proposing a stable release.
 5. Apply the [release checklist](RELEASE_CHECKLIST.md) and record a separate decision before any stable promotion.

@@ -6,9 +6,11 @@ const RGB_COLOR_MODE = 3;
 const MAX_STRIP_PIXELS = 128 * 1024;
 
 export function canCheckVectorCoverage(source: PsdLayer): boolean {
-  const { mask, realMask, rawData, vectorFill, vectorMask, vectorStroke } = source;
+  const { mask, rawData, vectorFill, vectorMask, vectorStroke } = source;
+  const emptyUserMask = hasEmptyUserMask(source);
+  const realMask = emptyUserMask ? undefined : source.realMask;
   if (rawData?.colorMode !== RGB_COLOR_MODE || rawData.bitsPerChannel !== 8 ||
-      !mask?.fromVectorData || mask.disabled || hasMaskAdjustments(mask) ||
+      !mask?.fromVectorData || mask.disabled || hasMaskAdjustments(mask, emptyUserMask) ||
       vectorFill?.type !== 'color' || !('r' in vectorFill.color) || 'a' in vectorFill.color ||
       !vectorMask || vectorMask.disable || vectorMask.invert || vectorMask.fillStartsWithAllPixels ||
       !vectorMask.paths.length || vectorStroke?.strokeEnabled || vectorStroke?.fillEnabled === false ||
@@ -23,8 +25,16 @@ export function canCheckVectorCoverage(source: PsdLayer): boolean {
     !realMask.fromVectorData && !hasMaskAdjustments(realMask);
 }
 
-function hasMaskAdjustments(mask: LayerMaskData): boolean {
-  return (mask.userMaskDensity ?? 1) !== 1 || (mask.userMaskFeather ?? 0) !== 0 ||
+function hasEmptyUserMask(source: PsdLayer): boolean {
+  const mask = source.realMask;
+  // A zero-area white placeholder has no user coverage to feather. The
+  // vector portion still has to match every pixel of the base exactly.
+  return mask?.defaultColor === 255 && !mask.disabled && !mask.fromVectorData && mask.left === 0 && mask.right === 0 &&
+    mask.top === 0 && mask.bottom === 0 && !source.rawData?.channels.some(c => c.id === -3 && c.data);
+}
+
+function hasMaskAdjustments(mask: LayerMaskData, emptyUserMask = false): boolean {
+  return (mask.userMaskDensity ?? 1) !== 1 || (!emptyUserMask && (mask.userMaskFeather ?? 0) !== 0) ||
     (mask.vectorMaskDensity ?? 1) !== 1 || (mask.vectorMaskFeather ?? 0) !== 0;
 }
 
@@ -32,7 +42,7 @@ export function matchesVectorCoverage(
   layer: Layer, source: PsdLayer, primary: PixelData, real?: PixelData,
 ): boolean {
   if (!canCheckVectorCoverage(source) || !isByteMask(primary)) return false;
-  const activeReal = source.realMask?.disabled ? undefined : source.realMask;
+  const activeReal = source.realMask?.disabled || hasEmptyUserMask(source) ? undefined : source.realMask;
   if (activeReal ? !real || !isByteMask(real) : real !== undefined) return false;
 
   const ownerX = source.left ?? layer.x;

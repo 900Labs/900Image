@@ -30,18 +30,18 @@ Use `--browser=chrome` for the installed Chrome raster test. The PSD script also
 
 ## Measurements on 12 December 2026
 
-Each row used a fresh Linux ARM64 Playwright 1.62.0 container with two CPUs, no external network, 256 MiB of shared memory and no swap. Installed Chrome on macOS also passed the full JPEG comparison and PSD workflow separately without a container cap.
+Each row used a fresh Linux ARM64 Playwright 1.62.0 container with two CPUs, no external network, 256 MiB of shared memory and no swap. An earlier run in installed Chrome on macOS also passed the full JPEG comparison and PSD workflow separately without a container cap.
 
 | Input and browser | Memory cap | Peak in bytes | Outcome |
 | --- | ---: | ---: | --- |
-| JPEG, Chromium worker | 1536 MiB | 1,610,612,736 | Passed |
+| JPEG, Chromium worker | 1536 MiB | 1,599,283,200 | Passed |
 | JPEG, Chromium fallback | 1536 MiB | 1,610,612,736 | Passed |
-| PSD, Chromium | 2048 MiB | 1,452,285,952 | Passed |
-| PSD, Firefox | 2560 MiB | 1,751,900,160 | Passed |
-| PSD, WebKit | 2560 MiB | 2,193,612,800 | Passed |
-| PSD, WebKit repeat | 2560 MiB | 2,212,622,336 | Passed |
+| PSD, Chromium | 2048 MiB | 1,526,341,632 | Passed |
+| PSD, Firefox | 2560 MiB | 1,717,661,696 | Passed |
+| PSD, WebKit | 2560 MiB | 2,259,955,712 | Passed |
+| PSD, WebKit repeat | 2560 MiB | 2,262,589,440 | Passed |
 
-The JPEG was 3,633,207 bytes. Chromium saved a 55,832,957-byte project and a 41,874,407-byte PNG in both modes. The layered PSD was 3,046,514 bytes. All rows recorded zero out-of-memory kills. Both JPEG runs reached the cap, so they show little memory headroom.
+The JPEG was 3,633,207 bytes. Chromium saved a 55,832,957-byte project and a 41,874,407-byte PNG in both modes. The layered PSD was 3,046,514 bytes. All rows recorded zero out-of-memory kills. The JPEG fallback reached the cap and the worker came within 11 MiB of it. Both have little memory headroom.
 
 The Linux cgroup counter `memory.peak` includes the browser, runner, fixture generation and cached files. These measurements cannot establish the editor's memory use alone or minimum device RAM. For comparable measurements, prepare dependencies and the build before isolating the network, start one process per container, set the memory and memory-plus-swap limits equal and record `memory.peak` and `memory.events` before exit.
 
@@ -49,6 +49,6 @@ Earlier WebKit runs hit the 2560 MiB limit. Moving pixel verification out of the
 
 ## Remaining coverage
 
-The generated PSD uses 8-bit pixels. Unit tests cover admission estimates for higher bit depths and CMYK. The [follow-up on independently authored designs](project-compatibility.md) found three files with maximum channel differences of 40 or more, one gradient design within five levels and one file without a reliable reference. Isolated groups, masks, clipping and layer effects need further comparison with original renders. See the [PSD limitations](../user-guide.md) before relying on an import.
+The generated PSD uses 8-bit pixels. Unit tests cover admission estimates for higher bit depths and CMYK. The [follow-up on independently authored designs](project-compatibility.md) found one original 8-bit PSD with a maximum channel difference of 30, four with differences of five or less, four exact matches and one without a reliable reference. Isolated groups, masks, clipping and layer effects need further comparison with original renders. See the [PSD limitations](../user-guide.md) before relying on an import.
 
 The tests do not establish responsiveness on older hardware, physical touch behavior or native picker support. Physical iOS Safari and Android Chrome checks remain open. Stable promotion stays blocked.

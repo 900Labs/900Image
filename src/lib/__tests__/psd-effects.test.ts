@@ -1,0 +1,233 @@
+import type { Layer as PsdLayer, LayerEffectShadow, LayerEffectStroke } from 'ag-psd';
+import { describe, expect, it, vi } from 'vitest';
+import type { Layer, Rect } from '../types';
+import { LIMITS } from '../utils/limits';
+import { planPsdEffects, type PsdEffectPlan } from '../utils/psd-effects';
+
+const px = (value: number) => ({ units: 'Pixels' as const, value });
+
+function shadow(overrides: Partial<LayerEffectShadow> = {}): LayerEffectShadow {
+  return {
+    enabled: true, angle: 90, distance: px(3), size: px(0), opacity: 0.5,
+    color: { r: 0, g: 0, b: 0 }, blendMode: 'multiply', ...overrides,
+  };
+}
+
+function stroke(overrides: Partial<LayerEffectStroke> = {}): LayerEffectStroke {
+  return {
+    enabled: true, size: px(1), opacity: 1, position: 'outside', fillType: 'color',
+    color: { r: 25, g: 125, b: 225 }, ...overrides,
+  };
+}
+
+function bounds(width: number, height: number, x = 0, y = 0): Rect {
+  return { width, height, x, y };
+}
+
+function render(
+  plan: PsdEffectPlan, sourceWidth: number, sourceHeight: number,
+  sourceAlpha: readonly number[], mask?: readonly number[], maskEnabled = true,
+) {
+  function getImageData(alphas: readonly number[]) {
+    return vi.fn((x: number, y: number, width: number, height: number) => {
+      const image = new ImageData(width, height);
+      for (let row = 0; row < height; row++) {
+        for (let col = 0; col < width; col++) {
+          image.data[(row * width + col) * 4 + 3] = alphas[(row + y) * sourceWidth + col + x];
+        }
+      }
+      return image;
+    });
+  }
+  const sourceRead = getImageData(sourceAlpha);
+  const maskRead = mask && getImageData(mask);
+  const layer = {
+    width: sourceWidth, height: sourceHeight,
+    ctx: { getImageData: sourceRead }, mask: mask && {}, maskCtx: { getImageData: maskRead }, maskEnabled,
+  } as unknown as Layer;
+  const rgba = new Uint8ClampedArray(plan.width * plan.height * 4);
+  const createImageData = vi.fn((width: number, height: number) => new ImageData(width, height));
+  const putImageData = vi.fn((strip: ImageData, x: number, y: number, _sx: number, _sy: number, width: number, height: number) => {
+    rgba.set(strip.data.subarray(0, width * height * 4), (y * plan.width + x) * 4);
+  });
+  plan.draw({ createImageData, putImageData } as unknown as CanvasRenderingContext2D, layer);
+  return {
+    sourceRead, maskRead, createImageData, putImageData,
+    at(x: number, y: number) {
+      const i = ((y - plan.y) * plan.width + x - plan.x) * 4;
+      return [...rgba.subarray(i, i + 4)];
+    },
+  };
+}
+
+describe('PSD shadow and outside stroke', () => {
+  it('moves a hard shadow away from the light and multiplies mask and source alpha once', () => {
+    const [plan] = planPsdEffects({ effects: { dropShadow: [shadow()] } }, bounds(2, 1, -3, 5));
+    expect(plan).toMatchObject({
+      x: -3, y: 8, width: 2, height: 1, opacity: 0.5, blendMode: 'multiply', suffix: ' / Shadow',
+    });
+    const masked = render(plan, 2, 1, [255, 128], [0, 128]);
+    expect(masked.at(-3, 8)).toEqual([0, 0, 0, 0]);
+    expect(masked.at(-2, 8)).toEqual([0, 0, 0, 64]);
+    const disabled = render(plan, 2, 1, [255, 128], [0, 128], false);
+    expect(disabled.at(-2, 8)).toEqual([0, 0, 0, 128]);
+    expect(disabled.maskRead).not.toHaveBeenCalled();
+  });
+
+  it('accepts the round-tripped empty contour for a default hard shadow', () => {
+    const [plan] = planPsdEffects({
+      effects: { dropShadow: [shadow({ contour: { name: '', curve: [] } })] },
+    }, bounds(1, 1));
+    expect(plan).toMatchObject({ y: 3, suffix: ' / Shadow' });
+    expect(render(plan, 1, 1, [255]).at(0, 3)).toEqual([0, 0, 0, 255]);
+  });
+
+  it('preserves fractional offsets and uses the PSD global angle only when enabled', () => {
+    const [global] = planPsdEffects({
+      effects: { dropShadow: [shadow({ useGlobalLight: true, distance: px(1.5), size: px(0.1) })] },
+    }, bounds(1, 1, 9, 9), 0);
+    expect(global).toMatchObject({ x: 7, y: 9, width: 2, height: 1 });
+    const shifted = render(global, 1, 1, [255]);
+    expect(shifted.at(7, 9)[3]).toBe(128);
+    expect(shifted.at(8, 9)[3]).toBe(128);
+    const [local] = planPsdEffects({
+      effects: { dropShadow: [shadow({ useGlobalLight: false, distance: px(4) })] },
+    }, bounds(1, 1), 0);
+    expect(local).toMatchObject({ x: 0, y: 4, width: 1, height: 1 });
+  });
+
+  it('rounds a diagonal hard shadow onto the pixel grid', () => {
+    const [plan] = planPsdEffects({
+      effects: { dropShadow: [shadow({ angle: 45, distance: px(20) })] },
+    }, bounds(1, 1));
+    expect(plan).toMatchObject({ x: -14, y: 14, width: 1, height: 1 });
+    expect(render(plan, 1, 1, [255]).at(-14, 14)[3]).toBe(255);
+  });
+
+  it('conceals the shadow under the unshifted masked shape only when configured', () => {
+    const [concealed, unconfined] = planPsdEffects({
+      effects: { dropShadow: [
+        shadow({ layerConceals: false, distance: px(1) }),
+        shadow({ layerConceals: true, distance: px(1) }),
+      ] },
+    }, bounds(1, 2));
+    expect(render(concealed, 1, 2, [255, 255], [255, 128]).at(0, 1)[3]).toBe(127);
+    expect(render(unconfined, 1, 2, [255, 255], [255, 128]).at(0, 1)[3]).toBe(255);
+  });
+
+  it('conceals the shadow under the outside stroke silhouette independently of stroke opacity', () => {
+    const [concealed, unconfined] = planPsdEffects({
+      effects: {
+        stroke: [stroke({ opacity: 0.1 })],
+        dropShadow: [
+          shadow({ angle: 180, distance: px(2), layerConceals: false }),
+          shadow({ angle: 180, distance: px(2), layerConceals: true }),
+        ],
+      },
+    }, bounds(2, 1));
+    const drawn = render(concealed, 2, 1, [255, 255]);
+    expect(drawn.at(2, 0)[3]).toBe(0);
+    expect(drawn.at(3, 0)[3]).toBe(255);
+    expect(render(unconfined, 2, 1, [255, 255]).at(2, 0)[3]).toBe(255);
+    expect(concealed.transientBytes).toBeGreaterThan(unconfined.transientBytes);
+  });
+
+  it('lets an unbounded solid fill cast through its default-white mask at a canvas edge', () => {
+    const fill: PsdLayer = {
+      vectorFill: { type: 'color', color: { r: 255, g: 0, b: 0 } },
+      mask: { defaultColor: 255, left: 0, top: 0, right: 3, bottom: 1 },
+      rawData: { colorMode: 3, bitsPerChannel: 8, large: false, channels: [
+        { id: -2, compression: 0, data: Uint8Array.of(255, 0, 0) },
+      ] },
+      effects: { dropShadow: [shadow({ angle: 0, distance: px(2) })] },
+    };
+    const frame = bounds(3, 1);
+    const [plan] = planPsdEffects(fill, frame, undefined, frame);
+    expect(plan).toMatchObject({ ...frame, workPixels: 9 });
+    const edge = render(plan, 3, 1, [255, 255, 255], [255, 0, 0]);
+    expect([0, 1, 2].map(x => edge.at(x, 0)[3])).toEqual([0, 255, 255]);
+
+    const [withoutDocument] = planPsdEffects(fill, frame);
+    const [blackDefault] = planPsdEffects({ ...fill, mask: { ...fill.mask, defaultColor: 0 } }, frame, undefined, frame);
+    const [withoutFill] = planPsdEffects({ ...fill, vectorFill: undefined }, frame, undefined, frame);
+    const [noMaskData] = planPsdEffects({ ...fill, rawData: undefined }, frame, undefined, frame);
+    const [beyondRight] = planPsdEffects({ ...fill, mask: { ...fill.mask, right: 4 } }, frame, undefined, frame);
+    const [negative] = planPsdEffects({ ...fill, mask: { ...fill.mask, left: -1, positionRelativeToLayer: true } }, frame, undefined, frame);
+    for (const finite of [withoutDocument, blackDefault, withoutFill, noMaskData, beyondRight, negative]) {
+      expect(finite).toMatchObject({ x: -2, y: 0, width: 3, height: 1 });
+    }
+  });
+
+  it('creates a fading shadow with room for its blur on each edge', () => {
+    const [plan] = planPsdEffects({
+      effects: { dropShadow: [shadow({ size: px(8), distance: px(0), layerConceals: false })] },
+    }, bounds(40, 40));
+    const result = render(plan, 40, 40, Array(1600).fill(255));
+    expect(result.at(20, 20)[3]).toBe(255);
+    expect(result.at(20, -1)[3]).toBeGreaterThan(result.at(20, -5)[3]);
+    expect(result.at(20, -5)[3]).toBeGreaterThan(0);
+    expect(result.at(20, -5)).toEqual(result.at(20, 44));
+    expect(result.at(20, -5)).toEqual(result.at(-5, 20));
+  });
+
+  it('paints a circular one-pixel outside outline without painting the source interior', () => {
+    const [plan] = planPsdEffects({ effects: { stroke: [stroke()] } }, bounds(1, 1, 3, 4));
+    expect(plan).toMatchObject({ x: 2, y: 3, width: 3, height: 3, blendMode: 'normal', suffix: ' / Stroke' });
+    const result = render(plan, 1, 1, [255], [128]);
+    expect(result.at(3, 4)[3]).toBe(0);
+    expect(result.at(3, 3)).toEqual([25, 125, 225, 128]);
+    expect(result.at(3, 5)).toEqual([25, 125, 225, 128]);
+    expect(result.at(4, 4)).toEqual([25, 125, 225, 128]);
+    expect(result.at(2, 3)[3]).toBe(0);
+  });
+
+  it('returns enabled effects in bottom-to-top order with strokes nearest the base', () => {
+    const plans = planPsdEffects({
+      effects: {
+        dropShadow: [shadow(), shadow({ enabled: false }), shadow({ opacity: 0.25, blendMode: 'darken' })],
+        stroke: [stroke({ opacity: 0.75 }), stroke({ opacity: 0.2 })],
+      },
+    }, bounds(2, 1));
+    expect(plans.map(effect => [effect.suffix, effect.opacity, effect.blendMode])).toEqual([
+      [' / Shadow', 0.25, 'darken'], [' / Shadow', 0.5, 'multiply'],
+      [' / Stroke', 0.2, 'normal'], [' / Stroke', 0.75, 'normal'],
+    ]);
+  });
+
+  it('skips unsupported modes, styles, group masks, and geometry without allocating image data', () => {
+    const styles: PsdLayer = { effects: {
+      dropShadow: [
+        shadow({ choke: px(4) }),
+        shadow({ blendMode: 'dissolve' }),
+        shadow({ opacity: NaN }),
+        shadow({ present: false }),
+        shadow({ contour: { name: 'Curve', curve: [{ x: 0, y: 0 }, { x: 10, y: 50 }, { x: 255, y: 255 }] } }),
+      ],
+      stroke: [stroke({ position: 'inside' }), stroke({ fillType: 'gradient' }), stroke({ size: { units: 'Points', value: 5 } })],
+    } };
+    expect(planPsdEffects(styles, bounds(10, 10))).toEqual([]);
+    const normal = { effects: { dropShadow: [shadow()], stroke: [stroke()] } };
+    expect(planPsdEffects({ ...normal, clipping: true }, bounds(10, 10))).toEqual([]);
+    expect(planPsdEffects({ ...normal, layerMaskAsGlobalMask: true }, bounds(10, 10))).toEqual([]);
+    expect(planPsdEffects({ effects: { ...normal.effects, disabled: true } }, bounds(10, 10))).toEqual([]);
+    expect(planPsdEffects(normal, bounds(LIMITS.maxCanvasDimension + 1, 1))).toEqual([]);
+    expect(planPsdEffects({ effects: { stroke: [stroke()] } }, bounds(LIMITS.maxCanvasDimension, 1))).toEqual([]);
+    expect(planPsdEffects({ effects: { stroke: [stroke({ size: px(100) })] } }, bounds(1000, 1000))).toEqual([]);
+    expect(planPsdEffects({ effects: { dropShadow: Array(64).fill(shadow()) } }, bounds(2000, 1000))).toEqual([]);
+  });
+
+  it('bounds mask readback and pixel writes to strips and declares a working-memory estimate', () => {
+    const width = 300;
+    const height = 250;
+    const [plan] = planPsdEffects({ effects: { dropShadow: [shadow()] } }, bounds(width, height));
+    const result = render(plan, width, height, Array(width * height).fill(200), Array(width * height).fill(255));
+    expect(result.sourceRead.mock.calls.length).toBeGreaterThan(2);
+    expect(result.sourceRead.mock.calls.every(([, , cols, rows]) => cols * rows <= 65_536)).toBe(true);
+    expect(result.maskRead?.mock.calls.every(([, , cols, rows]) => cols * rows <= 65_536)).toBe(true);
+    expect(result.createImageData.mock.calls.every(([cols, rows]) => cols * rows <= 65_536)).toBe(true);
+    expect(result.putImageData).toHaveBeenCalledTimes(2);
+    expect(plan.transientBytes).toBe(width * height * 2 + 512 * 1024);
+    expect(result.at(20, 249)[3]).toBe(43);
+    expect(result.at(20, 252)[3]).toBe(200);
+  });
+});

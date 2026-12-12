@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Import simple clipped Brightness/Contrast adjustments, drop shadows and solid outside strokes from 8-bit RGB PSDs as separate pixel layers.
 - Import supported linear and reflected PSD gradient overlays as pixel layers and carry nested group masks onto editable layers.
 - Choose Lighter Color or Darker Color in all seven languages. Either mode requires project version 3, including on hidden layers. RC2 cannot open these projects.
 - Clip paint to the visible area of the layer beneath it. Keep clipping editable through Undo, Save, Load and offline recovery. **Clipped projects use version 3 and require a newer editor than RC2.**
@@ -17,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
 
 ### Fixed
+- Reduce color differences along rasterized text edges when the saved PSD image confirms how the text blends into a uniform background.
 - Avoid applying antialiased vector edges twice when the stored layer and mask prove that coverage is already present.
 - Preserve PSD Color Burn, Color Dodge, Hard Light and Soft Light when the file uses spaces in their names.
 - Prevent gradual color shifts when repeatedly opening and saving translucent PNG layers in affected WebKit and Firefox builds.
