@@ -190,6 +190,8 @@ See the [architecture guide](docs/architecture.md) for the document model, recov
 
 The [desktop and language checks](docs/release/desktop-accessibility-languages.md) cover native file pickers, keyboard focus, translated controls and offline language selection.
 
+The [real-project and installed upgrade checks](docs/release/project-compatibility.md) cover public PSDs, rotated photos, offline recovery and a Linux desktop shortcut. Some complex PSDs lose visual details on import. Compare with the original before exporting.
+
 ## Usage
 
 1. **Open an image** — Click "Open" or drag and drop an image file onto the canvas. PSD files are also supported.

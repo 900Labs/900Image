@@ -17,8 +17,8 @@
 ## Next in order
 
 1. Collect RC2 feedback on project compatibility, layered PSD import and offline recovery. Reproduce reported regressions and repeat the [dependency checks](RELEASE_CHECKLIST.md#required-local-checks) when the offline build tools change.
-2. Extend the [installed app tests](docs/release/0.9.0-rc.2-validation-matrix.md#installed-offline-app-on-12-december) to the target host and OS shortcuts. Repeat the [desktop checks](docs/release/desktop-accessibility-languages.md) with representative projects, the native Firefox picker and physical printer output. Keep physical iOS Safari and Android Chrome checks open until devices are available.
-3. Repeat the [16 MP editing and layered PSD checks](docs/release/large-image-and-psd.md) on older hardware with representative photos and independently authored PSDs. Check group appearance against the originals, including overlapping layers. The automated fixtures cover worker fallback, undo, project reload and recovery.
+2. Address the [six PSD appearance mismatches](docs/release/project-compatibility.md#what-the-public-files-showed). Start with clipping and vector-only content. Check each change against the embedded image and a reference export from the authoring application.
+3. Repeat the [installed RC2 upgrade](docs/release/project-compatibility.md#upgrade-from-the-shipped-rc2-app) at the deployment origin using native shortcuts and a network disconnect. Run the [large-image checks](docs/release/large-image-and-psd.md) on older hardware and the [desktop checks](docs/release/desktop-accessibility-languages.md) with the native Firefox picker and physical printers. Keep iOS Safari and Android Chrome open until devices are available.
 4. Follow up the automated seven-language, focus and keyboard checks with independent native-speaker review, real pen testing and screen-reader sessions. Triage failures before proposing a stable release.
 5. Apply the [release checklist](RELEASE_CHECKLIST.md) and record a separate decision before any stable promotion.
 

@@ -29,6 +29,8 @@ Use `npm run test:browser -- msedge` with an installed Microsoft Edge. Use `chro
 
 Repeat the [desktop and language checks](docs/release/desktop-accessibility-languages.md) for the candidate. Record native picker results, actual screen-reader use and independent language review separately from automation.
 
+Repeat the [real-project comparisons and installed RC2 upgrade](docs/release/project-compatibility.md). Record import fidelity separately from save and reload results. Check that the old build still opens offline after an interrupted update and that the retry preserves the recovery copies.
+
 For changes to PSD loading, filtering, rendering or memory limits, use the [full-size reliability checks](docs/release/large-image-and-psd.md) to compare the worker and fallback, verify recovery and check layered exports. Record the browser, memory limit and any failures alongside the result.
 
 For RC2, also run the [upgrade from the published RC1 source](docs/release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade) in a browser tab and an installed window. Check that offline recovery and reopening preserve the original adjustment pixels before opting into version 2.

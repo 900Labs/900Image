@@ -182,6 +182,8 @@ export const ar: Record<string, string> = {
   'toast.exportFailedDetail': 'فشل التصدير: \u2068{detail}\u2069',
   'toast.fileLoadFailed': 'تعذر تحميل \u2068{name}\u2069: \u2068{detail}\u2069',
   'toast.fileLoaded': 'تم تحميل \u2068{name}\u2069',
+  'toast.psdComposite': 'تم تحميل \u2068{name}\u2069 كصورة واحدة مدمجة. لم يُعثر على طبقات قابلة للتحرير.',
+  'toast.psdApproximate': 'تم تحميل \u2068{name}\u2069. قد تبدو بعض عناصر ملف \u2066PSD\u2069 مختلفة أو لا تظهر. قارن النتيجة بالأصل.',
   'toast.importFileLimit': 'الحد الأقصى للاستيراد: {limit} ملفًا. الملفات الزائدة التي تم تخطيها: {count}.',
   'toast.importLayerLimit': 'الحد الأقصى للطبقات: {limit}. تم تخطي الملفات المتبقية.',
   'toast.importMemoryLimit': 'توقف الاستيراد لإبقاء المستند ضمن حد الذاكرة الآمن.',

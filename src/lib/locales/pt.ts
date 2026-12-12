@@ -182,6 +182,8 @@ export const pt: Record<string, string> = {
   'toast.exportFailedDetail': 'Falha ao exportar: {detail}',
   'toast.fileLoadFailed': 'Não foi possível carregar {name}: {detail}',
   'toast.fileLoaded': '{name} foi carregado',
+  'toast.psdComposite': '{name} foi carregado como uma única imagem mesclada. Nenhuma camada editável foi encontrada.',
+  'toast.psdApproximate': '{name} foi carregado. Alguns elementos do PSD podem aparecer de forma diferente ou estar ausentes. Compare o resultado com o original.',
   'toast.importFileLimit': 'Limite de importação: {limit} arquivos. Arquivos excedentes ignorados: {count}.',
   'toast.importLayerLimit': 'Limite de camadas: {limit}. Os arquivos restantes foram ignorados.',
   'toast.importMemoryLimit': 'A importação foi interrompida para manter este documento dentro do limite seguro de memória.',

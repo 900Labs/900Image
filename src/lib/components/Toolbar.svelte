@@ -107,7 +107,12 @@
   async function loadDroppedFile(file: File): Promise<'loaded' | 'skipped' | 'resource-limit'> {
     try {
       if (isPsdFile(file)) {
-        await editor.loadPsd(file);
+        const notice = await editor.loadPsd(file);
+        if (notice) {
+          const key = notice === 'composite' ? 'toast.psdComposite' : 'toast.psdApproximate';
+          toast.info(i18n.t(key, { name: file.name }));
+          return 'loaded';
+        }
       } else if (isRasterImageFile(file)) {
         await editor.addImageLayer(file);
       } else {

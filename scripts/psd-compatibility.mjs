@@ -22,7 +22,8 @@ function imageData(width, height, colorAt) {
   for (let y = 0; y < height; y++) {
     const row = y * sy * stride;
     for (let x = 0; x < width; x++) {
-      const rgba = [...colorAt(x, y), 255];
+      const [r, g, b, a = 255] = colorAt(x, y);
+      const rgba = [r, g, b, a];
       for (let dx = 0; dx < sx; dx++) data.set(rgba, row + (x * sx + dx) * 4);
     }
     for (let dy = 1; dy < sy; dy++) data.copyWithin(row + dy * stride, row, row + stride);
@@ -212,7 +213,23 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
     };
 
     await page.goto(serverUrl);
+    if (!large) {
+      const merged = writePsdBuffer({
+        width: 3, height: 2, imageData: solid(3, 2, [0, 40, 120, 128]),
+        children: [{ name: 'Empty placeholder' }],
+      });
+      await pick('Open', { name: 'merged.psd', mimeType: psdMimeType, buffer: merged });
+      await page.getByRole('alert').filter({ hasText: 'as one merged image' }).waitFor();
+      await page.getByText('Background', { exact: true }).waitFor();
+      const background = await save();
+      assert.deepEqual(background.layers.map(layer => layer.name), ['Background']);
+      const rendered = await decodePng(page, await exportPng());
+      assert.deepEqual([rendered.width, rendered.height], [3, 2]);
+      assert.deepEqual(rendered.pixels, Array(6).fill([0, 40, 120, 128]).flat());
+      console.log(`${name}: empty PSD layer records fell back to the saved composite`);
+    }
     await pick('Open', { name: 'nested.psd', mimeType: psdMimeType, buffer: layered });
+    await page.getByRole('alert').filter({ hasText: 'Compare with the original' }).waitFor();
     const originalLayer = page.getByText('Outer/Inner/Masked tint', { exact: true });
     await originalLayer.waitFor();
     const original = await save();

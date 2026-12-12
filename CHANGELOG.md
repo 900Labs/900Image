@@ -9,9 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Pan and zoom from the keyboard, reorder layers with Alt and the arrow keys, and turn off single-letter shortcuts in the status bar.
+- Compare local artwork to reference images and test installed upgrades from the published RC2 archive. See the [compatibility results](docs/release/project-compatibility.md).
 - Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
 
 ### Fixed
+- Open the saved composite when PSD records contain no editable raster. Preserve partially transparent colors and flag complex designs that may differ from the original in all seven languages.
 - Keep keyboard focus in dialogs and return it to the initiating control. Improve keyboard operation of Batch, layer masks, adjustments and history.
 - Improve dialog contrast, accessible names and control sizes. Correct translations in all seven languages and isolate mixed-direction filenames in Arabic.
 - Show Command hints on macOS and recognize physical letter keys on Arabic and Devanagari layouts outside text entry.

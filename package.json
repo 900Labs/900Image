@@ -39,6 +39,7 @@
     "test:recovery": "node scripts/recovery-smoke.mjs",
     "test:layers": "node scripts/layered-output.mjs",
     "test:psd": "node scripts/psd-compatibility.mjs",
+    "test:project": "node scripts/project-compatibility.mjs",
     "test:large-image": "node scripts/large-image.mjs",
     "test:adjustments": "node scripts/adjustment-smoke.mjs",
     "test:history": "node scripts/desktop-history.mjs",

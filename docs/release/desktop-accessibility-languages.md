@@ -39,8 +39,8 @@ A separate Chromium scan with axe-core 4.14.1 covered 23 states, including the e
 
 ## All seven languages
 
-The English, Spanish, French, Portuguese, Hindi, Swahili and Arabic catalogs each contain 278 keys. Tests check the key sets and substitution parameters. The browser suite compares rendered controls with their catalog entries, validates document title, language and direction, and exercises the inspector and dialogs at 1366 × 850 and 320 × 720. Arabic mirrors the inspector. Each language can be selected and reloaded after the local server stops.
+The English, Spanish, French, Portuguese, Hindi, Swahili and Arabic catalogs each contained 278 keys in this desktop run. The [PSD import checks](project-compatibility.md) subsequently added two localized notices to each catalog. Tests check the key sets and substitution parameters. The browser suite compares rendered controls with their catalog entries, validates document title, language and direction, and exercises the inspector and dialogs at 1366 × 850 and 320 × 720. Arabic mirrors the inspector. Each language can be selected and reloaded after the local server stops.
 
 ## Remaining checks
 
-Test a screen reader with the editor, dialogs and recovery chooser. Have fluent reviewers check terminology and instructions in context for each language. Repeat the workflows with representative projects, a native Firefox picker, physical printers and input devices. Real iOS Safari and Android Chrome, deployment-origin upgrades and OS shortcut launches are still open. Playwright WebKit and simulated touch do not establish device behavior.
+Test a screen reader with the editor, dialogs and recovery chooser. Have fluent reviewers check terminology and instructions in context for each language. See the [follow-up on public projects](project-compatibility.md). Repeat the workflows with a native Firefox picker, physical printers and input devices. Real iOS Safari and Android Chrome, deployment-origin upgrades and OS shortcut launches are still open. Playwright WebKit and simulated touch do not establish device behavior.

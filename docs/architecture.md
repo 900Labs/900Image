@@ -64,6 +64,8 @@ Raster imports check file type, size, and signature before browser decode, then 
 
 PSD import checks two separate 256 MiB totals. The first estimates decoded buffers at 4 bytes per pixel for 8-bit RGBA, 5 for 8-bit CMYK and 8 or 16 for 16-bit or 32-bit channels. The second counts editable RGBA canvases including each retained mask at the full size of its layer. Actual browser memory also includes temporary copies, history and the display. The importer prefers a primary raster mask with pixels and can use the separate real mask when there is no active vector mask. Both checks use the same mask choice as the decoder.
 
+Only layers with color channel data count as editable rasters. If none qualify, the importer reads the embedded composite after checking the decoded size. The 8-bit path uses the original transparency flag to remove the white matte. A separate [project comparison](release/project-compatibility.md) checks initial appearance and persistence independently.
+
 The layer stack is flat. Each imported leaf carries its ancestor names, visibility and multiplied opacity. See the [user guide](user-guide.md) for differences from isolated group compositing.
 
 ## Outputs and background work

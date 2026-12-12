@@ -49,6 +49,6 @@ Earlier WebKit runs hit the 2560 MiB limit. Moving pixel verification out of the
 
 ## Remaining coverage
 
-The generated PSD uses 8-bit pixels. Unit tests cover admission estimates for higher bit depths and CMYK. Independently authored files, isolated groups with overlapping children, group masks, clipping and vector effects still need comparison with original renders. See the [PSD limitations](../user-guide.md) before relying on an import.
+The generated PSD uses 8-bit pixels. Unit tests cover admission estimates for higher bit depths and CMYK. The [follow-up on independently authored designs](project-compatibility.md) found differences in six PSDs. Isolated groups with overlapping children, group masks, clipping and vector effects need further comparison with original renders. See the [PSD limitations](../user-guide.md) before relying on an import.
 
 The tests do not establish responsiveness on older hardware, physical touch behavior or native picker support. Physical iOS Safari and Android Chrome checks remain open. Stable promotion stays blocked.
