@@ -19,7 +19,7 @@ Brief description of what this PR does and why.
 - [ ] Documentation updated if behavior, workflows, or public APIs changed
 - [ ] No new a11y warnings introduced
 - [ ] No `console.log` in production code
-- [ ] No personal paths, names, or secrets in code
+- [ ] Checked every commit, file, PR description, log, screenshot and attachment for secrets, personal information, machine names and local paths
 
 ## Related Issues
 

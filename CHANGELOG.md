@@ -7,20 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0-rc.2] - 2026-12-12
+
+This prerelease adds project recovery, new editing controls and offline upgrade checks. See the [validation matrix](docs/release/0.9.0-rc.2-validation-matrix.md) for test results and remaining device checks.
+
 ### Added
-- Release checks for oversized files, export and batch limits, local assets, and offline recovery of an RC1 project with live adjustments.
 - Separate project recovery copies, a recovery chooser and warnings when closing or replacing unsaved work.
-- Library coverage reports, an [architecture guide](docs/architecture.md) and browser tests for multiple tabs, print layouts, keyboard and touch input, and interrupted offline updates.
 - Two-color linear gradients, brush and eraser hardness, opacity and optional pen pressure for size.
 - Paintable layer masks with Hide and Reveal controls, collapsible mobile panels and keyboard navigation for dialogs.
+- Installed app tests for offline editing, recovery and an interrupted upgrade from RC1 with live adjustments.
+- Library coverage reports, an [architecture guide](docs/architecture.md) and browser tests for file limits, undo and redo, multiple tabs, print layouts, keyboard and touch input.
 - A layered PSD fixture, production browser checks, screenshots, a [user guide](docs/user-guide.md) and [deployment instructions](docs/deployment.md).
 
 ### Changed
-- Updated Vite to 8.2.6 and Vitest and its coverage adapter to 4.1.12. The production dependency versions are unchanged.
-- Project files use version 2 when an adjustment layer needs the updated Highlights, Shadows or Vibrance controls. Older builds can still open version 1 saves. See [project compatibility](docs/user-guide.md#adjust-light-and-color).
+- A live adjustment layer with nonzero corrected Highlights, Shadows or Vibrance settings requires project version 2. **RC1 cannot open version 2 files.** Keep an original copy before choosing **Update controls**. Other projects still save as version 1. See [project compatibility](docs/user-guide.md#sharing-with-an-older-editor).
 - Gaussian Blur and Sharpen use a worker for larger layers when available.
 - Seven languages now cover editor settings, dialogs, tooltips and app diagnostics.
-- Updated the build and test toolchain while retaining the supported Node.js versions and browser targets.
+- Updated Vite to 8.2.6 and Vitest and its coverage adapter to 4.1.12 while retaining the supported Node.js versions and browser targets.
 
 ### Fixed
 - Highlights and Shadows now change gradually in either direction around zero. Increasing Vibrance boosts muted colors. Existing adjustment layers keep their original appearance until you choose **Update controls**.
