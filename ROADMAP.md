@@ -1,8 +1,8 @@
 # 900Image roadmap
 
-The published prerelease is [v0.9.0-rc.1](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.1). This branch targets **v0.9.0-rc.2**. Stable release is blocked. Merging the [validation suite](https://github.com/900Labs/900Image/pull/6) did not waive device testing.
+[v0.9.0-rc.2](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.2) is a prerelease. Stable promotion remains blocked pending the [remaining validation](docs/release/0.9.0-rc.2-validation-matrix.md#checks-still-required).
 
-## Changes in the RC2 candidate
+## Changes in RC2
 
 - Reopen projects with legacy layer names. Keep project downloads within the loader’s size limit. Verify IndexedDB recovery after the app goes offline.
 - Protect unsaved edits, keep separate recovery copies across tabs and recover from an interrupted offline upgrade.
@@ -16,10 +16,10 @@ The published prerelease is [v0.9.0-rc.1](https://github.com/900Labs/900Image/re
 
 ## Next in order
 
-1. Review the [combined RC2 checks](docs/release/0.9.0-rc.2-validation-matrix.md#combined-candidate-on-12-december), including the development dependency updates. Verify the browser jobs on the revision to be tagged and test an upgrade on the target origin.
+1. Collect RC2 feedback on project compatibility, layered PSD import and offline recovery. Reproduce reported regressions and recheck the [remaining build dependency findings](docs/release/0.9.0-rc.2-validation-matrix.md#combined-candidate-on-12-december).
 2. Extend the [installed app tests](docs/release/0.9.0-rc.2-validation-matrix.md#installed-offline-app-on-12-december) to the target host and OS shortcuts. Test real projects, current Firefox and Edge on macOS, native file pickers and printer output. Keep physical iOS Safari and Android Chrome checks open until devices are available.
 3. Follow up the nine constrained raster checks with realistic images near the 16 MP limit on older hardware, including worker fallback and undo.
-4. Finish native-speaker review, real pen testing and assistive-technology checks. Triage failures before proposing another tag.
+4. Finish native-speaker review, real pen testing and assistive-technology checks. Triage failures before proposing a stable release.
 5. Apply the [release checklist](RELEASE_CHECKLIST.md) and record a separate decision before any stable promotion.
 
 ## Planning history

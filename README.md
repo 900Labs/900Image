@@ -39,7 +39,7 @@ Modern creative software is essential infrastructure, but subscription pricing, 
 | **Local-first architecture** | Images and projects stay in the browser. There is no backend, account, telemetry, analytics, or upload pipeline. The installed PWA works offline after its first load. |
 | **Community-maintained** | The roadmap, contribution process, security policy, and technical decisions live in this repository so anyone can inspect, improve, and adapt the tool. |
 
-The published prerelease is [v0.9.0-rc.1](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.1). This branch targets **v0.9.0-rc.2**. Stable release remains blocked pending the [remaining validation](docs/release/0.9.0-rc.2-validation-matrix.md).
+Download [v0.9.0-rc.2](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.2) for prerelease testing. Keep a copy of older projects before [updating adjustment controls](docs/user-guide.md#sharing-with-an-older-editor). RC1 cannot open version 2 files. Stable release remains blocked pending the [remaining validation](docs/release/0.9.0-rc.2-validation-matrix.md#checks-still-required).
 
 [User guide](docs/user-guide.md) · [Self-hosting](docs/deployment.md) · [Roadmap](ROADMAP.md)
 
