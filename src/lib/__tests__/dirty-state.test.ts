@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import { addMask, createLayer } from '../canvas/layer';
 import AdjustmentsPanel from '../components/AdjustmentsPanel.svelte';
 import CanvasArea from '../components/CanvasArea.svelte';
 import { editor } from '../stores/editor.svelte';
@@ -170,10 +171,21 @@ describe('document dirty state', () => {
     const loading = editor.loadProject(file);
     await vi.waitFor(() => expect(resolve).toBeTypeOf('function'));
     editor.newCanvas(12, 12);
-    resolve({ layers: [], width: 10, height: 10, activeLayerId: null });
+    const stale = createLayer(10, 10);
+    addMask(stale);
+    resolve({ layers: [stale], width: 10, height: 10, activeLayerId: stale.id });
     await expect(loading).rejects.toThrow();
+    expect([stale.canvas.width, stale.canvas.height, stale.mask!.width, stale.mask!.height]).toEqual([0, 0, 0, 0]);
     expect(editor.width).toBe(12);
     expect(editor.isDirty).toBe(false);
+  });
+
+  it('skips decoding when a file read has already become stale', async () => {
+    const loading = editor.loadProject(new File(['{}'], 'project.json'));
+    editor.addBlankLayer();
+    await expect(loading).rejects.toThrow();
+    expect(project.importProject).not.toHaveBeenCalled();
+    expect(editor.activeLayer?.canvas.width).toBe(10);
   });
 
   it('rejects a stale image import', async () => {

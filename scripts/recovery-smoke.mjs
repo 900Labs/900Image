@@ -76,6 +76,61 @@ async function download(page) {
   return data;
 }
 
+// Exercise the large native PNG reader on a layer and a separate mask. Use
+// the same browser's encoder for both the original and the saved copies.
+async function verifyLargeProject(page, context) {
+  const size = 1152;
+  const [dataUrl, maskDataUrl] = await page.evaluate(size => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const image = ctx.createImageData(size, size);
+    let seed = 42;
+    return [false, true].map(mask => {
+      for (let i = 0; i < image.data.length; i += 4) {
+        seed ^= seed << 13;
+        seed ^= seed >>> 17;
+        seed ^= seed << 5;
+        image.data[i] = seed & 255;
+        image.data[i + 1] = (seed >>> 8) & 255;
+        image.data[i + 2] = (seed >>> 16) & 255;
+        image.data[i + 3] = mask && i % 64 === 0 ? 0 : 255;
+      }
+      ctx.putImageData(image, 0, 0);
+      return canvas.toDataURL();
+    });
+  }, size);
+  assert(Math.min(dataUrl.length, maskDataUrl.length) > 4 * 1024 * 1024);
+  const layer = {
+    id: 'paint', name: 'Masked texture', width: size, height: size, x: 0, y: 0,
+    visible: true, opacity: 1, blendMode: 'normal', dataUrl, maskDataUrl, maskEnabled: true,
+  };
+  const project = {
+    version: 1, canvasWidth: size, canvasHeight: size, savedAt: 1, activeLayerId: layer.id, layers: [layer],
+  };
+  const check = async step => {
+    await page.getByText(layer.name, { exact: true }).waitFor();
+    const saved = JSON.parse(await download(page));
+    assert.equal(saved.activeLayerId, layer.id);
+    assert.equal(saved.layers.length, 1);
+    assert.equal(saved.layers[0].maskEnabled, true);
+    assert(saved.layers[0].dataUrl === dataUrl, step + ' changed the layer PNG');
+    assert(saved.layers[0].maskDataUrl === maskDataUrl, step + ' changed the mask PNG');
+  };
+  await pick(page, 'Load', {
+    name: 'texture.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
+  });
+  await check('Load');
+  await context.clock.fastForward(31000);
+  await waitForRecords(page, entries => entries.some(entry => entry.width === size));
+  await page.reload();
+  await page.locator('#autosave-entry').waitFor();
+  assert.match(await page.locator('#autosave-details').innerText(), /1152/);
+  await button(page, 'Restore').click();
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  await check('Restore');
+}
+
 async function verify(name, context, origin) {
   const errors = [];
   async function open() {
@@ -160,8 +215,9 @@ async function verify(name, context, origin) {
   delete saved.savedAt;
   delete recovered.savedAt;
   assert.deepEqual(recovered, saved, 'The next recovery copy must match the downloaded project');
+  await verifyLargeProject(page, context);
   assert.deepEqual(errors, []);
-  console.log(name, 'independent autosaves, idle tabs, selective restore/discard, replacement guards and post-save recovery passed');
+  console.log(name, 'independent autosaves, idle tabs, selective restore/discard, replacement guards, post-save recovery and large masked project passed');
 }
 
 const names = process.argv.slice(2);

@@ -52,6 +52,14 @@ export function createLayer(
   };
 }
 
+// Only release canvases that no longer belong to a live document.
+export function releaseLayerCanvases(layers: Layer[]): void {
+  for (const { canvas, mask } of layers) {
+    canvas.width = canvas.height = 0;
+    if (mask) mask.width = mask.height = 0;
+  }
+}
+
 export function createLayerFromImage(
   img: HTMLImageElement | ImageBitmap,
   name: string = 'Image',

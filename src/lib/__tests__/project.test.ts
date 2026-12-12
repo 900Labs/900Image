@@ -126,6 +126,37 @@ describe('project layer names', () => {
   });
 });
 
+describe('partial project cleanup', () => {
+  it('releases pending layers and masks if the last mask fails without clearing the open document', async () => {
+    editor.newCanvas(12, 12);
+    editor.addBlankLayer();
+    const active = editor.activeLayer!;
+    const project = validateProjectFile(validProject());
+    const first = project.layers[0];
+    first.maskDataUrl = first.dataUrl;
+    const broken = first.dataUrl + 'AAAA';
+    project.layers.push({ ...first, id: 'layer-2', maskDataUrl: broken });
+
+    vi.stubGlobal('Image', class {
+      onload?: () => void;
+      onerror?: () => void;
+      set src(url: string) { queueMicrotask(() => url === broken ? this.onerror?.() : this.onload?.()); }
+    });
+    const canvases: HTMLCanvasElement[] = [];
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+      if (this.width === 10 && this.height === 10) canvases.push(this);
+      return getContext.call(this, '2d');
+    });
+    await expect(editor.restoreAutosave(project)).rejects.toThrow('Project contains an invalid layer image.');
+    expect(canvases).toHaveLength(4);
+    for (const canvas of canvases) expect([canvas.width, canvas.height]).toEqual([0, 0]);
+    expect(editor.activeLayer).toBe(active);
+    expect(active.canvas.width).toBe(12);
+    expect(editor.isDirty).toBe(true);
+  });
+});
+
 describe('project download size', () => {
   it('downloads at the load limit and rejects one byte over with a localized diagnostic', () => {
     const project = validateProjectFile(validProject());

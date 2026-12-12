@@ -1,6 +1,7 @@
 import type { AdjustmentValues, AdjustmentVersion, BlendMode, Layer } from '../types';
 import { BLEND_MODES } from '../types';
-import { createLayer, normalizeLayerName, updateThumbnail } from '../canvas/layer';
+import { createLayer, normalizeLayerName, releaseLayerCanvases, updateThumbnail } from '../canvas/layer';
+import { drawNativeProjectPng, PROJECT_DATA_URL_PREFIX } from './project-native-png';
 import { restoreRgbaPng, type RgbaWriteMode } from './project-png';
 import {
   LIMITS,
@@ -44,7 +45,6 @@ export interface ProjectFile {
 
 type ProjectVersion = 1 | 2 | 3;
 
-const PROJECT_DATA_URL_PREFIX = 'data:image/png;base64,';
 const MAX_ID_LENGTH = 120;
 
 function usesVersionSensitiveControls(values: AdjustmentValues | null | undefined): boolean {
@@ -138,38 +138,44 @@ export async function importProject(project: ProjectFile): Promise<{
   const layers: Layer[] = [];
   const pngMode = await projectPngMode();
 
-  for (const ld of safeProject.layers) {
-    const layer = createLayer(ld.width, ld.height, ld.name, ld.x, ld.y);
-    // Avoid holding two full decoded copies of a large layer on affected engines.
-    if (pngMode === 'native' || !await restoreRgbaPng(layer.ctx, ld.dataUrl, pngMode)) {
-      layer.ctx.drawImage(await loadProjectImage(ld.dataUrl), 0, 0);
-    }
-    layer.opacity = ld.opacity;
-    layer.visible = ld.visible;
-    layer.blendMode = ld.blendMode;
-    if (ld.clipped) layer.clipped = true;
-    if (ld.clippingPassThrough) layer.clippingPassThrough = true;
-    layer.id = ld.id;
-    layer.isAdjustment = ld.isAdjustment === true;
-    layer.adjustmentValues = ld.adjustmentValues ? { ...ld.adjustmentValues } : null;
-    // Keep v1 file data field-free and infer its rendering behavior on the editor layer only.
-    layer.adjustmentVersion = ld.adjustmentVersion ??
-      (layer.isAdjustment && usesVersionSensitiveControls(ld.adjustmentValues) ? 1 : 2);
+  // Register each canvas before its first draw so a later decode failure
+  // can release the entire pending document, including a partial mask.
+  try {
+    for (const ld of safeProject.layers) {
+      const layer = createLayer(ld.width, ld.height, ld.name, ld.x, ld.y);
+      layers.push(layer);
+      // Avoid holding two full decoded copies of a large layer on affected engines.
+      if (pngMode === 'native' || !await restoreRgbaPng(layer.ctx, ld.dataUrl, pngMode)) {
+        await drawNativeProjectPng(layer.ctx, ld.dataUrl);
+      }
+      layer.opacity = ld.opacity;
+      layer.visible = ld.visible;
+      layer.blendMode = ld.blendMode;
+      if (ld.clipped) layer.clipped = true;
+      if (ld.clippingPassThrough) layer.clippingPassThrough = true;
+      layer.id = ld.id;
+      layer.isAdjustment = ld.isAdjustment === true;
+      layer.adjustmentValues = ld.adjustmentValues ? { ...ld.adjustmentValues } : null;
+      // Keep v1 file data field-free and infer its rendering behavior on the editor layer only.
+      layer.adjustmentVersion = ld.adjustmentVersion ??
+        (layer.isAdjustment && usesVersionSensitiveControls(ld.adjustmentValues) ? 1 : 2);
 
-    if (ld.maskDataUrl) {
-      const maskImg = await loadProjectImage(ld.maskDataUrl);
-      const maskCanvas = document.createElement('canvas');
-      maskCanvas.width = ld.width;
-      maskCanvas.height = ld.height;
-      const maskCtx = maskCanvas.getContext('2d')!;
-      maskCtx.drawImage(maskImg, 0, 0);
-      layer.mask = maskCanvas;
-      layer.maskCtx = maskCtx;
-      layer.maskEnabled = ld.maskEnabled === true;
-    }
+      if (ld.maskDataUrl) {
+        const maskCanvas = document.createElement('canvas');
+        layer.mask = maskCanvas;
+        maskCanvas.width = ld.width;
+        maskCanvas.height = ld.height;
+        const maskCtx = maskCanvas.getContext('2d')!;
+        await drawNativeProjectPng(maskCtx, ld.maskDataUrl);
+        layer.maskCtx = maskCtx;
+        layer.maskEnabled = ld.maskEnabled === true;
+      }
 
-    updateThumbnail(layer);
-    layers.push(layer);
+      updateThumbnail(layer);
+    }
+  } catch (error) {
+    releaseLayerCanvases(layers);
+    throw error;
   }
 
   return {
@@ -357,26 +363,13 @@ async function probePngRoundTrip(): Promise<PngMode> {
   pixel.data.set([200, 1, 2, 128]);
   ctx.putImageData(pixel, 0, 0);
   const before = ctx.getImageData(0, 0, 1, 1).data;
-  const img = await loadProjectImage(canvas.toDataURL('image/png'));
+  const url = canvas.toDataURL('image/png');
   ctx.clearRect(0, 0, 1, 1);
-  ctx.drawImage(img, 0, 0);
+  await drawNativeProjectPng(ctx, url);
   const after = ctx.getImageData(0, 0, 1, 1).data;
   if (before.every((value, i) => value === after[i])) return 'native';
   // A blue value of 2 at half alpha reads back as 3 with upward rounding.
   return before[2] === 3 ? 'rounds-up' : 'direct';
-}
-
-function loadProjectImage(dataUrl: string): Promise<HTMLImageElement> {
-  if (!dataUrl.startsWith(PROJECT_DATA_URL_PREFIX)) {
-    return Promise.reject(new UserFacingError('Project images must be embedded PNG data.'));
-  }
-
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new UserFacingError('Project contains an invalid layer image.'));
-    img.src = dataUrl;
-  });
 }
 
 function readProjectDataUrl(value: unknown, label: string, expectedWidth: number, expectedHeight: number): string {

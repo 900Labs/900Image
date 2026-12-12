@@ -1,5 +1,5 @@
 import type { Layer, ToolType, AdjustmentValues, AdjustmentVersion, Rect, ShapeMode, Point } from '../types';
-import { createLayer, duplicateLayer, updateThumbnail, addMask, normalizeLayerName, removeMask, toggleMask } from '../canvas/layer';
+import { createLayer, duplicateLayer, releaseLayerCanvases, updateThumbnail, addMask, normalizeLayerName, removeMask, toggleMask } from '../canvas/layer';
 import { renderComposite, flattenToCanvas } from '../canvas/renderer';
 import { Viewport } from '../canvas/viewport';
 import { applyAdjustments } from '../filters/adjustments';
@@ -198,10 +198,7 @@ class EditorStore {
   private replaceAllLayers(next: Layer[]): void {
     const previous = this.layers;
     this.layers = next;
-    for (const { canvas, mask } of previous) {
-      canvas.width = canvas.height = 0;
-      if (mask) mask.width = mask.height = 0;
-    }
+    releaseLayerCanvases(previous);
   }
 
   private assertUnchanged(version: number): void {
@@ -1394,18 +1391,8 @@ class EditorStore {
   async loadProject(file: File): Promise<void> {
     const version = this.changeVersion;
     const project = await loadProjectFile(file);
-    const result = await importProject(project);
     this.assertUnchanged(version);
-    this.pushHistory(false);
-    this.replaceAllLayers(result.layers);
-    this.width = result.width;
-    this.height = result.height;
-    this.activeLayerId = result.activeLayerId;
-    this.viewport.setCanvasSize(this.width, this.height);
-    this.viewport.fitToScreen();
-    this.zoom = this.viewport.zoom;
-    this.replaceDocument(false);
-    this.triggerRender();
+    await this.replaceFromProject(project, version, false);
   }
 
   async recoverySnapshot(): Promise<ProjectFile | null> {
@@ -1414,10 +1401,18 @@ class EditorStore {
   }
 
   async restoreAutosave(project: ProjectFile): Promise<void> {
-    const version = this.changeVersion;
+    await this.replaceFromProject(project, this.changeVersion, true);
+  }
+
+  private async replaceFromProject(project: ProjectFile, version: number, dirty: boolean): Promise<void> {
     const result = await importProject(project);
-    this.assertUnchanged(version);
-    this.pushHistory(false);
+    try {
+      this.assertUnchanged(version);
+      this.pushHistory(false);
+    } catch (error) {
+      releaseLayerCanvases(result.layers);
+      throw error;
+    }
     this.replaceAllLayers(result.layers);
     this.width = result.width;
     this.height = result.height;
@@ -1425,7 +1420,7 @@ class EditorStore {
     this.viewport.setCanvasSize(this.width, this.height);
     this.viewport.fitToScreen();
     this.zoom = this.viewport.zoom;
-    this.replaceDocument(true);
+    this.replaceDocument(dirty);
     this.triggerRender();
   }
 

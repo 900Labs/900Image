@@ -92,6 +92,8 @@ The editor checks for changes about every 30 seconds and tries again when the pa
 
 Recovery copies stay in IndexedDB even after a project download. Private browsing, clearing site data or a full storage quota can prevent recovery. A final save when closing the tab is never guaranteed. Keep a project file for important work.
 
+If a large project fails to open, save any other work and close unused tabs before trying again. Keep the recovery copy until you have opened and checked a downloaded project. **Discard** removes that copy.
+
 ### Export and print
 
 Choose **Export** to create PNG, JPEG, or WebP output. Flatten to include the visible composite, including masks and adjustments. Active-layer export uses the layer's raw pixels and its own aspect ratio when resizing. Choose **Print** for paper size, orientation, fit, and margins. Allow the print popup if the browser blocks it. Batch processing accepts multiple images for resize, format conversion, and adjustments.
