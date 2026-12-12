@@ -33,6 +33,8 @@ For the ten 8-bit PSDs, Pillow 12.3.0 read the merged pixels into PNGs. The reru
 
 The browser suite generates separate fixtures for masked siblings, offsets, hidden and missing bases, vector fills, translucent clipping and Multiply. It checks editable masks, exported pixels, project reload, releasing the last clip by keyboard and Undo. Run `npm run test:psd -- chromium firefox webkit` after building.
 
+The translucent fixture exposed progressive color loss in Linux WebKit. With alpha fixed at 128, six consecutive native PNG reloads reduced red from 199 to 187. The test now feeds each saved project into the next reload and requires byte-identical layer PNGs across three cycles. A runtime check selects direct pixel restoration for supported RGBA PNGs on affected engines. Other PNG formats and engines without native decompression keep browser decoding.
+
 The following comparisons used eleven additional [psd-tools files](https://github.com/psd-tools/psd-tools/tree/62d8a13ead3b50e20656be9770438fdbe0763ba1/tests/psd_files). These are separate from the fourteen inputs above.
 
 - Six [clipping-alpha fixtures](https://github.com/psd-tools/psd-tools/tree/62d8a13ead3b50e20656be9770438fdbe0763ba1/tests/psd_files/clipping-alpha) have companion PNGs. Both browsers matched every alpha value. The opaque control matched exactly. The other five differed by at most four RGB levels at partial alpha.
@@ -55,7 +57,7 @@ PROJECT_INPUT=release-fixtures/layered-12x10.psd npm run test:project -- --brows
 - `PROJECT_EXPECTED` optionally supplies JSON with `width`, `height`, `layerCount` or a bottom-to-top `layers` array. Use one object per layer. For example, `{"layers":[{},{"hasMask":true,"clipped":false},{"visible":false}]}` checks the mask, clipping state and hidden marker in the fixture.
 - Use `chromium`, `firefox`, `webkit`, `chrome` or `msedge`. The test uses a loopback preview, blocks external page requests, copies inputs under generic names and removes temporary copies on exit. It prints aggregate differences. Keep private inputs and diagnostic logs out of pull requests.
 
-The [full-size tests](large-image-and-psd.md) also passed. For the existing 15.96 MP layered PSD, the Linux Chromium container peaked at 1,279,475,712 bytes under a 2048 MiB cap. Firefox peaked at 1,704,570,880 bytes and WebKit at 2,277,466,112 and 2,255,200,256 bytes under a 2560 MiB cap. Both 16 MP JPEG paths reached their 1536 MiB limit and returned matching filtered pixels. No run recorded an out-of-memory event. The large PSD tests raster masks and history. The clipping fixtures are smaller.
+The [full-size tests](large-image-and-psd.md) also passed. For the existing 15.96 MP layered PSD, the Linux Chromium container peaked at 1,502,162,944 bytes under a 2048 MiB cap. Firefox peaked at 1,851,387,904 bytes and WebKit at 2,246,463,488 and 2,443,038,720 bytes under a 2560 MiB cap. Both 16 MP JPEG paths reached their 1536 MiB limit and returned matching filtered pixels. No run recorded an out-of-memory event. The large PSD tests raster masks and history. The clipping fixtures are smaller.
 
 ## Upgrade from the shipped RC2 app
 

@@ -243,7 +243,7 @@ Designed for older hardware and low-bandwidth environments:
 
 - No virtual DOM runtime (Svelte 5 compiles to direct DOM updates)
 - Canvas 2D API (works on any GPU/driver, no WebGL required)
-- The main editor script is about 110 kB gzipped. The optional PSD parser adds about 84 kB gzipped.
+- The main editor script is about 111 kB gzipped. The optional PSD parser adds about 84 kB gzipped.
 - Editing runs locally. The service worker caches static assets and checks for app updates.
 - Resource guardrails protect lower-memory devices:
   - Maximum canvas/layer size: 8,192px per side and 16,000,000 total pixels

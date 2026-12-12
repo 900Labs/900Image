@@ -1,6 +1,7 @@
 import type { AdjustmentValues, AdjustmentVersion, BlendMode, Layer } from '../types';
 import { BLEND_MODES } from '../types';
 import { createLayer, normalizeLayerName, updateThumbnail } from '../canvas/layer';
+import { restoreRgbaPng } from './project-png';
 import {
   LIMITS,
   UserFacingError,
@@ -128,11 +129,14 @@ export async function importProject(project: ProjectFile): Promise<{
 }> {
   const safeProject = validateProjectFile(project);
   const layers: Layer[] = [];
+  const preserveStraightAlpha = await needsStraightAlphaDecode();
 
   for (const ld of safeProject.layers) {
-    const img = await loadProjectImage(ld.dataUrl);
     const layer = createLayer(ld.width, ld.height, ld.name, ld.x, ld.y);
-    layer.ctx.drawImage(img, 0, 0);
+    // Avoid holding two full decoded copies of a large layer on affected engines.
+    if (!preserveStraightAlpha || !await restoreRgbaPng(layer.ctx, ld.dataUrl)) {
+      layer.ctx.drawImage(await loadProjectImage(ld.dataUrl), 0, 0);
+    }
     layer.opacity = ld.opacity;
     layer.visible = ld.visible;
     layer.blendMode = ld.blendMode;
@@ -320,6 +324,28 @@ function readAdjustmentVersion(value: unknown, layerName: string): AdjustmentVer
 function canvasToPngDataUrl(canvas: HTMLCanvasElement): string {
   validateCanvasSize(canvas.width, canvas.height, 'Project layer');
   return canvas.toDataURL('image/png');
+}
+
+// Some canvas implementations truncate color on each PNG reload at partial
+// alpha. Probe the actual read/write path once, without relying on a user agent.
+let straightAlphaProbe: Promise<boolean> | undefined;
+function needsStraightAlphaDecode(): Promise<boolean> {
+  return straightAlphaProbe ??= probePngRoundTrip().catch(() => false);
+}
+
+async function probePngRoundTrip(): Promise<boolean> {
+  if (typeof DecompressionStream === 'undefined') return false;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext('2d')!;
+  const pixel = ctx.createImageData(1, 1);
+  pixel.data.set([200, 0, 0, 128]);
+  ctx.putImageData(pixel, 0, 0);
+  const red = ctx.getImageData(0, 0, 1, 1).data[0];
+  const img = await loadProjectImage(canvas.toDataURL('image/png'));
+  ctx.clearRect(0, 0, 1, 1);
+  ctx.drawImage(img, 0, 0);
+  return ctx.getImageData(0, 0, 1, 1).data[0] !== red;
 }
 
 function loadProjectImage(dataUrl: string): Promise<HTMLImageElement> {

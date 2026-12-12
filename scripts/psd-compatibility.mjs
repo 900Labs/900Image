@@ -310,15 +310,37 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
           assert(actual.every((value, i) => Math.abs(value - rgba[i]) <= tolerance),
             `${name}: ${label}: got ${actual}, expected ${rgba}`);
         }
-        await top('New').click();
-        await button('Create', dialog).click();
-        await pick('Load', { name: `${name}.json`, mimeType: 'application/json',
-          buffer: Buffer.from(JSON.stringify(original)) });
-        await page.getByText(layerNames[0], { exact: true }).waitFor();
-        const reloaded = await save();
-        assert.equal(reloaded.version, 3);
-        assert.deepEqual(reloaded.layers, original.layers, `${name}: editable layers and masks survive reload`);
-        assert.deepEqual(await decodePng(page, await exportPng()), first, `${name}: pixels survive reload`);
+        // Feed each saved result into the next cycle to catch cumulative
+        // premultiplication loss. Keep embedded PNG bytes out of failure logs.
+        let project = original;
+        const cycles = name === 'translucent-clipping' ? 3 : 1;
+        for (let cycle = 1; cycle <= cycles; cycle++) {
+          await top('New').click();
+          await button('Create', dialog).click();
+          await page.getByText(layerNames[0], { exact: true }).waitFor({ state: 'hidden' });
+          await pick('Load', { name: `${name}.json`, mimeType: 'application/json',
+            buffer: Buffer.from(JSON.stringify(project)) });
+          await page.getByText(layerNames[0], { exact: true }).waitFor();
+          project = await save();
+          assert.equal(project.version, 3);
+          assert.equal(project.activeLayerId, original.activeLayerId);
+          assert.equal(project.layers.length, original.layers.length);
+          for (let i = 0; i < project.layers.length; i++) {
+            const { dataUrl, maskDataUrl, ...metadata } = project.layers[i];
+            const { dataUrl: pixels, maskDataUrl: mask, ...expectedMetadata } = original.layers[i];
+            assert.deepEqual(metadata, expectedMetadata);
+            // The uniform translucent sample must stay byte-stable in the
+            // same engine. A second canvas decode can hide lost color levels.
+            if (cycles > 1) assert(dataUrl === pixels, `Translucent layer ${i} changed on reload ${cycle}`);
+            for (const [actual, expected] of [[dataUrl, pixels], [maskDataUrl, mask]]) {
+              if (actual === expected) continue;
+              assert(actual && expected, `${name}: layer ${i} image missing on reload ${cycle}`);
+              assert.deepEqual(await decodePng(page, actual), await decodePng(page, expected),
+                `${name}: layer ${i} pixels changed on reload ${cycle}`);
+            }
+          }
+        }
+        assert.deepEqual(await decodePng(page, await exportPng()), first, `${name}: composite survives ${cycles} reloads`);
         if (name === 'vector') {
           await page.getByText('Vector clipped', { exact: true }).click();
           const toggle = button('Clip to layer below');

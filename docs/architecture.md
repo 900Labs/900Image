@@ -51,6 +51,8 @@ The renderer passes each layer's `adjustmentVersion` to `applyAdjustments`. Vers
 
 Keep the rendering version outside `adjustmentValues`. Both rendering and resource checks use the slider values to detect whether an adjustment has an effect. Downloads and IndexedDB snapshots use the same project serializer. The IndexedDB schema version is independent of the file version.
 
+On the first project load, the editor tests whether a partially transparent PNG survives a native canvas round trip. Some WebKit builds lose color on every decode. On affected engines with `DecompressionStream`, `src/lib/utils/project-png.ts` restores non-interlaced 8-bit RGBA layer PNGs with compatible sRGB metadata directly into `ImageData`. It validates dimensions, chunk order, checksums and the exact decompressed length before writing pixels. The native reader handles other formats, unsupported profiles, masks and engines without this API.
+
 `App.svelte` requests a checkpoint every 30 seconds, on becoming hidden and on page exit. `RecoverySession` in `src/lib/utils/recovery.ts` serializes overlapping requests, skips unchanged documents and waits for edits to be committed before saving. A final asynchronous write can be interrupted. The browser controls whether the close warning appears.
 
 `src/lib/utils/storage.ts` uses database `900image`, version 1, store `projects`. New copies use `autosave:<uuid>`. The chooser validates one record at a time and retains metadata. Restoring the legacy `autosave` key leaves it intact. On the next edit, the restored document gets a separate key.
