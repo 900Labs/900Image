@@ -1,13 +1,13 @@
 <script lang="ts">
   import { i18n } from '../utils/i18n.svelte';
   import { editor } from '../stores/editor.svelte';
-  import { onMount } from 'svelte';
+  import { renderComposite } from '../canvas/renderer';
 
   let navCanvas: HTMLCanvasElement = $state()!;
-  let navCtx: CanvasRenderingContext2D | null = null;
-
   function renderNav() {
-    if (!navCtx || !editor.hasImage) return;
+    if (!editor.hasImage || !navCanvas?.offsetWidth) return;
+    const navCtx = navCanvas.getContext('2d');
+    if (!navCtx) return;
     const nw = navCanvas.width;
     const nh = navCanvas.height;
     navCtx.fillStyle = '#181825';
@@ -19,23 +19,36 @@
     const dx = (nw - dw) / 2;
     const dy = (nh - dh) / 2;
 
-    navCtx.fillStyle = '#313244';
-    navCtx.fillRect(dx, dy, dw, dh);
-
-    for (const layer of editor.layers) {
-      if (!layer.visible) continue;
-      navCtx.globalAlpha = layer.opacity;
-      navCtx.globalCompositeOperation = layer.blendMode as GlobalCompositeOperation;
-      navCtx.drawImage(
-        layer.canvas,
-        dx + layer.x * scale,
-        dy + layer.y * scale,
-        layer.width * scale,
-        layer.height * scale,
-      );
+    // Scale before compositing so adjustments and clipping never need a
+    // second document-sized buffer just to paint the 140 × 100 navigator.
+    const width = Math.max(1, Math.round(dw));
+    const height = Math.max(1, Math.round(dh));
+    const previews = editor.layers.map(layer => {
+      function preview(source: HTMLCanvasElement) {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        canvas.getContext('2d')!.drawImage(source, layer.x * scale, layer.y * scale,
+          layer.width * scale, layer.height * scale);
+        return canvas;
+      }
+      return { ...layer, x: 0, y: 0, width, height, canvas: preview(layer.canvas),
+        mask: layer.maskEnabled && layer.mask ? preview(layer.mask) : null };
+    });
+    navCtx.save();
+    try {
+      navCtx.translate(Math.round(dx), Math.round(dy));
+      renderComposite(navCtx, previews, width, height);
+      navCtx.globalCompositeOperation = 'destination-over';
+      navCtx.fillStyle = '#313244';
+      navCtx.fillRect(0, 0, width, height);
+    } finally {
+      navCtx.restore();
+      for (const layer of previews) {
+        layer.canvas.width = 0;
+        if (layer.mask) layer.mask.width = 0;
+      }
     }
-    navCtx.globalAlpha = 1;
-    navCtx.globalCompositeOperation = 'source-over';
 
     const vp = editor.viewport;
     const viewX = dx + (-vp.panX / vp.zoom) * scale;
@@ -69,9 +82,6 @@
   }
 
   $effect(() => {
-    if (navCanvas && !navCtx) {
-      navCtx = navCanvas.getContext('2d');
-    }
     editor.needsRender;
     renderNav();
   });

@@ -38,6 +38,78 @@ describe('editor history', () => {
     resetEditor();
   });
 
+  function addClippingStack() {
+    editor.newCanvas(8, 8);
+    editor.addBlankLayer();
+    editor.addBlankLayer();
+    editor.toggleLayerClipping();
+    editor.duplicateActiveLayer();
+    return editor.layers.map(layer => layer.id);
+  }
+
+  it('keeps live clipping through duplication, transforms, undo and redo', async () => {
+    const [base, first, second] = addClippingStack();
+    expect(editor.layers.map(layer => !!layer.clipped)).toEqual([false, true, true]);
+    editor.flipHorizontal();
+    expect(editor.layers.map(layer => !!layer.clipped)).toEqual([false, true, true]);
+    editor.toggleLayerClipping();
+    expect(editor.activeLayer?.clipped).toBe(false);
+    editor.undo();
+    expect(editor.activeLayer?.clipped).toBe(true);
+    editor.redo();
+    expect(editor.activeLayer?.clipped).toBe(false);
+    editor.setActiveLayer(first);
+    editor.toggleLayerClipping();
+    expect((await editor.recoverySnapshot())?.version).toBe(1);
+    expect(editor.layers.map(layer => layer.id)).toEqual([base, first, second]);
+  });
+
+  it('moves stacks as a unit and allows sibling reordering without rebinding a clip', () => {
+    const [base, first, second] = addClippingStack();
+    editor.addBlankLayer();
+    const other = editor.activeLayerId;
+    editor.moveLayer(1, 0);
+    editor.moveLayer(2, 3);
+    expect(editor.layers.map(layer => layer.id)).toEqual([base, first, second, other]);
+    editor.moveLayer(1, 2);
+    editor.moveLayer(0, 1);
+    expect(editor.layers.map(layer => layer.id)).toEqual([other, base, second, first]);
+    editor.moveLayer(0, 2);
+    expect(editor.layers.map(layer => layer.id)).toEqual([base, second, first, other]);
+    editor.setActiveLayer(base);
+    editor.duplicateActiveLayer();
+    expect(editor.layers.slice(1).map(layer => layer.id)).toEqual([base, second, first, other]);
+  });
+
+  it('keeps adjustments outside the stack and prevents unsafe merges', () => {
+    const [base, first, second] = addClippingStack();
+    editor.setActiveLayer(first);
+    expect(editor.canMergeDown).toBe(false);
+    editor.mergeDown();
+    editor.setActiveLayer(base);
+    expect(editor.canToggleClipping).toBe(false);
+    editor.addAdjustmentLayer();
+    expect(editor.layers.slice(0, 3).map(layer => layer.id)).toEqual([base, first, second]);
+    expect(editor.canToggleClipping).toBe(false);
+    editor.addBlankLayer();
+    editor.toggleLayerClipping();
+    expect(editor.activeLayer?.clipped).toBeFalsy();
+    editor.setActiveLayer(second);
+    editor.setAdjustmentUpdatePending(true);
+    expect(editor.canToggleClipping).toBe(false);
+    editor.setAdjustmentUpdatePending(false);
+    expect(editor.canToggleClipping).toBe(true);
+  });
+
+  it('hides released children on base deletion and restores their links on undo', async () => {
+    const [base] = addClippingStack();
+    editor.deleteLayer(base);
+    expect(editor.layers.map(layer => [layer.visible, layer.clipped])).toEqual([[false, false], [false, false]]);
+    editor.undo();
+    expect(editor.layers.slice(1).every(layer => layer.clipped && layer.visible)).toBe(true);
+    expect((await editor.recoverySnapshot())?.version).toBe(3);
+  });
+
   it('redoes a single undone canvas creation', () => {
     editor.newCanvas(10, 10);
     expect(editor.width).toBe(10);

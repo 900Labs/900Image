@@ -43,6 +43,8 @@ export const pt: Record<string, string> = {
   'layer.title': 'Camadas',
   'layer.add': 'Adicionar Camada',
   'layer.duplicate': 'Duplicar Camada',
+  'layer.clipToBelow': 'Recortar à camada abaixo',
+  'layer.clipped': 'Recortada',
   'layer.mergeUnsafe': 'Esta mesclagem alteraria a aparência das camadas inferiores.',
   'layer.mergeDown': 'Mesclar para Baixo',
   'layer.flatten': 'Achatar todas as camadas',
@@ -166,6 +168,7 @@ export const pt: Record<string, string> = {
   'imageInfo.rgbaDepth': 'RGBA de 32 bits',
   'imageInfo.visibleLayers': 'Camadas visíveis',
 
+  'toast.projectSavedV3': 'Download da versão 3 iniciado. O recorte dinâmico requer um editor mais recente que o RC2.',
   'toast.projectSavedV2': 'Download da versão 2 iniciado. Editores anteriores não podem abrir projetos com controles atualizados.',
   'toast.projectSaved': 'Download do projeto iniciado',
   'toast.projectLoaded': 'Projeto carregado com sucesso',

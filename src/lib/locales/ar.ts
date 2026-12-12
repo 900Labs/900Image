@@ -43,6 +43,8 @@ export const ar: Record<string, string> = {
   'layer.title': 'الطبقات',
   'layer.add': 'إضافة طبقة',
   'layer.duplicate': 'تكرار الطبقة',
+  'layer.clipToBelow': 'قص إلى الطبقة السفلية',
+  'layer.clipped': 'مقصوصة',
   'layer.mergeUnsafe': 'سيؤدي هذا الدمج إلى تغيير مظهر الطبقات السفلية.',
   'layer.mergeDown': 'دمج للأسفل',
   'layer.flatten': 'دمج كل الطبقات في طبقة واحدة',
@@ -166,6 +168,7 @@ export const ar: Record<string, string> = {
   'imageInfo.rgbaDepth': 'RGBA بعمق 32 بت',
   'imageInfo.visibleLayers': 'الطبقات المرئية',
 
+  'toast.projectSavedV3': 'بدأ تنزيل الإصدار 3. يتطلب القص المباشر محررًا أحدث من RC2.',
   'toast.projectSavedV2': 'بدأ تنزيل الإصدار 2. لا تستطيع الإصدارات القديمة من المحرر فتح المشاريع التي تستخدم عناصر التحكم المحدّثة.',
   'toast.projectSaved': 'بدأ تنزيل المشروع',
   'toast.projectLoaded': 'تم تحميل المشروع بنجاح',

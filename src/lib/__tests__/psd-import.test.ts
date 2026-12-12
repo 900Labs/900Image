@@ -56,14 +56,96 @@ describe('PSD import admission', () => {
     expect(layers).toMatchObject([{ name: 'Background', width: 3, height: 2, x: 0, y: 0 }]);
   });
 
-  it('flags clipping without discarding either editable layer', async () => {
+  it('keeps clipping live without discarding either editable layer', async () => {
     const bytes = writePsd({ width: 2, height: 2, children: [
       { name: 'Base', imageData: opaquePixels(2, 2) },
       { name: 'Clipped', clipping: true, imageData: opaquePixels(2, 2) },
     ] });
     const { layers, notice } = await importPsdFromBuffer(bytes);
     expect(notice).toBe('approximate');
-    expect(layers.map(l => l.name)).toEqual(['Base', 'Clipped']);
+    expect(layers).toMatchObject([{ name: 'Base', clipped: false }, { name: 'Clipped', clipped: true }]);
+  });
+
+  it('shares an inherited opacity once and separates missing bases from unrelated layers', async () => {
+    const imageData = opaquePixels(2, 2);
+    const bytes = writePsd({ width: 3, height: 3, children: [
+      { name: 'Underlying', imageData },
+      { name: 'Group', opacity: 128 / 255, children: [
+        { name: 'Base', imageData },
+        { name: 'Clipped', clipping: true, imageData, opacity: 64 / 255 },
+      ] },
+      { name: 'Clipped above group', clipping: true, imageData },
+      { name: 'Missing pixels' },
+      { name: 'Unsupported clip', clipping: true, imageData },
+      { name: 'Two bases', children: [{ name: 'One', imageData }, { name: 'Two', imageData }] },
+      { name: 'Ambiguous clip', clipping: true, imageData },
+    ] });
+    const { layers } = await importPsdFromBuffer(bytes);
+    expect(layers).toMatchObject([
+      { name: 'Underlying', clipped: false },
+      { name: 'Group/Base', opacity: 128 / 255, clipped: false },
+      { name: 'Group/Clipped', clipped: true, opacity: 64 / 255 },
+      { name: 'Clipped above group', clipped: true },
+      { name: 'Unsupported clip', clipped: false, visible: false },
+      { name: 'Two bases/One', clipped: false },
+      { name: 'Two bases/Two', clipped: false },
+      { name: 'Ambiguous clip', clipped: false, visible: false },
+    ]);
+  });
+
+  it('keeps a clipped subgroup with an inner clipping boundary hidden instead of leaking its pixels', async () => {
+    const imageData = opaquePixels(2, 2);
+    const bytes = writePsd({ width: 3, height: 3, children: [
+      { name: 'Outside', imageData },
+      { name: 'Group', clipping: true, children: [
+        { name: 'Narrow', imageData: opaquePixels(1, 1) },
+        { name: 'Wide', clipping: true, imageData },
+      ] },
+      { name: 'Later', clipping: true, imageData },
+    ] });
+    const { layers, notice } = await importPsdFromBuffer(bytes);
+    expect(notice).toBe('approximate');
+    expect(layers).toMatchObject([
+      { name: 'Outside', clipped: false, visible: true },
+      { name: 'Group/Narrow', clipped: false, visible: false },
+      { name: 'Group/Wide', clipped: true, visible: false },
+      { name: 'Later', clipped: false, visible: false },
+    ]);
+  });
+
+  it('preserves the real merged pixels of a single visible vector-only shape', async () => {
+    const bytes = writePsd({
+      width: 5, height: 5, imageData: opaquePixels(5, 5),
+      imageResources: { versionInfo: { hasRealMergedData: true, writerName: '', readerName: '', fileVersion: 1 } },
+      children: [{
+        vectorFill: { type: 'color', color: { r: 0, g: 0, b: 0 } },
+        vectorMask: { paths: [{
+          open: false, operation: 'combine', fillRule: 'even-odd',
+          knots: [[0, 0], [3, 0], [3, 3], [0, 3]].map(([x, y]) =>
+            ({ linked: false, points: [x, y, x, y, x, y] })),
+        }] },
+      }],
+    });
+    const { layers, notice } = await importPsdFromBuffer(bytes);
+    expect(notice).toBe('composite');
+    expect(layers).toMatchObject([{ width: 5, height: 5, name: 'Background' }]);
+  });
+
+  it('checks synthesized vector surfaces against the same combined raster and layer budgets', () => {
+    const shape: PsdLayer = {
+      vectorFill: { type: 'color', color: { r: 1, g: 2, b: 3 } },
+      vectorMask: { paths: [{
+        open: false, operation: 'combine', fillRule: 'even-odd',
+        knots: [[0, 0], [4000, 0], [4000, 4000], [0, 4000]].map(([x, y]) =>
+          ({ linked: false, points: [x, y, x, y, x, y] })),
+      }] },
+    };
+    const psd: Psd = { width: 4000, height: 4000, children: [rasterLayer(0), shape, shape, shape] };
+    expect(() => validatePsdStructure(psd)).not.toThrow();
+    expect(() => validatePsdStructure({ ...psd, children: [...psd.children!, shape] })).toThrow(/decoded image memory/);
+    expect(() => validatePsdStructure({
+      width: 128, height: 128, children: Array.from({ length: LIMITS.maxLayers + 1 }, () => shape),
+    })).toThrow(/layer/i);
   });
 
   it('rejects an incomplete header and non-PSD bytes before reading the file body', async () => {

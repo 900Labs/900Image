@@ -43,6 +43,8 @@ export const hi: Record<string, string> = {
   'layer.title': 'परतें',
   'layer.add': 'परत जोड़ें',
   'layer.duplicate': 'परत दोहराएँ',
+  'layer.clipToBelow': 'नीचे की परत से क्लिप करें',
+  'layer.clipped': 'क्लिप की गई',
   'layer.mergeUnsafe': 'इस तरह मिलाने से नीचे की परतों का रूप बदल जाएगा।',
   'layer.mergeDown': 'नीचे मिलाएँ',
   'layer.flatten': 'सभी परतें एक में मिलाएँ',
@@ -166,6 +168,7 @@ export const hi: Record<string, string> = {
   'imageInfo.rgbaDepth': '32-बिट RGBA',
   'imageInfo.visibleLayers': 'दिख रही परतें',
 
+  'toast.projectSavedV3': 'संस्करण 3 का डाउनलोड शुरू हुआ। लाइव क्लिपिंग के लिए RC2 से नया संपादक चाहिए।',
   'toast.projectSavedV2': 'संस्करण 2 का डाउनलोड शुरू हुआ। अपडेट किए गए नियंत्रणों वाले प्रोजेक्ट पुराने संपादकों में नहीं खुलते।',
   'toast.projectSaved': 'प्रोजेक्ट डाउनलोड शुरू हुआ',
   'toast.projectLoaded': 'परियोजना सफलतापूर्वक लोड हुई',

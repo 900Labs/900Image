@@ -84,6 +84,46 @@ function fixture() {
   });
 }
 
+// These small fixtures define the expected appearance independently of the
+// importer's own compositing or the PSD's optional saved composite.
+function clippingFixture() {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Clipping background', imageData: solid(12, 10, [20, 40, 100]) },
+    { name: 'Offset base', left: 2, top: 2, imageData: imageData(6, 4,
+      x => [180, 30, 30, x === 0 ? 0 : 255]),
+      mask: { left: 2, top: 2, defaultColor: 0, imageData: imageData(6, 4,
+        x => Array(3).fill(x === 1 ? 0 : 255)) } },
+    { name: 'First clipped', left: 1, top: 1, clipping: true, imageData: solid(8, 6, [0, 180, 0]) },
+    { name: 'Masked clipped', left: 3, top: 2, clipping: true, imageData: solid(4, 4, [240, 200, 0]),
+      mask: { left: 4, top: 2, defaultColor: 0, imageData: solid(2, 4, [255, 255, 255]) } },
+    { name: 'Hidden base', hidden: true, left: 0, top: 7, imageData: solid(4, 2, [255, 0, 0]) },
+    { name: 'Hidden base clipped', left: 0, top: 7, clipping: true, imageData: solid(4, 2, [255, 0, 255]) },
+    { name: 'Separate group', children: [
+      { name: 'Orphan clipped', left: 8, top: 7, clipping: true, imageData: solid(4, 2, [255, 0, 255]) },
+    ] },
+  ] });
+}
+
+function vectorFixture() {
+  const knot = (x, y) => ({ linked: false, points: [x, y, x, y, x, y] });
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Vector background', imageData: solid(12, 10, [20, 40, 100]) },
+    { name: 'Vector rectangle', vectorFill: { type: 'color', color: { r: 0, g: 180, b: 0 } },
+      vectorMask: { paths: [{ open: false, operation: 'combine', fillRule: 'non-zero', knots: [
+        knot(3, 2), knot(9, 2), knot(9, 8), knot(3, 8),
+      ] }] } },
+    { name: 'Vector clipped', left: 0, top: 0, clipping: true, imageData: solid(6, 10, [240, 200, 0]) },
+  ] });
+}
+
+function translucentClippingFixture(blendMode = 'normal') {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: `Translucent ${blendMode} base`, imageData: solid(12, 10, [200, 1, 0, 128]) },
+    { name: 'Half opacity clipped', clipping: true, opacity: 0.5, blendMode,
+      imageData: solid(12, 10, [0, 0, 200]) },
+  ] });
+}
+
 function tooDeepFixture() {
   let layer = { name: 'Leaf', imageData: solid(1, 1, [255, 0, 0]) };
   for (let depth = 1; depth <= 22; depth++) layer = { name: 'Group ' + depth, children: [layer] };
@@ -223,7 +263,8 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
       await pick('Open', { name: 'control.psd', mimeType: psdMimeType, buffer: control });
       await page.getByText('Translucent control', { exact: true }).waitFor();
       const expected = await decodePng(page, await exportPng());
-      await save();
+      const controlProject = await save();
+      assert.notEqual(controlProject.version, 3, 'A project without clipping must not use version 3');
       const merged = writePsdBuffer({
         width: 3, height: 2, imageData: sample(),
         children: [{ name: 'Empty placeholder' }],
@@ -242,8 +283,106 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
       }
       console.log(`${name}: empty PSD layer records fell back to the saved composite`);
     }
+    if (!large) {
+      const checkFixture = async (name, buffer, layerNames, samples, maskedNames, clippedNames, hiddenNames = []) => {
+        await pick('Open', { name: `${name}.psd`, mimeType: psdMimeType, buffer });
+        await page.getByText(layerNames[0], { exact: true }).waitFor();
+        const original = await save();
+        assert.deepEqual(original.layers.map(layer => layer.name), layerNames);
+        assert.equal(original.version, 3, `${name}: live clipping uses project version 3`);
+        for (const layer of original.layers) {
+          assert.equal(layer.visible, !hiddenNames.includes(layer.name), `${layer.name} visibility`);
+          assert.equal(layer.maskEnabled, maskedNames.includes(layer.name), `${layer.name} own mask`);
+          assert.equal(layer.clipped === true, clippedNames.includes(layer.name), `${layer.name} clipping`);
+        }
+        if (name === 'clipping') {
+          const layer = original.layers.find(item => item.name === 'Masked clipped');
+          const mask = await decodePng(page, layer.maskDataUrl);
+          assert.deepEqual([mask.width, mask.height], [layer.width, layer.height]);
+          for (const [x, y, alpha] of [[0, 1, 0], [1, 1, 255], [3, 1, 0]]) {
+            assert.equal(pixelAt(mask, x, y)[3], alpha, `Original clipped mask alpha at ${x},${y}`);
+          }
+        }
+        const first = await decodePng(page, await exportPng());
+        assert.deepEqual([first.width, first.height], [12, 10]);
+        for (const [x, y, rgba, label, tolerance = 0] of samples) {
+          const actual = pixelAt(first, x, y);
+          assert(actual.every((value, i) => Math.abs(value - rgba[i]) <= tolerance),
+            `${name}: ${label}: got ${actual}, expected ${rgba}`);
+        }
+        // Feed each saved result into the next cycle to catch cumulative
+        // premultiplication loss. Keep embedded PNG bytes out of failure logs.
+        let project = original;
+        const cycles = name === 'translucent-clipping' ? 3 : 1;
+        for (let cycle = 1; cycle <= cycles; cycle++) {
+          await top('New').click();
+          await button('Create', dialog).click();
+          await page.getByText(layerNames[0], { exact: true }).waitFor({ state: 'hidden' });
+          await pick('Load', { name: `${name}.json`, mimeType: 'application/json',
+            buffer: Buffer.from(JSON.stringify(project)) });
+          await page.getByText(layerNames[0], { exact: true }).waitFor();
+          project = await save();
+          assert.equal(project.version, 3);
+          assert.equal(project.activeLayerId, original.activeLayerId);
+          assert.equal(project.layers.length, original.layers.length);
+          for (let i = 0; i < project.layers.length; i++) {
+            const { dataUrl, maskDataUrl, ...metadata } = project.layers[i];
+            const { dataUrl: pixels, maskDataUrl: mask, ...expectedMetadata } = original.layers[i];
+            assert.deepEqual(metadata, expectedMetadata);
+            // The uniform translucent sample must stay byte-stable in the
+            // same engine. A second canvas decode can hide lost color levels.
+            if (cycles > 1) assert(dataUrl === pixels, `Translucent layer ${i} changed on reload ${cycle}`);
+            for (const [actual, expected] of [[dataUrl, pixels], [maskDataUrl, mask]]) {
+              if (actual === expected) continue;
+              assert(actual && expected, `${name}: layer ${i} image missing on reload ${cycle}`);
+              assert.deepEqual(await decodePng(page, actual), await decodePng(page, expected),
+                `${name}: layer ${i} pixels changed on reload ${cycle}`);
+            }
+          }
+        }
+        assert.deepEqual(await decodePng(page, await exportPng()), first, `${name}: composite survives ${cycles} reloads`);
+        if (name === 'vector') {
+          await page.getByText('Vector clipped', { exact: true }).click();
+          const toggle = button('Clip to layer below');
+          assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+          await toggle.press('Space');
+          assert.equal((await save()).version, 1, 'Releasing the last clip restores legacy file compatibility');
+          assert.deepEqual(pixelAt(await decodePng(page, await exportPng()), 1, 4), [240, 200, 0, 255]);
+          await top('Undo').click();
+          assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+          assert.deepEqual(await decodePng(page, await exportPng()), first, 'Undo restores clipping');
+        }
+      };
+      const blue = [20, 40, 100, 255];
+      await checkFixture('clipping', clippingFixture(), [
+        'Clipping background', 'Offset base', 'First clipped', 'Masked clipped',
+        'Hidden base', 'Hidden base clipped', 'Separate group/Orphan clipped',
+      ], [
+        [0, 0, blue, 'outside base'], [2, 3, blue, 'transparent base'],
+        [3, 3, blue, 'masked base'], [4, 3, [240, 200, 0, 255], 'both clipping and offset mask'],
+        [6, 3, [0, 180, 0, 255], 'second mask excludes first sibling'],
+        [8, 3, blue, 'outside offset base'], [1, 7, blue, 'hidden base'],
+        [9, 7, blue, 'orphan in separate group'],
+      ], ['Offset base', 'Masked clipped'], ['First clipped', 'Masked clipped', 'Hidden base clipped'],
+      ['Hidden base', 'Separate group/Orphan clipped']);
+      await checkFixture('vector', vectorFixture(), [
+        'Vector background', 'Vector rectangle', 'Vector clipped',
+      ], [
+        [1, 4, blue, 'outside vector path'], [4, 4, [240, 200, 0, 255], 'clipped over vector'],
+        [7, 4, [0, 180, 0, 255], 'inside vector path'], [10, 4, blue, 'outside vector bounds'],
+      ], [], ['Vector clipped']);
+      await checkFixture('translucent-clipping', translucentClippingFixture(), [
+        'Translucent normal base', 'Half opacity clipped',
+      ], [[5, 5, [100, 0, 100, 128], 'clipped color preserves base alpha', 3]],
+      [], ['Half opacity clipped']);
+      await checkFixture('multiply-clipping', translucentClippingFixture('multiply'), [
+        'Translucent multiply base', 'Half opacity clipped',
+      ], [[5, 5, [100, 0, 0, 128], 'multiply preserves base alpha', 3]],
+      [], ['Half opacity clipped']);
+      console.log(`${name}: clipped and vector PSD pixels and editable project reload passed`);
+    }
     await pick('Open', { name: 'nested.psd', mimeType: psdMimeType, buffer: layered });
-    await page.getByRole('alert').filter({ hasText: 'Compare with the original' }).waitFor();
+    await page.getByRole('alert').filter({ hasText: /nested\.psd.*Compare with the original/ }).waitFor();
     const originalLayer = page.getByText('Outer/Inner/Masked tint', { exact: true });
     await originalLayer.waitFor();
     const original = await save();

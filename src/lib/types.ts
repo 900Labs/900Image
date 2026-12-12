@@ -26,6 +26,8 @@ export interface Layer {
   opacity: number;
   visible: boolean;
   blendMode: BlendMode;
+  /** Shares the nearest non-clipped raster layer's coverage in a contiguous stack. */
+  clipped?: boolean;
   thumbnail: string;
   revision: number;
   mask: HTMLCanvasElement | null;

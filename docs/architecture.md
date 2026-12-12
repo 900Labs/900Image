@@ -25,6 +25,8 @@ Keep components focused on controls and input handling. Put document mutations, 
 
 `src/lib/canvas/renderer.ts` composites visible layers in array order. It applies masks with canvas compositing, then opacity and blend modes. It renders adjustment ranges through temporary canvases. Keep rendering free of document mutation so the same composite path can support screen display, flattening, export, and print.
 
+Clipped layers form a contiguous run after a raster base in bottom-to-top order. The renderer isolates the run in a base-sized canvas. Normal clips use `source-atop`. When a clipped blend needs opaque backdrop colors, the renderer temporarily sets alpha to opaque in strips and restores coverage from the base pixels and mask. Base opacity and blending apply once to the result. The Navigator scales layers and masks before compositing and skips work when hidden.
+
 ## Editing and history
 
 The editor store is the document mutation boundary. Add a store operation when a new UI action changes pixels or layer metadata. Preserve the existing sequence for undoable edits by capturing history before mutation, applying the edit, updating thumbnails or revision state where needed, and requesting a render.
@@ -44,9 +46,12 @@ The renderer passes each layer's `adjustmentVersion` to `applyAdjustments`. Vers
 | Project file | Read and write rules |
 |---|---|
 | Version 1 | No layer version fields. On import, a live layer with nonzero Highlights, Shadows or Vibrance retains the original rendering. All other layers can use the current controls without changing the saved image. |
-| Version 2 | Every adjustment layer must carry numeric `adjustmentVersion` 1 or 2. Raster layers omit it. The writer selects this format when any corrected layer uses one of the three controls, including hidden layers. Older readers reject this format. |
+| Version 2 | Every adjustment layer carries numeric `adjustmentVersion` 1 or 2. The writer selects this format when a corrected layer uses one of the three controls, including hidden layers, and no layer uses clipping. |
+| Version 3 | Uses the version 2 adjustment fields and requires at least one raster layer with `clipped: true`. A clipping run cannot begin the document, cross an adjustment or include an adjustment. Older readers reject this format. |
 
 Keep the rendering version outside `adjustmentValues`. Both rendering and resource checks use the slider values to detect whether an adjustment has an effect. Downloads and IndexedDB snapshots use the same project serializer. The IndexedDB schema version is independent of the file version.
+
+On the first project load, the editor tests whether a partially transparent PNG survives a native canvas round trip. The probe includes bright and dark values because some WebKit builds darken bright channels and some Firefox builds lighten dark ones. On affected engines with `DecompressionStream`, `src/lib/utils/project-png.ts` restores non-interlaced 8-bit RGBA layer PNGs with compatible sRGB metadata directly into `ImageData`. It validates dimensions, chunk order, checksums and the exact decompressed length before writing pixels. Where the canvas rounds up on write, the reader reconstructs the nearest premultiplied value and rounds down when converting back to straight alpha. The native reader handles other formats, unsupported profiles, masks and engines without this API.
 
 `App.svelte` requests a checkpoint every 30 seconds, on becoming hidden and on page exit. `RecoverySession` in `src/lib/utils/recovery.ts` serializes overlapping requests, skips unchanged documents and waits for edits to be committed before saving. A final asynchronous write can be interrupted. The browser controls whether the close warning appears.
 
@@ -64,9 +69,9 @@ Raster imports check file type, size, and signature before browser decode, then 
 
 PSD import checks two separate 256 MiB totals. The first estimates decoded buffers at 4 bytes per pixel for 8-bit RGBA, 5 for 8-bit CMYK and 8 or 16 for 16-bit or 32-bit channels. The second counts editable RGBA canvases including each retained mask at the full size of its layer. Actual browser memory also includes temporary copies, history and the display. The importer prefers a primary raster mask with pixels and can use the separate real mask when there is no active vector mask. Both checks use the same mask choice as the decoder.
 
-Only layers with color channel data count as editable rasters. If none qualify, the importer reads the embedded composite after checking the decoded size. The 8-bit path uses the original transparency flag to remove the white matte. A separate [project comparison](release/project-compatibility.md) checks initial appearance and persistence independently.
+Raster channels take precedence. Without them, `src/lib/utils/psd-vector.ts` can plan one closed RGB fill with at most 256 knots per shape. It bounds control points to a document-sized drawing surface and charges that surface to both admission checks before drawing. Active strokes, compound paths and inverted paths remain unsupported. A sole vector layer with confirmed merged data keeps its source antialiasing. If there are no usable layers, the importer checks the decoded size before reading the embedded composite. The 8-bit path uses the original transparency flag to remove the white matte. The [project comparison](release/project-compatibility.md) checks initial appearance and persistence independently.
 
-The layer stack is flat. Each imported leaf carries its ancestor names, visibility and multiplied opacity. See the [user guide](user-guide.md) for differences from isolated group compositing.
+The layer stack is flat. Each imported leaf carries its ancestor names and visibility. A clipping base carries shared group opacity. A group can supply a clipping base if its children reduce to one unambiguous stack. Unsupported nested clipping and missing bases leave affected layers hidden and editable. See the [user guide](user-guide.md) for differences from isolated group compositing.
 
 ## Outputs and background work
 

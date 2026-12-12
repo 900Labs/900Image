@@ -1,10 +1,11 @@
 # Real projects and installed upgrades
 
-These checks cover the development build after RC2 on 12 December 2026. **Keep the original PSD.** Six of twelve public PSDs had substantial differences when first opened. All fourteen tested images, including two JPEGs, preserved the imported result through editing, saving and reopening in both Chromium and WebKit.
+These checks cover the development build after RC2 on 12 December 2026. **Keep the original PSD.** Four of the original twelve PSDs still have substantial differences at import. One other file lacks a reliable reference. All fourteen inputs, including two JPEGs, preserved the imported result through editing, saving and reopening in Chromium and WebKit.
 
 ## What changed
 
-- A PSD can list layers that contain no color pixels. The editor now uses the saved composite as one Background layer when it finds no usable raster layers. An 8-bit transparency test checks the actual exported colors against a partially transparent reference.
+- The editor imports simple closed RGB shapes as pixel layers when their color channels are absent. A lone shape with a confirmed merged image keeps its saved antialiasing. Files with no usable layers fall back to the merged image. An 8-bit transparency test checks for a white fringe.
+- [Live clipping](../user-guide.md#clipping-layers) preserves the base layer's coverage. Save and recovery use version 3 only while clipping is present. The published RC2 editor cannot read version 3.
 - When editable pixels exist, the editor keeps them. A notice in all seven languages advises comparing the result with the original if the importer detects features such as clipping, vector fills, active effects or group masks. Detection is incomplete. A notice can also appear when a particular file happens to match.
 - For artwork that must look exactly like the source, compare the export with a PNG from the authoring application. Use that PNG if you can work with a single layer. Retain the source for future edits.
 
@@ -18,14 +19,31 @@ Each run opened a new browser context, imported the source, exported PNG, saved 
 | `0layers.psd`, `group.psd`, `hidden-groups.psd`, `mask-index.psd` | 1, 2, 3, 1 | Exact matches to the saved composites. |
 | Nine-layer design | 9 | At most one level per 8-bit channel differed. Chromium changed 1,505 pixels and WebKit changed 1,546 of 540,000. |
 | Eighteen-layer design | 18 | 14,599 pixels differed, by up to 170 channel levels. |
-| `masks.psd` and `masks2.psd` | 19, 3 | 144,553 pixels differed in the first. The second differed at 5,631 pixels in Chromium and 6,163 in WebKit. |
-| `blend-and-clipping.psd` and `clipping-mask2.psd` | 5, 8 | 3,536 and 262,144 pixels differed. Each had differences as large as 255 channel levels. |
-| `transparentbg.psd` | 1 merged | Previously rejected. All 15,000 alpha values and the RGB values of 2,460 fully opaque pixels matched the raw 32-bit reference in Chromium. |
-| `300dpi.psd` | 1 | Only a white background appeared. The two vector fills have no raster payload. Chromium differed from the saved image at 4,220 of 15,000 pixels. |
+| `masks.psd` and `masks2.psd` | 19, 3 | 144,515 pixels differed in the first. The second differed at 5,631 pixels in Chromium and 6,163 in WebKit. |
+| `clipping-mask2.psd` | 8 | Differences fell from all 262,144 pixels to 202,779. Maximum channel error fell from 255 to 86. The base has a gradient overlay and a separate clip uses a brightness adjustment. Both effects remain unsupported. |
+| `blend-and-clipping.psd` | 13 | Recovered eight solid shapes. The file sets `hasRealMergedData` to false. Its all-white placeholder previously counted as a mismatch. A source export is needed to verify the result. |
+| `transparentbg.psd` | 1 merged | All 15,000 alpha values and the RGB values of 2,460 fully opaque pixels matched the raw 32-bit reference in both browsers. |
+| `300dpi.psd` | 3 | Previously a blank background with 4,220 incorrect pixels. Both solid shapes now import separately and all 15,000 pixels match the saved image in both browsers. |
 
 The tests used the [EXIF orientation examples](https://github.com/recurser/exif-orientation-examples/tree/219294e144531b0c01247913cb58b6f5531b5081), the [nine-layer design](https://github.com/meltingice/psd.js/blob/35c8ba457f3d046012936efd3777e3e3d61097b9/test/fixtures/example.psd), the [eighteen-layer design](https://github.com/meltingice/psd.js/blob/35c8ba457f3d046012936efd3777e3e3d61097b9/examples/images/example.psd) and [psd-tools samples](https://github.com/psd-tools/psd-tools/tree/62d8a13ead3b50e20656be9770438fdbe0763ba1/tests/psd_files). File bytes matched the Git blobs at these revisions. Third-party files stay outside this repository and CI.
 
-For the ten 8-bit PSDs, Pillow 12.3.0 read each embedded merged image directly into a PNG. Strict comparison failed for five. A separate one-level tolerance covered the nine-layer design only. For the two 32-bit files a separate Chromium check read the uncompressed big-endian float planes and compared alpha linearly and opaque RGB after a 1/2.2 power transform. Partially transparent RGB and color-managed appearance in other applications remain unverified. A saved composite can itself be stale.
+For the ten 8-bit PSDs, Pillow 12.3.0 read the merged pixels into PNGs. The rerun excluded the explicitly invalid white placeholder. Four files differed substantially and one more differed by a single channel level. For the two 32-bit files we compared the uncompressed big-endian float planes directly, using linear alpha and a 1/2.2 power transform for opaque RGB. Partially transparent RGB in those two files and color-managed appearance in other applications remain unverified. A saved composite can itself be stale.
+
+## Clipping and older readers
+
+The browser suite generates separate fixtures for masked siblings, offsets, hidden and missing bases, vector fills, translucent clipping and Multiply. It checks editable masks, exported pixels, project reload, releasing the last clip by keyboard and Undo. Run `npm run test:psd -- chromium firefox webkit` after building.
+
+The translucent fixture exposed progressive color shifts. With alpha fixed at 128, six native PNG reloads reduced red from 199 to 187 in Linux WebKit. A separate Firefox check found that a dark channel rose from 1 to 7 over three reloads. The browser test now includes bright and dark channels and requires byte-identical layer PNGs across three consecutive save and reload cycles.
+
+An additional local check used a 257 × 256 test image covering all 256 alpha levels. The saved layer PNG stayed byte-identical across three cycles in each of Linux Chromium, Firefox and WebKit. A [runtime check](../architecture.md) selects direct pixel restoration for supported RGBA PNGs on affected engines. Other PNG formats and engines without native decompression keep browser decoding.
+
+The following comparisons used eleven additional [psd-tools files](https://github.com/psd-tools/psd-tools/tree/62d8a13ead3b50e20656be9770438fdbe0763ba1/tests/psd_files). These are separate from the fourteen inputs above.
+
+- Six [clipping-alpha fixtures](https://github.com/psd-tools/psd-tools/tree/62d8a13ead3b50e20656be9770438fdbe0763ba1/tests/psd_files/clipping-alpha) have companion PNGs. Both browsers matched every alpha value. The opaque control matched exactly. The other five differed by at most four RGB levels at partial alpha.
+- `clipping-mask3.psd` matched exactly. `clipping-mask.psd` and `transparency/clip-opacity.psd` stayed within two channel levels. For `clipping-mask5.psd` the saved RGB includes a white matte. Compositing over white matched exactly in Chromium. WebKit differed by one level at eight RGB pixels and had five alpha differences.
+- `clipping-mask4.psd` uses Lighter Color over a group with Exclusion. The editor approximates this blend. Both browsers differed at 121 of 1,024 pixels.
+
+In Chromium and WebKit, a masked translucent stack saved as version 3. Advancing the browser clock by 30 seconds, waiting for the IndexedDB write, reloading and choosing **Restore** recovered the same project except for its save time. Loading that file in the verified RC2 distribution produced an unsupported-version message. Saving the existing document again confirmed that its layers and active ID were unchanged.
 
 ## Repeat a project check
 
@@ -38,10 +56,10 @@ PROJECT_INPUT=release-fixtures/layered-12x10.psd npm run test:project -- --brows
 
 - `PROJECT_INPUT` accepts PSD, PNG, JPEG or WebP. `PROJECT_REFERENCE` accepts a raster reference. With no reference, raster images use the browser decoder and PSDs only get round-trip checks. The edit step requires room for one more full-size layer.
 - `--tolerance=N` applies only to the initial comparison and defaults to zero. A mismatch produces a nonzero exit after the round trips. A report of accurate persistence can accompany a failed reference check.
-- `PROJECT_EXPECTED` optionally supplies JSON with `width`, `height`, `layerCount` or a bottom-to-top `layers` array. Use one object per layer. For example, `{"layers":[{},{"hasMask":true},{"visible":false}]}` checks the mask and hidden marker in the fixture.
+- `PROJECT_EXPECTED` optionally supplies JSON with `width`, `height`, `layerCount` or a bottom-to-top `layers` array. Use one object per layer. For example, `{"layers":[{},{"hasMask":true,"clipped":false},{"visible":false}]}` checks the mask, clipping state and hidden marker in the fixture.
 - Use `chromium`, `firefox`, `webkit`, `chrome` or `msedge`. The test uses a loopback preview, blocks external page requests, copies inputs under generic names and removes temporary copies on exit. It prints aggregate differences. Keep private inputs and diagnostic logs out of pull requests.
 
-The [full-size tests](large-image-and-psd.md) also passed. In the final 15.96 MP layered PSD check, the Linux Chromium container peaked at 1,370,742,784 bytes under a 2048 MiB cap. WebKit peaked at 2,413,363,200 bytes under a 2560 MiB cap. Both 16 MP JPEG paths reached their 1536 MiB limit and returned matching filtered pixels. No run recorded an out-of-memory event.
+The [full-size tests](large-image-and-psd.md) also passed. For the existing 15.96 MP layered PSD, the Linux Chromium container peaked at 1,502,162,944 bytes under a 2048 MiB cap. Firefox peaked at 1,851,387,904 bytes and WebKit at 2,246,463,488 and 2,443,038,720 bytes under a 2560 MiB cap. Both 16 MP JPEG paths reached their 1536 MiB limit and returned matching filtered pixels. No run recorded an out-of-memory event. The large PSD tests raster masks and history. The clipping fixtures are smaller.
 
 ## Upgrade from the shipped RC2 app
 
@@ -61,4 +79,4 @@ The `--rc2` option selects the installed version 2 workflow. CI verifies the pin
 
 ## Still open
 
-Prioritize clipping, vector-only content, effects and masks against the six affected files. Repeat upgrades at the intended deployment origin with real desktop shortcuts and a physical network disconnect. The Linux launch used a virtual display. Physical iOS Safari and Android Chrome, older hardware, native-speaker review and screen-reader sessions remain open. Stable promotion stays blocked.
+Prioritize gradient overlays on clipping stacks, group masks, layer effects and unsupported blends. Compare with independent source exports. Repeat upgrades at the intended deployment origin with real desktop shortcuts and a physical network disconnect. The Linux launch used a virtual display. Physical iOS Safari and Android Chrome, older hardware, native-speaker review and screen-reader sessions remain open. Stable promotion stays blocked.

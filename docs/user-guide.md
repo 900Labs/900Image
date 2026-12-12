@@ -6,7 +6,9 @@
 
 Choose **Open** or drag files onto the editor. Supported raster formats are PNG, JPEG, WebP, GIF, and BMP. You can also import PSD files. PSD support depends on whether the file's layers, masks, and blend modes map to browser canvas features.
 
-Keep the original PSD. If it contains only empty layer records and a saved merged image, the editor opens that image as one Background layer. A notice also flags designs that may lose details. See [examples of affected files](release/project-compatibility.md#what-the-public-files-showed). The editor lists each imported pixel layer separately, with group names in its name. Layers inside hidden groups start hidden. Each layer inherits the opacity of its groups. Where two layers overlap, this can look different from applying opacity to the whole group at once. Group masks, clipping, vector shapes and effects may also look different or be missing. Compare the result with your original before exporting.
+Keep the original PSD. The editor uses available raster pixels first. When a shape has a simple closed path with a solid RGB fill, the editor can turn it into a separate pixel layer. You can paint on the result. The original path handles are unavailable. A file with no usable layers or a single vector shape with a confirmed saved image can open as one merged Background layer.
+
+The editor includes group names in layer names. Hidden groups start hidden. A flat layer stack can look different from a group with overlapping children, its own mask or reduced opacity. Some effects, adjustments, blend modes and complex paths are unsupported. If a clip has no clear base or needs nested clipping boundaries, affected layers may start hidden. Compare the result with the original before exporting. See [examples of affected files](release/project-compatibility.md#what-the-public-files-showed).
 
 Each imported raster image becomes a layer. Opening a PSD replaces the document. Use the layer panel to select, reorder, rename, duplicate, hide, or change the opacity of layers. Add masks and adjustment layers from the layer controls. Select a tool from the toolbar or use its shortcut below. Brush, eraser, fill, selection, text, shape, crop, and move tools act on the canvas. Clone Stamp uses Alt-click to set its source.
 
@@ -34,9 +36,23 @@ On a pixel layer, choose **Apply** to commit the preview or **Reset** to discard
 
 When an older layer already uses one of these three controls, the editor keeps its original rendering. To try the corrected controls, select that layer and choose **Update controls**. The slider values stay the same but the picture may change. Choose **Undo** to restore the previous appearance. Other layers keep their own settings.
 
+### Clipping layers
+
+Put a texture or paint layer above a shape. Select the upper layer and choose **Clip to layer below**. Paint appears only where the base has visible pixels. Edit the base or its mask to change that boundary. Hiding the base hides the whole stack. Each clipped layer can still have its own mask.
+
+Consecutive **Clipped** layers share the first ordinary layer below them. Move the base to move the stack. You can reorder the clipped layers within it. Turn clipping off before moving one elsewhere. Releasing a layer makes it the base for any clipped layers immediately above it. Deleting a base hides and releases its clipped layers. **Undo** restores the links. To combine the full image, keep an editable copy before choosing **Flatten**.
+
 ### Sharing with an older editor
 
-Keep a copy of the original project before updating. A live adjustment layer with a nonzero corrected Highlights, Shadows or Vibrance setting requires project version 2, even if the layer is hidden. Older versions of 900Image cannot open those files. Other projects still save as version 1. Export a flattened PNG to share the visible result without editable layers.
+Keep a copy of the original project before updating. The editor chooses the file version automatically.
+
+| What the project contains | Saved version | Compatibility |
+| --- | --- | --- |
+| Any live clipping, including hidden layers | 3 | Requires a build with clipping support. RC2 cannot open it. |
+| No clipping, but a live layer uses corrected Highlights, Shadows or Vibrance at a nonzero value | 2 | Opens in RC2. RC1 cannot open it. |
+| Neither of the above | 1 | Uses the original format. |
+
+Export a flattened PNG to share the visible result with someone using an older editor. Project files retain the full pixels of hidden and clipped layers, including areas outside their visible boundaries.
 
 ## Save, recover, and export
 
