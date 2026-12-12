@@ -33,7 +33,7 @@ Repeat the [real-project comparisons and installed RC2 upgrade](docs/release/pro
 
 Check a version 3 project with translucent clipping and a separate raster mask. Verify Save, Load, undo, recovery, export and safe rejection in the published RC2 editor. Repeat with Lighter Color and Darker Color alone, including hidden layers. Expect version 3. Remove all clips and switch back to Normal. Confirm the editor chooses version 1 or 2 according to the adjustment settings.
 
-For changes to PSD loading, filtering, rendering or memory limits, use the [full-size reliability checks](docs/release/large-image-and-psd.md) to compare the worker and fallback, verify recovery and check layered exports. Record the browser, memory limit and any failures alongside the result.
+For changes to PSD loading, filtering, rendering or memory limits, use the [full-size reliability checks](docs/release/large-image-and-psd.md) to compare the worker and fallback, verify recovery and check layered exports. Repeat 16 MP JPEG recovery in both modes at 1536 MiB. Record the browser, peak memory, out-of-memory kills and every failure alongside the passes.
 
 For RC2, also run the [upgrade from the published RC1 source](docs/release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade) in a browser tab and an installed window. Check that offline recovery and reopening preserve the original adjustment pixels before opting into version 2.
 
@@ -46,7 +46,9 @@ Workbox 7.4.1 requests an older version of `glob` for selecting files to cache. 
 - Open the production build with `npm run preview`.
 - Load PNG, JPEG, WebP, and PSD files within documented limits.
 - Compare [layered PSD imports](docs/release/project-compatibility.md#what-the-public-files-showed) against source exports before editing. Check text edges, overlapping children under two soft masks, shadow offsets and all three stroke positions.
-- Verify stacked Curves, Hue/Saturation, Colorize, Invert and offset-only Exposure. Check source colors, mask coverage and composite alpha separately. Verify that a pass-through adjustment leaves later foreground paint untouched and that a clipped group preserves transparency.
+- Verify stacked Curves, Hue/Saturation, Colorize, Invert and Exposure with nonzero gain and offset and a non-default gamma. Check source colors, mask coverage and composite alpha separately. Verify that a pass-through adjustment leaves later foreground paint untouched and that a clipped group preserves transparency.
+- Import an isolated Screen group and a masked Pass Through subgroup. Check the original paint and mask visibility, local alpha and foreground order. Hide **/ Composite** and show each original layer in turn.
+- Confirm a clipped pair of solid strokes surrounds its source, stays inside the clipping base and sits below later clips. With only one spare layer slot, both strokes should be omitted.
 - Toggle the imported copies, save, reopen and compare the export again. Check independent inside strokes on translucent edges and confirm the approximation notice on unsupported combinations.
 - Confirm oversized images, PSDs, project files, exports, and batches show user-facing errors.
 - Confirm a project file containing an external layer URL is rejected before any network request is made.

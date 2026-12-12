@@ -62,7 +62,9 @@ The [user guide for the development build](docs/user-guide.md) covers selections
 
 900Image imports PSD files and saves editable work in its own project format. Complex files can look different from the source. Compare your first export with a reference image before making changes.
 
-The development build turns supported PSD adjustments and effects into pixel layers. These include Curves, Hue/Saturation with Colorize, Invert, Brightness/Contrast, offset-only Exposure and solid inside, centered and outside strokes. You can edit the imported layers and masks. Changes to the original paint do not regenerate the effects. See the [examples and known differences](docs/release/project-compatibility.md).
+The development build imports supported Curves, Hue/Saturation with Colorize, Invert, Brightness/Contrast and Exposure adjustments as editable pixel layers. Inside and outside strokes can stay clipped to the same base.
+
+Some nested groups open with a visible **/ Composite** layer. The original paint layers stay hidden underneath. To edit them, hide the composite and show the layers you need. The composite stays as it was at import. See [PSD import details](docs/user-guide.md#open-and-edit-an-image) and [examples and known differences](docs/release/project-compatibility.md).
 
 ## Data and privacy
 
@@ -72,7 +74,7 @@ The editor periodically saves [recovery copies](docs/user-guide.md#recover-a-pro
 
 ## Performance and limits
 
-The editor uses Canvas 2D and loads the PSD parser on demand. In the development build measured on 12 December 2026, the editor script was about 128 kB and the optional PSD parser was about 84 kB, both gzipped.
+The editor uses Canvas 2D and loads the PSD parser on demand. In the development build measured on 12 December 2026, the editor script was about 131 kB and the optional PSD parser was about 84 kB, both gzipped.
 
 | Resource | Limit |
 | --- | --- |
@@ -82,7 +84,7 @@ The editor uses Canvas 2D and loads the PSD parser on demand. In the development
 | Batch | 50 files and 256 MiB of retained output |
 | Undo history | Up to 50 steps within 256 MiB |
 
-Browser memory also covers temporary copies and the display. See the [large-image tests](docs/release/large-image-and-psd.md) for measured limits on constrained systems.
+Browser memory also covers temporary copies and the display. On a memory-constrained system, Chromium sometimes crashed while restoring a 16 MP image. Save a project file before closing large images. See the [large-image tests](docs/release/large-image-and-psd.md) for measured limits on constrained systems.
 
 ## Development
 

@@ -326,6 +326,48 @@ function exposureFixture() {
   ] });
 }
 
+function screenGroupSnapshotFixture(control = false) {
+  const backdrop = { name: control ? 'Screen control' : 'Screen backdrop', imageData: solid(12, 10, [32, 64, 96, 128]) };
+  if (control) return writePsdBuffer({ width: 12, height: 10, children: [backdrop] });
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    backdrop,
+    { name: 'Screen group', blendMode: 'screen', children: [
+      { name: 'Nested normal', blendMode: 'normal', children: [
+        { name: 'Red half', imageData: solid(7, 5, [255, 0, 0, 128]) },
+        { name: 'First invert', adjustment: { type: 'invert' } },
+      ] },
+      { name: 'Blue paint', left: 4, imageData: solid(4, 5, [0, 0, 255]) },
+      { name: 'Second invert', adjustment: { type: 'invert' } },
+    ] },
+  ] });
+}
+
+function maskedSubgroupSnapshotFixture() {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Normal group', blendMode: 'normal', children: [
+      { name: 'Under red', imageData: solid(8, 5, [255, 0, 0]) },
+      { name: 'Pass masked', blendMode: 'pass through',
+        mask: { left: 4, top: 0, defaultColor: 0, imageData: solid(6, 5, [128, 128, 128]) }, children: [
+          { name: 'Over blue', left: 4, imageData: solid(6, 5, [0, 0, 255]) },
+          { name: 'Pass invert', adjustment: { type: 'invert' } },
+        ] },
+    ] },
+  ] });
+}
+
+function clippedDoubleStrokeFixture() {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Stroke base', left: 1, top: 1, imageData: solid(10, 8, [180, 30, 30]) },
+    { name: 'Rectangle', left: 3, top: 2, clipping: true, imageData: solid(5, 5, [0, 180, 0]),
+      effects: { scale: 1, stroke: [
+        { enabled: true, position: 'outside', fillType: 'color', blendMode: 'normal',
+          color: { r: 255, g: 255, b: 255 }, opacity: 1, size: { units: 'Pixels', value: 1 } },
+        { enabled: true, position: 'inside', fillType: 'color', blendMode: 'normal',
+          color: { r: 0, g: 0, b: 255 }, opacity: 1, size: { units: 'Pixels', value: 1 } },
+      ] } },
+  ] });
+}
+
 function rasterTextFixture() {
   const reference = [[255, 255, 255], [248, 233, 236], [230, 170, 184], [216, 107, 134], [200, 0, 70]];
   const glyph = imageData(5, 1, x => [200, 0, 70, [0, 34, 119, 187, 255][x]]);
@@ -928,6 +970,60 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         const actual = pixelAt(await decodePng(page, exposure.dataUrl), 5, 5);
         assert(actual.every((value, i) => Math.abs(value - [134, 134, 134, 255][i]) <= 2),
           `offset exposure pixels: ${actual}`);
+      });
+      // Compare untouched partial-alpha color through the same export and
+      // PNG decoder. Firefox can round straight RGB at each canvas boundary.
+      await pick('Open', { name: 'screen-control.psd', mimeType: psdMimeType, buffer: screenGroupSnapshotFixture(true) });
+      await page.getByText('Screen control', { exact: true }).waitFor();
+      const untouched = pixelAt(await decodePng(page, await exportPng()), 10, 2);
+      assert.equal(untouched[3], 128);
+      await checkAdvanced('screen-group-snapshot', screenGroupSnapshotFixture(), [
+        'Screen backdrop', 'Screen group/Nested normal/Red half', 'Screen group/Blue paint', 'Screen group / Composite',
+      ], 1, [
+        [10, 2, untouched, 'unchanged partial-alpha backdrop outside group'],
+        [5, 2, [255, 255, 48, 255], 'screen group over partial backdrop', 2],
+      ], async project => {
+        const [backdrop, red, blueLayer, snapshot] = project.layers;
+        assert(backdrop.visible && !red.visible && !blueLayer.visible && snapshot.visible);
+        assert.equal(snapshot.blendMode, 'screen');
+        assert.deepEqual([snapshot.width, snapshot.height], [12, 10]);
+        assert.deepEqual(pixelAt(await decodePng(page, red.dataUrl), 0, 0), [255, 0, 0, 128]);
+        assert.deepEqual(pixelAt(await decodePng(page, blueLayer.dataUrl), 0, 0), [0, 0, 255, 255]);
+        const pixels = await decodePng(page, snapshot.dataUrl);
+        assert.deepEqual(pixelAt(pixels, 1, 2), [255, 0, 0, 128], 'both inversions preserve half-alpha red');
+        assert.deepEqual(pixelAt(pixels, 5, 2), [255, 255, 0, 255], 'second inversion affects blue paint');
+      });
+      await checkAdvanced('masked-subgroup-snapshot', maskedSubgroupSnapshotFixture(), [
+        'Normal group/Under red', 'Normal group/Pass masked/Over blue', 'Normal group / Composite',
+      ], 1, [
+        [1, 2, [255, 0, 0, 255], 'unmasked base'],
+        [5, 2, [255, 128, 0, 255], 'masked inverted upper paint over red', 2],
+        [9, 2, [255, 255, 0, 128], 'masked subgroup paint over transparency', 2],
+        [11, 2, [0, 0, 0, 0], 'outside group'],
+      ], async project => {
+        const [red, blueLayer, snapshot] = project.layers;
+        assert(!red.visible && !blueLayer.visible && snapshot.visible);
+        assert.equal(snapshot.blendMode, 'normal');
+        assert.equal(blueLayer.maskEnabled, true, 'projected subgroup mask remains editable');
+        assert.deepEqual(pixelAt(await decodePng(page, red.dataUrl), 0, 0), [255, 0, 0, 255]);
+        assert.deepEqual(pixelAt(await decodePng(page, blueLayer.dataUrl), 0, 0), [0, 0, 255, 255]);
+        const mask = await decodePng(page, blueLayer.maskDataUrl);
+        assert.equal(pixelAt(mask, 0, 0)[3], 128);
+      });
+      await checkAdvanced('clipped-double-stroke', clippedDoubleStrokeFixture(), [
+        'Stroke base', 'Rectangle / Stroke', 'Rectangle', 'Rectangle / Stroke',
+      ], 3, [
+        [0, 4, [0, 0, 0, 0], 'outside base'],
+        [1, 4, [180, 30, 30, 255], 'uncovered base'],
+        [2, 4, [255, 255, 255, 255], 'outside stroke'],
+        [3, 4, [0, 0, 255, 255], 'inside stroke'],
+        [4, 4, [0, 180, 0, 255], 'rectangle interior'],
+      ], async project => {
+        const [base, outside, rectangle, inside] = project.layers;
+        assert([base, outside, rectangle, inside].every(layer => layer.visible));
+        assert([outside, rectangle, inside].every(layer => layer.clipped === true));
+        assert.deepEqual(pixelAt(await decodePng(page, base.dataUrl), 0, 0), [180, 30, 30, 255]);
+        assert.deepEqual(pixelAt(await decodePng(page, rectangle.dataUrl), 0, 2), [0, 180, 0, 255]);
       });
       await checkAdvanced('raster-text', rasterTextFixture(), ['Text backing', 'Verified glyph', 'Stale reference'], 1, [
         [2, 0, [236, 165, 190, 255], 'verified partial text coverage', 2],

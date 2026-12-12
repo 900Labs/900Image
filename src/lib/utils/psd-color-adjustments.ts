@@ -1,8 +1,9 @@
 import type {
-  CurvesAdjustment, CurvesAdjustmentChannel, ExposureAdjustment, HueSaturationAdjustment, HueSaturationAdjustmentChannel, Layer,
+  CurvesAdjustment, CurvesAdjustmentChannel, HueSaturationAdjustment, HueSaturationAdjustmentChannel, Layer,
 } from 'ag-psd';
 import { clamp } from './math';
 import { createPsdAdjustmentPlan, type PsdAdjustmentPlan, type PsdAdjustmentTransfer } from './psd-brightness';
+import { planPsdExposure } from './psd-exposure';
 
 const HUE_CHANNELS = ['reds', 'yellows', 'greens', 'cyans', 'blues', 'magentas'] as const;
 const INVERT = Uint8Array.from({ length: 256 }, (_, value) => 255 - value);
@@ -17,7 +18,7 @@ export function planPsdColorAdjustment(source: Layer): PsdAdjustmentPlan | undef
   switch (adjustment?.type) {
     case 'curves': transfer = planCurves(adjustment); break;
     case 'invert': transfer = applyLookup(INVERT); break;
-    case 'exposure': transfer = planExposure(adjustment); break;
+    case 'exposure': transfer = planPsdExposure(adjustment); break;
     case 'hue/saturation':
       transfer = planHueSaturation(adjustment);
       // Include one pass for each possible hue range comparison.
@@ -25,17 +26,6 @@ export function planPsdColorAdjustment(source: Layer): PsdAdjustmentPlan | undef
       break;
   }
   return transfer && createPsdAdjustmentPlan(transfer, passes);
-}
-
-function planExposure({ exposure, gamma, offset }: ExposureAdjustment): PsdAdjustmentTransfer | undefined {
-  if (exposure !== 0 || gamma !== 1 || offset === undefined || !Number.isFinite(offset) || offset === 0 || Math.abs(offset) > 0.5) return;
-  // The supported offset operates in linear light with exposure and gamma neutral.
-  const table = Uint8Array.from({ length: 256 }, (_, value) => {
-    const linear = clamp((value / 255) ** 2.2 + offset, 0, 1);
-    return Math.round(255 * linear ** (1 / 2.2));
-  });
-  if (table.every((value, input) => value === input)) return;
-  return applyLookup(table);
 }
 
 function applyLookup(table: Uint8Array): PsdAdjustmentTransfer {
@@ -156,7 +146,6 @@ function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTr
   const masterHue = master?.hue ?? 0;
   const masterSaturationGain = saturationGain(master?.saturation ?? 0);
   const masterLightness = master?.lightness ?? 0;
-  const saturationOnly = masterHue === 0 && masterLightness === 0 && ranges.every(range => range.hue === 0 && range.lightness === 0);
   const lightnessStep = Math.floor(Math.abs(masterLightness) * 255 / 100);
   const lightnessGain = (255 - lightnessStep) / 255;
   const lightnessOffset = masterLightness > 0 ? lightnessStep : 0;
@@ -170,7 +159,8 @@ function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTr
     let saturationBoost = 0;
     if (ranges.length) {
       const max = Math.max(r, g, b);
-      const chroma = max - Math.min(r, g, b);
+      const min = Math.min(r, g, b);
+      const chroma = max - min;
       if (chroma > 0) {
         const hue = rgbHue(r, g, b, max, chroma);
         for (const range of ranges) {
@@ -184,18 +174,29 @@ function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTr
           // adjustment. Interpolating the slider would weaken large boosts.
           const change = weight * range.saturationDelta;
           if (change < 0) desaturation = Math.min(desaturation, change);
-          else saturationBoost = saturationOnly ? Math.max(saturationBoost, change) : saturationBoost + change;
+          else saturationBoost = Math.max(saturationBoost, change);
         }
-        // A targeted lightness change fades to zero as the source approaches gray.
-        targetLightness = clamp(targetLightness, -100, 100) * chroma / 200;
+
+        if (targetLightness !== 0) {
+          // Shift the midpoint while reducing chroma toward either lightness
+          // extreme. Clipping individual RGB channels would also bend the hue.
+          const amount = clamp(targetLightness, -100, 100) / 100;
+          const light = (max + min) / 2;
+          const amplitude = chroma / 2;
+          const shiftedLight = light + amplitude * amount;
+          const gain = Math.min(shiftedLight, 255 - shiftedLight, amplitude * (1 - Math.abs(amount))) / amplitude;
+          r = shiftedLight + (r - light) * gain;
+          g = shiftedLight + (g - light) * gain;
+          b = shiftedLight + (b - light) * gain;
+        }
       }
     }
 
     // Apply lightness in the original byte domain before measuring hue and
     // chroma. Fractional components can become distinct hues at high saturation.
-    r = Math.round(clamp(r + targetLightness, 0, 255) * lightnessGain + lightnessOffset);
-    g = Math.round(clamp(g + targetLightness, 0, 255) * lightnessGain + lightnessOffset);
-    b = Math.round(clamp(b + targetLightness, 0, 255) * lightnessGain + lightnessOffset);
+    r = Math.round(r * lightnessGain + lightnessOffset);
+    g = Math.round(g * lightnessGain + lightnessOffset);
+    b = Math.round(b * lightnessGain + lightnessOffset);
     const max = Math.max(r, g, b);
     const min = Math.min(r, g, b);
     const chroma = max - min;
@@ -205,10 +206,9 @@ function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTr
       return;
     }
 
-    // Saturation-only overlaps combine signed changes to the same source
-    // chroma. In particular, a full desaturation can still overlap a boost.
-    const targetedSaturationGain = saturationOnly ? 1 + saturationBoost + desaturation
-      : (1 + Math.min(127, saturationBoost)) * (1 + desaturation);
+    // Both signs contribute to the same chroma. A full desaturation can
+    // therefore still overlap a boost when a band also sets hue or lightness.
+    const targetedSaturationGain = 1 + saturationBoost + desaturation;
     const amplitude = Math.min(light, 255 - light, chroma * targetedSaturationGain * masterSaturationGain / 2);
     const hue = wrapHue(rgbHue(r, g, b, max, chroma) + hueShift) / 30;
     pixels[i] = hslChannel(hue, light, amplitude);

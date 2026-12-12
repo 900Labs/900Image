@@ -2,7 +2,7 @@ import type { Layer as PsdLayer, LayerEffectShadow, LayerEffectStroke } from 'ag
 import { describe, expect, it, vi } from 'vitest';
 import type { Layer, Rect } from '../types';
 import { LIMITS } from '../utils/limits';
-import { planPsdEffects, type PsdEffectPlan } from '../utils/psd-effects';
+import { planPsdClippedStrokes, planPsdEffects, type PsdEffectPlan } from '../utils/psd-effects';
 
 const px = (value: number) => ({ units: 'Pixels' as const, value });
 
@@ -47,6 +47,17 @@ function gradientShape(): PsdLayer {
   };
 }
 
+function clippedStrokePair(): PsdLayer {
+  return {
+    clipping: true,
+    vectorStroke: { strokeEnabled: true, lineWidth: px(1), resolution: 150 },
+    effects: { scale: 150 / 72, stroke: [
+      stroke({ color: { r: 255, g: 0, b: 0 } }),
+      stroke({ position: 'inside', color: { r: 0, g: 0, b: 255 } }),
+    ] },
+  };
+}
+
 function render(
   plan: PsdEffectPlan, sourceWidth: number, sourceHeight: number,
   sourceAlpha: readonly number[], mask?: readonly number[], maskEnabled = true, opacity = 1,
@@ -84,6 +95,67 @@ function render(
 }
 
 describe('PSD shadow and outside stroke', () => {
+  it('places a clipped double stroke around the baked raster at its stored pixel width', () => {
+    const source = clippedStrokePair();
+    const frame = bounds(5, 5, 3, 2);
+    const [exterior, interior] = planPsdClippedStrokes(source, frame);
+    expect(exterior).toMatchObject({
+      x: 2, y: 1, width: 7, height: 7, clipToBase: true, blendMode: 'normal', opacity: 1,
+    });
+    expect(exterior.above).toBeUndefined();
+    expect(interior).toMatchObject({ ...frame, above: true, clipToBase: true });
+
+    const alpha = Array.from({ length: 25 }, (_, i) =>
+      i % 5 > 0 && i % 5 < 4 && Math.floor(i / 5) > 0 && Math.floor(i / 5) < 4 ? 255 : 0);
+    const red = render(exterior, 5, 5, alpha);
+    const blue = render(interior, 5, 5, alpha);
+    expect(red.at(3, 2)).toEqual([255, 0, 0, 150]);
+    expect(red.at(4, 2)).toEqual([255, 0, 0, 255]);
+    expect(red.at(4, 3)[3]).toBe(0);
+    expect(red.at(4, 1)[3]).toBe(0);
+    expect(blue.at(4, 3)).toEqual([0, 0, 255, 255]);
+    expect(blue.at(5, 4)[3]).toBe(0);
+
+    expect(planPsdEffects(source, frame)).toEqual([]);
+    const [ordinaryExterior] = planPsdEffects({ ...source, clipping: false }, frame);
+    expect(ordinaryExterior).toMatchObject({ x: 1, y: 0, width: 9, height: 9 });
+    expect(ordinaryExterior.clipToBase).toBeUndefined();
+  });
+
+  it('uses the raw inside-band alpha when the sibling clips to a shared base', () => {
+    const source = clippedStrokePair();
+    const [_, plan] = planPsdClippedStrokes(source, bounds(1, 1));
+    expect(render(plan, 1, 1, [128]).at(0, 0)).toEqual([0, 0, 255, 128]);
+    const [, ordinary] = planPsdEffects({
+      ...source, clipping: false, effects: { ...source.effects, scale: 1 },
+    }, bounds(1, 1));
+    expect(render(ordinary, 1, 1, [128]).at(0, 0)).toEqual([0, 0, 255, 255]);
+  });
+
+  it('declines clipped pairs with ambiguous widths, masks, blending, or competing effects', () => {
+    const source = clippedStrokePair();
+    const frame = bounds(8, 8);
+    const invalid: PsdLayer[] = [
+      { ...source, clipping: false }, { ...source, mask: { defaultColor: 255 } },
+      { ...source, blendMode: 'multiply' }, { ...source, blendClippendElements: false },
+      { ...source, opacity: 0.5 }, { ...source, fillOpacity: 0.5 },
+      { ...source, knockout: true }, { ...source, blendInteriorElements: true },
+      { ...source, effects: { ...source.effects, scale: 2 } },
+      { ...source, effects: { ...source.effects, dropShadow: [shadow()] } },
+      { ...source, effects: { stroke: [stroke({ position: 'inside', opacity: 0.5 }), stroke()] } },
+      { ...source, effects: { stroke: [stroke({ position: 'inside', size: px(1.5) }), stroke()] } },
+      { ...source, effects: { stroke: [stroke(), stroke()] } },
+      { ...source, blendingRanges: {
+        compositeGrayBlendSource: [0, 0, 200, 255], compositeGraphBlendDestinationRange: [0, 0, 255, 255], ranges: [],
+      } },
+    ];
+    for (const layer of invalid) expect(planPsdClippedStrokes(layer, frame)).toEqual([]);
+    expect(planPsdClippedStrokes(source, bounds(LIMITS.maxCanvasDimension, 1))).toEqual([]);
+    expect(planPsdClippedStrokes({
+      ...source, vectorStroke: undefined, effects: { ...source.effects, scale: 1 },
+    }, frame)).toHaveLength(2);
+  });
+
   it('moves a hard shadow away from the light and multiplies mask and source alpha once', () => {
     const [plan] = planPsdEffects({ effects: { dropShadow: [shadow()] } }, bounds(2, 1, -3, 5));
     expect(plan).toMatchObject({

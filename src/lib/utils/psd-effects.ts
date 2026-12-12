@@ -31,6 +31,7 @@ interface StrokePlan extends PsdEffectPlan {
   padding: number;
   antialias: boolean;
   spreadWorkPixels: number;
+  clip?: 'source' | 'shared';
 }
 
 function isValidBounds({ x, y, width, height }: Rect): boolean {
@@ -61,6 +62,48 @@ function readRgb(color: Color | undefined): [number, number, number] | undefined
   if ([r, g, b].every(value => Number.isFinite(value) && value >= 0 && value <= 255)) return [r, g, b];
 }
 
+// The importer verifies that the admitted source still has its original
+// clipping base. The paints are siblings of that source in the same run.
+export function planPsdClippedStrokes(source: PsdLayer, bounds: Rect): PsdEffectPlan[] {
+  const styles = source.effects;
+  const definitions = styles?.stroke;
+  if (!source.clipping || !styles || styles.disabled || !isValidBounds(bounds) ||
+      !definitions || definitions.length > MAX_STYLES ||
+      source.mask || source.realMask || source.layerMaskAsGlobalMask || source.adjustment ||
+      source.children?.length || source.transparencyShapesLayer === false ||
+      source.blendClippendElements === false || source.blendInteriorElements || source.knockout ||
+      (source.opacity ?? 1) !== 1 || (source.fillOpacity ?? 1) !== 1 || (source.blendMode ?? 'normal') !== 'normal' ||
+      !hasDefaultBlendRanges(source.blendingRanges) || !onlyStrokes(styles, 2)) return [];
+
+  const scale = styles.scale ?? 1;
+  const vector = source.vectorStroke;
+  // The baked vector stroke and its effects already share pixel units when
+  // the style scale follows the shape's stored resolution relative to 72 ppi.
+  if (!Number.isFinite(scale) || scale <= 0) return [];
+  if (scale !== 1 && (!vector?.strokeEnabled || vector.lineWidth?.units !== 'Pixels' ||
+      typeof vector.resolution !== 'number' || !Number.isFinite(vector.resolution) ||
+      Math.abs(scale - vector.resolution / 72) > 1e-8)) return [];
+
+  const strokes = definitions.filter(mayPaintStyle);
+  if (strokes.some(stroke => stroke.enabled !== true || (stroke.opacity ?? 1) !== 1 ||
+      (stroke.blendMode ?? 'normal') !== 'normal' || !Number.isInteger(stroke.size?.value))) return [];
+  const outside = strokes.find(stroke => stroke.position === 'outside');
+  const inside = strokes.find(stroke => stroke.position === 'inside');
+  if (!outside || !inside) return [];
+  const behind = planStroke(outside, bounds, 1, undefined, 'shared');
+  const front = planStroke(inside, bounds, 1, undefined, 'shared');
+  if (!behind || !front || behind.workPixels + front.workPixels > MAX_LAYER_EFFECT_WORK_PIXELS) return [];
+  return [behind, front];
+}
+
+export function hasDefaultBlendRanges(ranges: PsdLayer['blendingRanges']): boolean {
+  if (!ranges) return true;
+  const isDefault = (values: number[]) =>
+    values.length === 4 && values[0] === 0 && values[1] === 0 && values[2] === 255 && values[3] === 255;
+  return isDefault(ranges.compositeGrayBlendSource) && isDefault(ranges.compositeGraphBlendDestinationRange) &&
+    ranges.ranges.every(range => isDefault(range.sourceRange) && isDefault(range.destRange));
+}
+
 export function planPsdEffects(
   source: PsdLayer, bounds: Rect, globalAngle?: number, documentBounds?: Pick<Rect, 'width' | 'height'>,
   layerOpacity = source.opacity ?? 1,
@@ -84,10 +127,10 @@ export function planPsdEffects(
     // Independent paint layers would apply the overall opacity twice where
     // a stroke above the base overlaps a visible fill or another style.
     const above = effect.position === 'center' || effect.position === 'inside';
-    if (above && layerOpacity < 1 && (fill !== 0 || !onlyStroke(styles))) continue;
+    if (above && layerOpacity < 1 && (fill !== 0 || !onlyStrokes(styles))) continue;
     const contour = above ? planStrokeContour(source, bounds, documentBounds) : undefined;
     const clipToBase = effect.position === 'inside' && canClipInside && !contour;
-    const plan = planStroke(effect, bounds, scale, contour, clipToBase);
+    const plan = planStroke(effect, bounds, scale, contour, clipToBase ? 'source' : undefined);
     if (!plan) continue;
     strokePlans.push(plan);
     if (plan.position !== 'inside' && (!widestStroke || plan.radius > widestStroke.radius ||
@@ -114,9 +157,9 @@ function mayPaintStyle(style: { enabled?: boolean; present?: boolean } | undefin
   return style !== undefined && style.enabled !== false && style.present !== false;
 }
 
-function onlyStroke(effects: NonNullable<PsdLayer['effects']>): boolean {
+function onlyStrokes(effects: NonNullable<PsdLayer['effects']>, count = 1): boolean {
   const { stroke, disabled: _disabled, scale: _scale, ...otherStyles } = effects;
-  return stroke?.filter(mayPaintStyle).length === 1 && !Object.values(otherStyles).some(style =>
+  return stroke?.filter(mayPaintStyle).length === count && !Object.values(otherStyles).some(style =>
     Array.isArray(style) ? style.some(mayPaintStyle) : mayPaintStyle(style));
 }
 
@@ -126,7 +169,7 @@ function planStrokeContour(
   const { vectorFill, effects } = source;
   if (!documentBounds || !effects || source.mask || source.realMask || vectorFill?.type !== 'solid' ||
       !vectorFill.opacityStops.some(stop => Number.isFinite(stop.opacity) && stop.opacity >= 0 && stop.opacity < 1)) return;
-  if (!onlyStroke(effects)) return;
+  if (!onlyStrokes(effects)) return;
 
   // The raster pixels still provide the original gradient. The vector fill
   // here provides opaque coverage only, so the gradient cannot move the edge.
@@ -356,7 +399,7 @@ function samplePixel(alpha: Uint8Array, width: number, height: number, x: number
 }
 
 function planStroke(
-  effect: LayerEffectStroke, source: Rect, scale: number, contour?: PsdVectorPlan, clipToBase = false,
+  effect: LayerEffectStroke, source: Rect, scale: number, contour?: PsdVectorPlan, clip?: StrokePlan['clip'],
 ): StrokePlan | undefined {
   const { position } = effect;
   if ((position !== 'inside' && position !== 'center' && position !== 'outside') ||
@@ -390,8 +433,9 @@ function planStroke(
     radius,
     padding,
     antialias,
+    clip,
     ...(position !== 'outside' ? { above: true as const } : {}),
-    ...(clipToBase ? { clipToBase: true as const } : {}),
+    ...(clip ? { clipToBase: true as const } : {}),
     suffix: ' / Stroke',
     opacity: paint.opacity,
     blendMode: paint.blendMode,
@@ -401,7 +445,7 @@ function planStroke(
     draw(ctx, base) {
       const alpha = readStrokeAlpha(base, plan, contour);
       if (inside) {
-        drawInsideStroke(ctx, alpha, plan, paint.rgb, !contour && !clipToBase && base.opacity > 0);
+        drawInsideStroke(ctx, alpha, plan, paint.rgb, !contour && !clip && base.opacity > 0);
         return;
       }
       const expanded = spreadStroke(alpha, plan);
@@ -429,16 +473,17 @@ function drawInsideStroke(
   opaqueOnly: boolean,
 ): void {
   const inverse = erodeStroke(alpha, plan);
-  const { width, height, field, padding, clipToBase } = plan;
+  const { width, height, field, padding, clip } = plan;
   writeEffect(ctx, width, height, rgb, (x, y) => {
     const index = (y + padding) * field.width + x + padding;
     const coverage = 255 - alpha[index];
     // A separate raster stroke over a visible fill cannot add color to
     // partially covered pixels without also increasing their opacity.
     if (coverage === 0 || (opaqueOnly && coverage !== 255)) return 0;
-    // Normalize to the covered share before the renderer applies clipping.
+    // Normalize only if the renderer clips against this same coverage.
+    // A sibling in a shared run already needs the raw inside band.
     const band = inverse[index] - alpha[index];
-    return clipToBase ? band * 255 / coverage : band;
+    return clip === 'source' ? band * 255 / coverage : band;
   });
 }
 
@@ -506,7 +551,7 @@ function diskWork(radius: number, padding: number, antialias: boolean): number {
 function expandDisk(
   input: Uint8Array, output: Uint8Array, width: number, height: number, plan: StrokePlan,
 ): void {
-  const { radius, padding, antialias, above } = plan;
+  const { radius, padding, antialias, above, clip } = plan;
   // For each disk chord, a monotonic queue finds the row maximum in O(width).
   const queue = new Int32Array(width);
   const fringe = new Uint8Array(padding + 1);
@@ -517,7 +562,10 @@ function expandDisk(
       const reach = radius + 1 - Math.hypot(dx, dy);
       // Above-base strokes use fractional edge coverage. Center alignment
       // retains half-covered straight edges for odd widths.
-      fringe[dx] = Math.round((above ? reach : reach * reach) * 255);
+      // The clipped pair uses 8-bit fixed-point coverage on the shared base.
+      fringe[dx] = clip === 'shared'
+        ? Math.min(255, Math.round(reach * 256))
+        : Math.round((above ? reach : reach * reach) * 255);
     }
     for (let y = Math.max(0, -dy); y < Math.min(height, height - dy); y++) {
       const srcRow = y * width;
