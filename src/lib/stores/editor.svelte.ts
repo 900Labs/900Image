@@ -321,7 +321,7 @@ class EditorStore {
     this.triggerRender();
   }
 
-  async loadPsd(file: File): Promise<void> {
+  async loadPsd(file: File) {
     const version = this.changeVersion;
     const result = await importPsdFromFile(file);
     this.assertUnchanged(version);
@@ -338,6 +338,7 @@ class EditorStore {
     this.zoom = this.viewport.zoom;
     this.replaceDocument(true);
     this.triggerRender();
+    return result.notice;
   }
 
   addBlankLayer(): void {

@@ -195,6 +195,8 @@ export const en: Record<string, string> = {
   'toast.exportFailedDetail': 'Export failed: {detail}',
   'toast.fileLoadFailed': 'Could not load {name}: {detail}',
   'toast.fileLoaded': 'Loaded {name}',
+  'toast.psdComposite': 'Loaded {name} as one merged image. No editable layers were found.',
+  'toast.psdApproximate': 'Loaded {name}. Some PSD features may look different or be missing. Compare with the original.',
   'toast.importFileLimit': 'Import limit: {limit} files. Extra files skipped: {count}.',
   'toast.importLayerLimit': 'Layer limit: {limit}. Remaining files were skipped.',
   'toast.importMemoryLimit': 'Import stopped to keep this document within the safe memory budget.',

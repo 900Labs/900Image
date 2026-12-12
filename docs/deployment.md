@@ -34,6 +34,8 @@ Run `npm run test:upgrade -- chromium` after installing the Playwright browser t
 
 Run `npm run fixtures:release` and `npm run test:installed -- chromium` after the production build to verify a fresh standalone installation. Install the full browser with `npx playwright install chromium`. The test uses a disposable profile, stops the preview server, opens the installed app twice across browser restarts and removes the installation. For a real previous build, add `--installed` after the browser name in the upgrade command. See the [standalone test results](release/0.9.0-rc.2-validation-matrix.md#installed-offline-app-on-12-december).
 
+For the [shipped RC2 upgrade](release/project-compatibility.md#upgrade-from-the-shipped-rc2-app), give `UPGRADE_PREVIOUS_DIST` the absolute path to the verified RC2 distribution and run `npm run test:upgrade -- chromium --rc2`. This uses a separate installed profile and checks a version 2 project. Repeat on a staging origin that retains its scheme, host and port across versions.
+
 ## Cache and PWA updates
 
 The PWA plugin uses automatic service-worker updates and precaches built HTML, JavaScript, CSS, SVG, PNG, and ICO assets. Configure the host or CDN to serve the latest `index.html` and service-worker file after each release. Keep those update-control files fresh at the origin and intermediary caches. Fingerprinted build assets can use long-lived immutable caching.

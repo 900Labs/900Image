@@ -52,6 +52,11 @@ jobs:
       - run: npm run test:recovery -- ${{ matrix.browser }}
       - run: npm run test:layers -- ${{ matrix.browser }}
       - run: npm run test:psd -- ${{ matrix.browser }}
+      - name: Save and reopen a project before and after a visible edit
+        env:
+          PROJECT_INPUT: release-fixtures/layered-12x10.psd
+          PROJECT_EXPECTED: '{"layers":[{},{"hasMask":true,"maskEnabled":true},{"visible":false}]}'
+        run: npm run test:project -- --browser=${{ matrix.browser }} --width=12 --height=10 --layers=3
       - name: Compare worker and fallback pixels after undo and project reload
         if: matrix.browser == 'chromium'
         run: npm run test:large-image -- --size=smoke
@@ -87,3 +92,17 @@ jobs:
         env:
           UPGRADE_PREVIOUS_DIST: ${{ github.workspace }}/previous-release/dist
         run: npm run test:upgrade -- chromium --installed
+      - name: Verify the installed RC2 release upgrades and recovers offline
+        if: matrix.browser == 'chromium' || matrix.browser == 'msedge'
+        env:
+          UPGRADE_PREVIOUS_DIST: ${{ runner.temp }}/rc2/dist
+        run: |
+          mkdir -p "$RUNNER_TEMP/rc2"
+          (
+            cd "$RUNNER_TEMP/rc2"
+            curl --fail --silent --show-error --location --retry 3 \
+              https://github.com/900Labs/900Image/releases/download/v0.9.0-rc.2/900image-v0.9.0-rc.2-dist.zip -o rc2.zip
+            echo '5cd13c47266b4182a349a947481c8e0da768cd7c58ddf3b9b7dc5b7d1e55a0ef  rc2.zip' | sha256sum --check
+            unzip -q rc2.zip
+          )
+          npm run test:upgrade -- ${{ matrix.browser }} --rc2

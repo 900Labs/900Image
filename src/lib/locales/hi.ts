@@ -182,6 +182,8 @@ export const hi: Record<string, string> = {
   'toast.exportFailedDetail': 'एक्सपोर्ट विफल: {detail}',
   'toast.fileLoadFailed': '{name} लोड नहीं हो सका: {detail}',
   'toast.fileLoaded': '{name} लोड हो गई',
+  'toast.psdComposite': '{name} एक ही मर्ज की हुई छवि के रूप में लोड हो गई। संपादन योग्य परतें नहीं मिलीं।',
+  'toast.psdApproximate': '{name} लोड हो गई। PSD के कुछ तत्व अलग दिख सकते हैं या गायब हो सकते हैं। नतीजे की मूल फ़ाइल से तुलना करें।',
   'toast.importFileLimit': 'इंपोर्ट की सीमा: {limit} फ़ाइलें। छोड़ी गई अतिरिक्त फ़ाइलें: {count}।',
   'toast.importLayerLimit': 'परतों की सीमा: {limit}। बाकी फ़ाइलें छोड़ दी गईं।',
   'toast.importMemoryLimit': 'दस्तावेज़ को सुरक्षित मेमोरी सीमा के भीतर रखने के लिए इंपोर्ट रोक दिया गया।',

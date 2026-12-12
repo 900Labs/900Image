@@ -12,12 +12,14 @@ import {
 } from './limits';
 
 const RASTER_MASK_CHANNEL = { mask: -2, realMask: -3 } as const;
+const RGB_COLOR_MODE = 3;
 const CMYK_COLOR_MODE = 4;
 
 export interface PsdImportResult {
   width: number;
   height: number;
   layers: Layer[];
+  notice?: 'composite' | 'approximate';
 }
 
 export async function importPsdFromFile(file: File): Promise<PsdImportResult> {
@@ -29,22 +31,23 @@ export async function importPsdFromFile(file: File): Promise<PsdImportResult> {
 
 export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImportResult> {
   const { getCompositeCanvas, getLayerCanvas, getLayerMaskImageData, getLayerRealMaskImageData, readPsd } = await import('ag-psd');
-  const psd = readPsd(buffer, {
-    useRawData: true,
-    skipCompositeImageData: true,
+  const options = {
     skipThumbnail: true,
     skipLinkedFilesData: true,
     totalMemoryLimit: LIMITS.maxDecodedDocumentBytes,
-  });
+  };
+  // Keep a view of the merged bytes. A layer list can consist entirely of
+  // empty placeholders. Only decode the composite if there are no pixel layers.
+  const psd = readPsd(buffer, { ...options, useRawData: true });
 
   const width = psd.width;
   const height = psd.height;
   validateCanvasSize(width, height, 'PSD canvas');
-  const importableLayers = collectPsdLayers(psd);
+  const { items, approximate } = collectPsdLayers(psd);
   const layers: Layer[] = [];
 
   // ag-psd uses the same bottom-to-top layer order as the editor.
-  for (const item of importableLayers) {
+  for (const item of items) {
     const sourceCanvas = getLayerCanvas(item.source);
     if (!sourceCanvas) continue;
 
@@ -69,7 +72,11 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
   }
 
   if (layers.length === 0) {
-    const compositeCanvas = getCompositeCanvas(psd);
+    // ag-psd's lazy getter loses the original transparency flag. Its 8-bit
+    // reader needs that flag to remove the white matte from translucent RGB.
+    const compositeCanvas = psd.bitsPerChannel === 8
+      ? readPsd(buffer, { ...options, skipLayerImageData: true }).canvas
+      : getCompositeCanvas(psd);
     if (!compositeCanvas) {
       throw new UserFacingError('PSD does not contain importable image data.');
     }
@@ -79,9 +86,10 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
     releaseCanvas(compositeCanvas);
     updateThumbnail(layer);
     layers.push(layer);
+    return { width, height, layers, notice: 'composite' };
   }
 
-  return { width, height, layers };
+  return { width, height, layers, notice: approximate ? 'approximate' : undefined };
 }
 
 function importPsdMask(layer: Layer, source: LayerMaskData, pixels: PixelData): void {
@@ -153,8 +161,9 @@ export function validatePsdStructure(psd: Psd): void {
   collectPsdLayers(psd);
 }
 
-function collectPsdLayers(psd: Psd): ImportablePsdLayer[] {
+function collectPsdLayers(psd: Psd) {
   const result: ImportablePsdLayer[] = [];
+  let approximate = false;
   let decodedBytes = 0;
   let retainedBytes = 0;
 
@@ -170,6 +179,7 @@ function collectPsdLayers(psd: Psd): ImportablePsdLayer[] {
       // The editor stores a flat layer stack, so carry group state onto each editable leaf.
       const opacity = parentOpacity * (psdLayer.opacity ?? 1);
       const visible = parentVisible && psdLayer.hidden !== true;
+      if (visible && opacity > 0 && mayChangeAppearance(psdLayer)) approximate = true;
       if (psdLayer.children && psdLayer.children.length > 0) {
         visit(psdLayer.children, name, depth + 1, opacity, visible);
         continue;
@@ -179,6 +189,9 @@ function collectPsdLayers(psd: Psd): ImportablePsdLayer[] {
       const height = Math.max(0, (psdLayer.bottom ?? 0) - (psdLayer.top ?? 0));
       const { rawData } = psdLayer;
       if (width === 0 || height === 0 || !rawData) continue;
+      // Masks, transparency and auxiliary channels do not supply a color image.
+      const colorChannels = rawData.colorMode === RGB_COLOR_MODE ? 3 : rawData.colorMode === CMYK_COLOR_MODE ? 4 : 1;
+      if (!rawData.channels.some(c => c.id >= 0 && c.id < colorChannels && c.data?.length)) continue;
 
       validateLayerCount(result.length + 1);
       const bytesPerPixel = psdDecodedBytesPerPixel(rawData.bitsPerChannel, rawData.colorMode);
@@ -199,7 +212,17 @@ function collectPsdLayers(psd: Psd): ImportablePsdLayer[] {
     const bytesPerPixel = psdDecodedBytesPerPixel(psd.bitsPerChannel, psd.colorMode);
     addPsdDecodedBytes(decodedBytes, psd.width, psd.height, bytesPerPixel, 'PSD background');
   }
-  return result;
+  return { items: result, approximate };
+}
+
+function mayChangeAppearance(layer: PsdLayer): boolean {
+  if (layer.clipping || layer.adjustment || layer.vectorFill || (layer.vectorMask && !layer.vectorMask.disable) ||
+      (layer.effects && !layer.effects.disabled) || (layer.fillOpacity ?? 1) < 1) return true;
+  if (layer.children?.length) {
+    return !!layer.mask || !!layer.realMask || (layer.opacity ?? 1) < 1 ||
+      (layer.blendMode !== undefined && layer.blendMode !== 'pass through');
+  }
+  return layer.blendMode !== undefined && layer.blendMode !== readPsdBlendMode(layer.blendMode);
 }
 
 function psdDecodedBytesPerPixel(bitsPerChannel = 8, colorMode?: Psd['colorMode']): number {

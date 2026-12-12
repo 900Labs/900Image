@@ -14,9 +14,10 @@ function rasterLayer(index: number, rawData: Partial<LayerRawData> = {}): PsdLay
     rawData: {
       colorMode: 3,
       bitsPerChannel: 8,
-      channels: [],
       large: false,
       ...rawData,
+      // Mark a color payload for preflight without allocating the full raster.
+      channels: [{ id: 0, compression: 0, data: Uint8Array.of(255) }, ...(rawData.channels ?? [])],
     },
   };
 }
@@ -45,6 +46,26 @@ describe('PSD import admission', () => {
     await expect(importPsdFromFile(file)).resolves.toMatchObject({ width: 2, height: 2 });
   });
 
+  it('uses the saved composite when all PSD layer records have empty bounds', async () => {
+    const bytes = writePsd({
+      width: 3, height: 2, imageData: opaquePixels(3, 2),
+      children: [{ name: 'Empty group', children: [{ name: 'Placeholder' }] }],
+    });
+    const { layers, notice } = await importPsdFromBuffer(bytes);
+    expect(notice).toBe('composite');
+    expect(layers).toMatchObject([{ name: 'Background', width: 3, height: 2, x: 0, y: 0 }]);
+  });
+
+  it('flags clipping without discarding either editable layer', async () => {
+    const bytes = writePsd({ width: 2, height: 2, children: [
+      { name: 'Base', imageData: opaquePixels(2, 2) },
+      { name: 'Clipped', clipping: true, imageData: opaquePixels(2, 2) },
+    ] });
+    const { layers, notice } = await importPsdFromBuffer(bytes);
+    expect(notice).toBe('approximate');
+    expect(layers.map(l => l.name)).toEqual(['Base', 'Clipped']);
+  });
+
   it('rejects an incomplete header and non-PSD bytes before reading the file body', async () => {
     const truncated = new File([bytesToArrayBuffer(minimalFlatPsd().slice(0, 25))], 'incomplete.psd');
     const png = RASTER_FIXTURES.find(({ mimeType }) => mimeType === 'image/png')!;
@@ -71,6 +92,7 @@ describe('PSD import admission', () => {
   it('imports a layered PSD with stacking order, positioned layers, opacity, and raster mask alpha', async () => {
     const result = await importPsdFromFile(layeredPsdFile());
 
+    expect(result.notice).toBeUndefined();
     expect(result.width).toBe(12);
     expect(result.height).toBe(10);
     expect(result.layers).toMatchObject([
@@ -215,6 +237,11 @@ describe('PSD import admission', () => {
     const layers = Array.from({ length: 4 }, (_, index) => ({ ...rasterLayer(index), mask: {} }));
     const { rawData } = rasterLayer(0);
     const psd: Psd = { width: 4_000, height: 4_000, children: [
+      { ...rasterLayer(0), rawData: { ...rawData!, channels: [
+        { id: 0, compression: 0, data: undefined },
+        { id: -2, compression: 0, data: Uint8Array.of(255) },
+        { id: 3, compression: 0, data: Uint8Array.of(255) },
+      ] } },
       { name: 'Layer without channels', left: 0, top: 0, right: 4_000, bottom: 4_000 },
       { name: 'Layer without bounds', rawData },
       { name: 'Layer without height', left: 0, top: 0, right: 4_000, bottom: 0, rawData },

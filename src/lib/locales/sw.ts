@@ -182,6 +182,8 @@ export const sw: Record<string, string> = {
   'toast.exportFailedDetail': 'Uhamishaji umeshindikana: {detail}',
   'toast.fileLoadFailed': 'Imeshindikana kupakia {name}: {detail}',
   'toast.fileLoaded': '{name} imepakiwa',
+  'toast.psdComposite': '{name} imepakiwa kama picha moja iliyounganishwa. Hakuna tabaka zinazoweza kuhaririwa zilizopatikana.',
+  'toast.psdApproximate': '{name} imepakiwa. Baadhi ya vipengele vya PSD vinaweza kuonekana tofauti au kukosekana. Linganisha matokeo na faili asili.',
   'toast.importFileLimit': 'Kikomo cha kuleta faili: {limit}. Faili za ziada zilizorukwa: {count}.',
   'toast.importLayerLimit': 'Kikomo cha tabaka: {limit}. Faili zilizobaki zimerukwa.',
   'toast.importMemoryLimit': 'Uletaji umesimamishwa ili hati isizidi kikomo salama cha kumbukumbu.',
