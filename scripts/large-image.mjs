@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
 
-const options = Object.fromEntries(process.argv.slice(2).map(arg => {
+const memoryEnabled = process.argv.includes('--memory');
+const options = Object.fromEntries(process.argv.slice(2).filter(arg => arg !== '--memory').map(arg => {
   const match = /^--(size|mode|browser)=(.+)$/.exec(arg);
   assert(match, `Unknown argument: ${arg}`);
   return [match[1], match[2]];
@@ -24,6 +26,60 @@ let browser;
 const url = server.resolvedUrls.local[0];
 const button = (scope, name) => scope.getByRole('button', { name, exact: true });
 const seconds = start => ((performance.now() - start) / 1000).toFixed(2);
+
+// Sample only an isolated cgroup v2 root, as used in the constrained runs.
+// The kernel peak includes file caches and all earlier phases of this run.
+function memoryTelemetry(runMode) {
+  const disabled = { phase() {}, stop() {} };
+  if (!memoryEnabled) return disabled;
+  const read = (name, pattern) => {
+    try {
+      const value = readFileSync('/sys/fs/cgroup/memory.' + name, 'utf8');
+      return Number(pattern ? value.match(pattern)?.[1] : value);
+    } catch { return NaN; }
+  };
+  const kills = () => read('events', /^oom_kill (\d+)$/m);
+  let label, timer, startKills, peakAnon;
+  try {
+    if (process.platform !== 'linux' || !/^0::\/$/m.test(readFileSync('/proc/self/cgroup', 'utf8'))) {
+      throw new Error('incompatible cgroup');
+    }
+    startKills = kills();
+    if (!Number.isFinite(startKills)) throw new Error('inaccessible counters');
+  } catch {
+    console.log(runMode, 'memory unavailable (requires an isolated Linux cgroup v2)');
+    return disabled;
+  }
+
+  function sample() {
+    const bytes = read('stat', /^anon (\d+)$/m);
+    peakAnon = Math.max(peakAnon, bytes);
+  }
+  function stop() {
+    if (!timer) return;
+    clearInterval(timer);
+    timer = undefined;
+    sample();
+    const total = read('peak');
+    const endKills = kills();
+    if ([peakAnon, total, startKills, endKills].every(Number.isFinite)) {
+      console.log(runMode, 'memory', label, 'sampled_anon_bytes=' + peakAnon,
+        'cgroup_peak_bytes=' + total, 'oom_kill_delta=' + (endKills - startKills));
+    } else console.log(runMode, 'memory', label, 'unavailable');
+    startKills = endKills;
+  }
+  return {
+    phase(next) {
+      stop();
+      label = next;
+      peakAnon = 0;
+      sample();
+      timer = setInterval(sample, 25);
+      timer.unref();
+    },
+    stop,
+  };
+}
 
 async function restrictToLocal(context) {
   const blocked = [];
@@ -76,7 +132,8 @@ async function generateFixture() {
 
 // Wait for the editor's periodic write to commit without copying a large project
 // out of IndexedDB. A fresh context with a paused clock has no earlier checkpoint.
-async function recover(page) {
+async function recover(page, memory) {
+  memory.phase('autosave');
   await page.clock.fastForward(31000);
   const deadline = Date.now() + 30000;
   for (;;) {
@@ -98,10 +155,15 @@ async function recover(page) {
     assert(count === 0 && Date.now() < deadline, 'Expected exactly one committed recovery copy');
     await new Promise(resolve => setTimeout(resolve, 150));
   }
+  memory.phase('reload-dialog');
   await page.reload();
   const dialog = page.getByRole('dialog', { name: 'Recover Previous Session?' });
+  if (memoryEnabled) await dialog.waitFor();
+  memory.phase('restore-readiness');
   await button(dialog, 'Restore').click();
   await dialog.waitFor({ state: 'hidden' });
+  if (memoryEnabled) await page.getByText('synthetic', { exact: true }).waitFor();
+  memory.phase('restored-export');
 }
 
 async function verify(runMode) {
@@ -109,6 +171,7 @@ async function verify(runMode) {
     viewport: { width: 1366, height: 850 }, locale: 'en-US', acceptDownloads: true, serviceWorkers: 'block',
   });
   const errors = [];
+  const memory = memoryTelemetry(runMode);
   try {
     const blocked = await restrictToLocal(context);
     // A worker can start, fail and silently fall back. Require its completed pixel buffer.
@@ -186,6 +249,7 @@ async function verify(runMode) {
       return { hash: decoded.hash, bytes };
     };
 
+    memory.phase('edit');
     let start = performance.now();
     await pick('Open', fixture);
     await page.getByText('synthetic', { exact: true }).waitFor();
@@ -200,6 +264,7 @@ async function verify(runMode) {
     const filtered = await exportPng('filtered');
     assert.notEqual(filtered.hash, original.hash, 'Sharpen must change decoded pixels');
 
+    memory.phase('save-undo');
     const projectPath = join(temporary, `${runMode}-project.json`);
     const projectBytes = await download(top('Save'), projectPath);
     assert(projectBytes <= 80 * 1024 * 1024, 'Project must fit the save limit');
@@ -207,19 +272,20 @@ async function verify(runMode) {
     const undone = await exportPng('undo');
     assert.equal(undone.hash, original.hash, 'Undo must restore every decoded pixel');
     page.once('dialog', dialog => dialog.accept());
+    memory.phase('load');
     await pick('Load', projectPath);
     await page.getByRole('alert').filter({ hasText: 'Project loaded successfully' }).waitFor();
     const reloaded = await exportPng('reloaded');
     assert.equal(reloaded.hash, filtered.hash, 'Reload must restore the filtered pixels');
     console.log(`${runMode} save, undo and reload passed`);
-    await recover(page);
+    await recover(page, memory);
     const restored = await exportPng('restored');
     assert.equal(restored.hash, filtered.hash, 'Restore must recover the filtered pixels');
     assert.deepEqual(errors, [], 'No uncaught page errors');
     assert.equal(blocked.length, 0, 'Unexpected external request during raster test');
     console.log(`${runMode} restored workers=${results.length} original_sha256=${original.hash} filtered_sha256=${filtered.hash} png_bytes=${filtered.bytes} project_bytes=${projectBytes}`);
     return filtered.hash;
-  } finally { await context.close(); }
+  } finally { memory.stop(); await context.close(); }
 }
 
 try {

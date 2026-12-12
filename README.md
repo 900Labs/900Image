@@ -84,7 +84,7 @@ The editor uses Canvas 2D and loads the PSD parser on demand. In the development
 | Batch | 50 files and 256 MiB of retained output |
 | Undo history | Up to 50 steps within 256 MiB |
 
-Browser memory also covers temporary copies and the display. On a memory-constrained system, Chromium sometimes crashed while restoring a 16 MP image. Save a project file before closing large images. See the [large-image tests](docs/release/large-image-and-psd.md) for measured limits on constrained systems.
+Large projects need extra memory while opening, editing and saving. The development build uses less memory when restoring large layers and masks. Save a project file before closing an image. See the [large-image tests](docs/release/large-image-and-psd.md) for measurements and remaining limits.
 
 ## Development
 

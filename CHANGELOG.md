@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
 
 ### Fixed
+- Reduce peak memory when opening or recovering large projects. Release temporary layer and mask canvases if loading fails or an edit makes the incoming project stale.
 - Improve PSD color accuracy for overlapping hue, lightness and saturation changes and for near-gray pixels at high saturation.
 - Reduce excess opacity where normal paint layers overlap under one or more soft PSD group masks.
 - Smooth corners of outside strokes and preserve partial coverage under translucent edges.
