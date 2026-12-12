@@ -201,3 +201,108 @@ export function balanceGroupMask(layers: Layer[], group: PsdMaskProjection): voi
     }
   }
 }
+
+interface NestedMaskSpan {
+  layer: Layer;
+  mask: CanvasRenderingContext2D;
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+// Apply a group after its inner groups, starting with the leaves' own masks.
+// The importer supplies complete normal source-over subtrees without clips.
+export function applyNestedGroupMask(layers: Layer[], group: PsdMaskProjection): void {
+  if (group.maxValue !== 255 || (group.defaultAlpha !== 0 && group.defaultAlpha !== 1) ||
+      layers.some(layer => !layer.maskEnabled || !layer.maskCtx || layer.clipped || layer.isAdjustment || layer.blendMode !== 'normal')) return;
+
+  const { pixels, x, y } = group;
+  const spans: NestedMaskSpan[] = [];
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const layer = layers[i];
+    const mask = layer.maskCtx!;
+    const left = Math.max(x, layer.x);
+    const top = Math.max(y, layer.y);
+    const right = Math.min(x + pixels.width, layer.x + layer.width);
+    const bottom = Math.min(y + pixels.height, layer.y + layer.height);
+    if (right <= left || bottom <= top) {
+      if (group.defaultAlpha === 0) mask.clearRect(0, 0, layer.width, layer.height);
+      continue;
+    }
+    if (group.defaultAlpha === 0) clearMaskOutside(layer, mask, left, top, right, bottom);
+    spans.push({ layer, mask, left, top, right, bottom });
+  }
+  if (!spans.length) return;
+
+  // The y bands and merged x ranges restrict both readback and initialization
+  // to occupied space, even with distant siblings under a very large mask.
+  const edges = [...new Set(spans.flatMap(span => [span.top, span.bottom]))].sort((a, b) => a - b);
+  const transmission = new Float32Array(Math.min(65_536, pixels.width * pixels.height));
+  for (let band = 1; band < edges.length; band++) {
+    const top = edges[band - 1];
+    const bottom = edges[band];
+    const active = spans.filter(span => span.top <= top && span.bottom >= bottom);
+    const ranges: { left: number; right: number }[] = [];
+    for (const span of [...active].sort((a, b) => a.left - b.left)) {
+      const last = ranges.at(-1);
+      if (last && span.left <= last.right) last.right = Math.max(last.right, span.right);
+      else ranges.push({ left: span.left, right: span.right });
+    }
+    for (const { left, right } of ranges) {
+      const width = right - left;
+      const strip = Math.max(1, Math.floor(transmission.length / width));
+      for (let row = top; row < bottom; row += strip) {
+        const height = Math.min(strip, bottom - row);
+        transmission.fill(1, 0, width * height);
+        for (const span of active) {
+          const start = Math.max(left, span.left);
+          const end = Math.min(right, span.right);
+          if (end > start) applyNestedGroupStrip(span, group, transmission, left, width, row, height, start, end);
+        }
+      }
+    }
+  }
+}
+
+function clearMaskOutside(layer: Layer, mask: CanvasRenderingContext2D, left: number, top: number, right: number, bottom: number): void {
+  const x = left - layer.x;
+  const y = top - layer.y;
+  const width = right - left;
+  const height = bottom - top;
+  if (y > 0) mask.clearRect(0, 0, layer.width, y);
+  if (y + height < layer.height) mask.clearRect(0, y + height, layer.width, layer.height - y - height);
+  if (x > 0) mask.clearRect(0, y, x, height);
+  if (x + width < layer.width) mask.clearRect(x + width, y, layer.width - x - width, height);
+}
+
+function applyNestedGroupStrip(
+  { layer, mask }: NestedMaskSpan, group: PsdMaskProjection, transmission: Float32Array,
+  stripLeft: number, stripWidth: number, y: number, height: number, left: number, right: number,
+): void {
+  const width = right - left;
+  const localX = left - layer.x;
+  const localY = y - layer.y;
+  const coverage = mask.getImageData(localX, localY, width, height);
+  const paint = layer.visible && layer.opacity > 0 ? layer.ctx.getImageData(localX, localY, width, height).data : undefined;
+  let changed = false;
+  for (let row = 0; row < height; row++) {
+    let throughIndex = row * stripWidth + left - stripLeft;
+    let groupIndex = ((y + row - group.y) * group.pixels.width + left - group.x) * 4;
+    let offset = row * width * 4 + 3;
+    for (let col = 0; col < width; col++, throughIndex++, groupIndex += 4, offset += 4) {
+      const groupAlpha = group.pixels.data[groupIndex] / 255;
+      const original = coverage.data[offset];
+      if (groupAlpha === 1 || original === 0) continue;
+      let adjusted = original * groupAlpha;
+      if (groupAlpha > 0 && paint && paint[offset] > 0) {
+        const through = transmission[throughIndex];
+        adjusted *= through / (1 - groupAlpha + groupAlpha * through);
+        transmission[throughIndex] = through * (1 - paint[offset] * layer.opacity * original / (255 * 255));
+      }
+      coverage.data[offset] = adjusted;
+      changed ||= coverage.data[offset] !== original;
+    }
+  }
+  if (changed) mask.putImageData(coverage, localX, localY);
+}

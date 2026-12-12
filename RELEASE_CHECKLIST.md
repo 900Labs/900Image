@@ -45,8 +45,9 @@ Workbox 7.4.1 requests an older version of `glob` for selecting files to cache. 
 
 - Open the production build with `npm run preview`.
 - Load PNG, JPEG, WebP, and PSD files within documented limits.
-- Compare [layered PSD imports](docs/release/project-compatibility.md#what-the-public-files-showed) against source exports before editing. Check text edges, overlapping children under a soft mask, shadow offsets and the inner and outer edges of centered strokes.
-- Verify stacked Curves and Hue/Saturation with an offset mask and partial opacity. Check source colors, mask coverage and composite alpha separately. Verify that a document adjustment leaves transparent areas untouched. Toggle the imported copies, save, reopen and compare the export again.
+- Compare [layered PSD imports](docs/release/project-compatibility.md#what-the-public-files-showed) against source exports before editing. Check text edges, overlapping children under two soft masks, shadow offsets and all three stroke positions.
+- Verify stacked Curves, Hue/Saturation, Colorize, Invert and offset-only Exposure. Check source colors, mask coverage and composite alpha separately. Verify that a pass-through adjustment leaves later foreground paint untouched and that a clipped group preserves transparency.
+- Toggle the imported copies, save, reopen and compare the export again. Check independent inside strokes on translucent edges and confirm the approximation notice on unsupported combinations.
 - Confirm oversized images, PSDs, project files, exports, and batches show user-facing errors.
 - Confirm a project file containing an external layer URL is rejected before any network request is made.
 - Verify undo/redo for brush, eraser, move, shape, crop, resize, rotate, layer settings, filters, and adjustments.
