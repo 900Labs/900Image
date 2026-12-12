@@ -214,8 +214,18 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
 
     await page.goto(serverUrl);
     if (!large) {
+      // Some engines round translucent channels during canvas export. Compare
+      // the merged image with the same pixels from an ordinary editable layer.
+      const sample = () => solid(3, 2, [0, 40, 120, 128]);
+      const control = writePsdBuffer({
+        width: 3, height: 2, children: [{ name: 'Translucent control', imageData: sample() }],
+      });
+      await pick('Open', { name: 'control.psd', mimeType: psdMimeType, buffer: control });
+      await page.getByText('Translucent control', { exact: true }).waitFor();
+      const expected = await decodePng(page, await exportPng());
+      await save();
       const merged = writePsdBuffer({
-        width: 3, height: 2, imageData: solid(3, 2, [0, 40, 120, 128]),
+        width: 3, height: 2, imageData: sample(),
         children: [{ name: 'Empty placeholder' }],
       });
       await pick('Open', { name: 'merged.psd', mimeType: psdMimeType, buffer: merged });
@@ -225,7 +235,11 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
       assert.deepEqual(background.layers.map(layer => layer.name), ['Background']);
       const rendered = await decodePng(page, await exportPng());
       assert.deepEqual([rendered.width, rendered.height], [3, 2]);
-      assert.deepEqual(rendered.pixels, Array(6).fill([0, 40, 120, 128]).flat());
+      assert.deepEqual(rendered, expected);
+      for (let i = 0; i < rendered.pixels.length; i += 4) {
+        assert.equal(rendered.pixels[i], 0, 'White matte must not tint red');
+        assert.equal(rendered.pixels[i + 3], 128, 'Preserve partial alpha');
+      }
       console.log(`${name}: empty PSD layer records fell back to the saved composite`);
     }
     await pick('Open', { name: 'nested.psd', mimeType: psdMimeType, buffer: layered });
