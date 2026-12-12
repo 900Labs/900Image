@@ -27,25 +27,28 @@
 </script>
 
 <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60" role="presentation" onclick={() => onclose?.()} onkeydown={(e) => e.key === 'Escape' && onclose?.()}>
-  <div class="bg-surface-light rounded-lg shadow-xl p-5 w-80 border border-surface-lighter" role="dialog" aria-label={i18n.t('rotate.title')} tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
+  <div class="bg-surface-light rounded-lg shadow-xl p-5 w-80 border border-surface-lighter" role="dialog" aria-modal="true" aria-label={i18n.t('rotate.title')} tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
     <h2 class="text-sm font-semibold mb-4">{i18n.t('rotate.title')}</h2>
 
     <div class="flex gap-2 mb-4">
       <button
         class="flex-1 px-3 py-1.5 rounded text-sm transition-colors {mode === 'canvas' ? 'bg-accent text-surface-dark' : 'bg-surface-dark text-gray-400 hover:bg-surface-lighter'}"
         onclick={() => mode = 'canvas'}
+        aria-pressed={mode === 'canvas'}
       >{i18n.t('rotate.canvas')}</button>
       <button
         class="flex-1 px-3 py-1.5 rounded text-sm transition-colors {mode === 'layer' ? 'bg-accent text-surface-dark' : 'bg-surface-dark text-gray-400 hover:bg-surface-lighter'}"
         onclick={() => mode = 'layer'}
+        aria-pressed={mode === 'layer'}
         disabled={!editor.activeLayer}
       >{i18n.t('rotate.layer')}</button>
     </div>
 
     <div class="mb-4">
       <div class="flex items-center justify-between mb-1">
-        <label for="rotate-angle" class="text-xs text-gray-400">{i18n.t('rotate.angle')}</label>
+        <label for="rotate-angle-input" class="text-xs text-gray-400">{i18n.t('rotate.angle')}</label>
         <input
+          id="rotate-angle-input"
           type="number"
           bind:value={angle}
           min="-180"

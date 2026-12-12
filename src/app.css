@@ -22,9 +22,8 @@ body {
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
-  height: 4px;
-  border-radius: 2px;
-  background: #45475a;
+  height: 24px;
+  background: linear-gradient(#767b94, #767b94) center / 100% 4px no-repeat;
   outline: none;
 }
 
@@ -117,20 +116,33 @@ canvas {
   .editor-shell footer { padding-bottom: max(0.25rem, env(safe-area-inset-bottom)); }
 }
 
+button, select, [role="button"], footer label:not(.sr-only) {
+  min-height: 24px;
+  min-width: 24px;
+}
+
 @media (pointer: coarse), (max-width: 767px) {
   button, select, [role="button"] {
     min-height: 44px;
     min-width: 44px;
   }
   input:not([type="range"]):not([type="checkbox"]), select, textarea { font-size: 16px; }
-  input[type="range"] { margin-block: 14px; }
+  input[type="range"] { height: 44px; }
   input[type="range"]::-webkit-slider-thumb { width: 24px; height: 24px; }
   input[type="range"]::-moz-range-thumb { width: 24px; height: 24px; }
 }
 
-/* Keep secondary labels readable on the dark controls and inspector. */
+/* Keep secondary labels readable in both the editor and its modal host. */
 .editor-shell .text-gray-500,
 .editor-shell .text-gray-600,
-.editor-shell footer {
+.editor-shell footer,
+[role="dialog"] .text-gray-500,
+[role="dialog"] .text-gray-600 {
   color: #a6adc8;
+}
+
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight !important; }
+  input[type="range"] { appearance: auto; }
+  button[aria-pressed="true"] { border: 2px solid Highlight; }
 }

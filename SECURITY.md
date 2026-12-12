@@ -25,6 +25,7 @@ If you discover a security vulnerability in 900Image, please report it responsib
 - **No external API calls** — all processing happens in the browser
 - **No authentication** — there is no login or user accounts
 - **Local image storage** — the editor processes images in memory and keeps per-project recovery copies in IndexedDB. Starting fresh or downloading a project leaves those copies in the browser profile. Use **Recover projects** to discard individual copies, or clear site data to remove local storage and the app cache.
+- **Editor preferences** use local storage for a language code and the single-letter shortcut setting. Both controls work for the current page if storage is blocked. These preferences contain no images or project names.
 - **Project files are untrusted input** — imported `.json` projects are schema-validated, must embed PNG layer data, and cannot reference external image URLs.
 - **Resource limits are enforced** — imported documents are bounded by compressed-file, per-canvas, layer-count, aggregate decoded-memory, adjustment-work, batch-output, and pre-allocation history budgets. PSD bitmap data is decoded only after raw structure and cumulative pixel admission.
 - **Content Security Policy** — `index.html` includes a production-safe CSP meta tag that permits same-origin app assets, local `data:`/`blob:` image previews, and service workers while blocking object/embed content.

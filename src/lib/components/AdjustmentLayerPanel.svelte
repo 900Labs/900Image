@@ -75,7 +75,7 @@
         <div>
           <label class="text-xs text-gray-400 flex flex-wrap gap-y-2 justify-between">
             <span>{i18n.t(`adjustments.${s.key}`)}</span>
-            <span>{editor.activeLayer.adjustmentValues[s.key]}</span>
+            <span aria-hidden="true">{editor.activeLayer.adjustmentValues[s.key]}</span>
             <input
               type="range"
               min={s.min}
@@ -91,29 +91,32 @@
       <button
         bind:this={advancedButton}
         aria-expanded={showAdvanced}
-        class="text-xs text-gray-500 hover:text-gray-300 transition-colors w-full text-left pt-1"
+        aria-controls={showAdvanced ? 'adjustment-layer-advanced' : undefined}
+        class="text-xs text-gray-500 hover:text-gray-300 transition-colors w-full text-start pt-1"
         onclick={() => showAdvanced = !showAdvanced}
       >
-        {showAdvanced ? '▼' : '▶'} {i18n.t('adjustments.advanced')}
+        <span aria-hidden="true">{showAdvanced ? '▼' : '▶'}</span> {i18n.t('adjustments.advanced')}
       </button>
 
       {#if showAdvanced}
-        {#each advancedSliders as s}
-          <div>
-            <label class="text-xs text-gray-400 flex flex-wrap gap-y-2 justify-between">
-              <span>{i18n.t(`adjustments.${s.key}`)}</span>
-              <span>{editor.activeLayer.adjustmentValues[s.key]}</span>
-              <input
-                type="range"
-                min={s.min}
-                max={s.max}
-                value={editor.activeLayer.adjustmentValues[s.key]}
-                class="w-full"
-                oninput={onSlider(s.key)}
-              />
-            </label>
-          </div>
-        {/each}
+        <div id="adjustment-layer-advanced" class="space-y-2">
+          {#each advancedSliders as s}
+            <div>
+              <label class="text-xs text-gray-400 flex flex-wrap gap-y-2 justify-between">
+                <span>{i18n.t(`adjustments.${s.key}`)}</span>
+                <span aria-hidden="true">{editor.activeLayer.adjustmentValues[s.key]}</span>
+                <input
+                  type="range"
+                  min={s.min}
+                  max={s.max}
+                  value={editor.activeLayer.adjustmentValues[s.key]}
+                  class="w-full"
+                  oninput={onSlider(s.key)}
+                />
+              </label>
+            </div>
+          {/each}
+        </div>
       {/if}
     {/if}
   </div>

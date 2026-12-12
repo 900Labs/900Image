@@ -64,12 +64,26 @@ WebP export depends on the browser's canvas encoder. When the browser cannot pro
 
 Blur and sharpen use a web worker for images with at least 262,144 pixels. Smaller images run the filter on the main thread. If a worker cannot start, the editor falls back to the main thread.
 
+## Language and keyboard preferences
+
+Choose English, Spanish, French, Portuguese, Arabic, Hindi or Swahili in the status bar. Scroll the bar horizontally on smaller screens. Arabic places the inspector on the left on desktop. Filenames and layer names can use a different reading direction from the surrounding text.
+
+Clear **Single-letter shortcuts** in the status bar to prevent a single letter from changing tools. Modified shortcuts such as Undo and Save still work. Both preferences are local to this browser profile and site. If local storage is blocked, they apply until you reload the page.
+
 ## Keyboard shortcuts
 
-Shortcuts work when a dialog is closed and focus is outside an editable field.
+Use **Skip to canvas** at the start of the page, or Tab to the canvas after opening a document. Tool shortcuts work outside editable fields when no dialog is open. Arabic and Devanagari input can use the corresponding physical letter positions outside text composition. Keyboard hints on a Mac use ⌘ for Command and ⇧ for Shift.
+
+In a dialog, use Tab and Shift+Tab to move between controls. Escape returns to the opener. The initial recovery prompt requires an explicit choice. **Start fresh** keeps the saved copies. In **Batch Processing**, press Enter or Space on the file chooser to select files.
 
 | Key | Action |
 | --- | --- |
+| Arrow keys on the canvas | Pan the view |
+| Plus, Equals or Minus on the canvas | Zoom in or out |
+| Home on the canvas | Fit the image to the view |
+| Enter or Space on a layer | Select the layer |
+| F2 on a layer | Rename it, then use Enter to save or Escape to cancel |
+| Alt/Option+Up or Down on a layer | Move it up or down in the stack |
 | V | Move |
 | C | Crop |
 | B | Brush |
@@ -95,6 +109,8 @@ Shortcuts work when a dialog is closed and focus is outside an editable field.
 | Escape | Cancel crop |
 
 Hold Shift while dragging a rectangle or ellipse to constrain its proportions. For the Line tool, Shift constrains its angle. Press Enter to apply a crop. Escape cancels crop, text entry, or a gradient preview.
+
+Use the keyboard to add a mask, switch painting mode and select Reveal or Hide. Freehand painting still requires a pointing device.
 
 ## Offline use and limits
 

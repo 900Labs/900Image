@@ -57,6 +57,8 @@ jobs:
         run: npm run test:large-image -- --size=smoke
       - run: npm run test:adjustments -- ${{ matrix.browser }}
       - run: npm run test:history -- ${{ matrix.browser }}
+      - run: npm run test:accessibility -- ${{ matrix.browser }}
+      - run: npm run test:languages -- ${{ matrix.browser }}
       - name: Verify installed offline editing and recovery
         if: matrix.browser == 'chromium' || matrix.browser == 'msedge'
         run: npm run test:installed -- ${{ matrix.browser }}

@@ -131,7 +131,7 @@
       <div>
         <label class="text-xs text-gray-400 flex flex-wrap gap-y-2 justify-between">
           <span>{i18n.t(`adjustments.${s.key}`)}</span>
-          <span>{vals[s.key]}</span>
+          <span aria-hidden="true">{vals[s.key]}</span>
           <input
             type="range"
             min={s.min}
@@ -146,30 +146,34 @@
     {/each}
 
     <button
-      class="text-xs text-gray-500 hover:text-gray-300 transition-colors w-full text-left pt-1"
+      class="text-xs text-gray-500 hover:text-gray-300 transition-colors w-full text-start pt-1"
+      aria-expanded={showAdvanced}
+      aria-controls={showAdvanced ? 'pixel-adjustments-advanced' : undefined}
       onclick={() => showAdvanced = !showAdvanced}
     >
-      {showAdvanced ? '▼' : '▶'} {i18n.t('adjustments.advanced')}
+      <span aria-hidden="true">{showAdvanced ? '▼' : '▶'}</span> {i18n.t('adjustments.advanced')}
     </button>
 
     {#if showAdvanced}
-      {#each advancedSliders as s}
-        <div>
-          <label class="text-xs text-gray-400 flex flex-wrap gap-y-2 justify-between">
-            <span>{i18n.t(`adjustments.${s.key}`)}</span>
-            <span>{vals[s.key]}</span>
-            <input
-              type="range"
-              min={s.min}
-              max={s.max}
-              value={vals[s.key]}
-              class="w-full"
-              oninput={onSlider(s.key)}
-              disabled={!editor.activeLayer}
-            />
-          </label>
-        </div>
-      {/each}
+      <div id="pixel-adjustments-advanced" class="space-y-2">
+        {#each advancedSliders as s}
+          <div>
+            <label class="text-xs text-gray-400 flex flex-wrap gap-y-2 justify-between">
+              <span>{i18n.t(`adjustments.${s.key}`)}</span>
+              <span aria-hidden="true">{vals[s.key]}</span>
+              <input
+                type="range"
+                min={s.min}
+                max={s.max}
+                value={vals[s.key]}
+                class="w-full"
+                oninput={onSlider(s.key)}
+                disabled={!editor.activeLayer}
+              />
+            </label>
+          </div>
+        {/each}
+      </div>
     {/if}
   </div>
 </div>

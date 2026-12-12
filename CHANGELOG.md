@@ -7,7 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Pan and zoom from the keyboard, reorder layers with Alt and the arrow keys, and turn off single-letter shortcuts in the status bar.
+- Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
+
 ### Fixed
+- Keep keyboard focus in dialogs and return it to the initiating control. Improve keyboard operation of Batch, layer masks, adjustments and history.
+- Improve dialog contrast, accessible names and control sizes. Correct translations in all seven languages and isolate mixed-direction filenames in Arabic.
+- Show Command hints on macOS and recognize physical letter keys on Arabic and Devanagari layouts outside text entry.
 - Keep layers inside hidden PSD groups hidden. Apply group opacity to each imported child and recover a separate raster mask when the primary mask has no pixels and no active vector mask is present.
 - Check PSD channel depth and editable mask sizes before allocating layers. Reduce memory pressure during Undo on large layers and release temporary rendering, export and replaced canvases.
 - Prevent a shape preview from entering Undo or Redo history or overwriting another layer when the selection changes during a drag.

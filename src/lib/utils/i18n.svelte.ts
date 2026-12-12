@@ -22,9 +22,30 @@ export const LOCALES: { code: LocaleCode; name: string; rtl: boolean }[] = [
 type Dict = Record<string, string>;
 
 const DICTS: Record<LocaleCode, Dict> = { en, es, fr, pt, ar, hi, sw };
+const LOCALE_STORAGE_KEY = '900image.locale';
+
+function isLocaleCode(value: string | null): value is LocaleCode {
+  return LOCALES.some(({ code }) => code === value);
+}
+
+function readLocale(): LocaleCode {
+  if (typeof window !== 'undefined') {
+    try {
+      const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+      if (isLocaleCode(saved)) return saved;
+    } catch {
+      // The editor can still use the default locale when storage is unavailable.
+    }
+  }
+  return 'en';
+}
 
 class I18nStore {
-  locale = $state<LocaleCode>('en');
+  locale = $state<LocaleCode>(readLocale());
+
+  constructor() {
+    this.updateDocument();
+  }
 
   get dict(): Dict {
     return DICTS[this.locale] ?? en;
@@ -35,11 +56,23 @@ class I18nStore {
   }
 
   setLocale(code: LocaleCode): void {
+    if (!isLocaleCode(code)) return;
     this.locale = code;
-    setDiagnosticLocale(code);
+    this.updateDocument();
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(LOCALE_STORAGE_KEY, code);
+      } catch {
+        // A storage failure only prevents persistence across page loads.
+      }
+    }
+  }
+
+  private updateDocument(): void {
+    setDiagnosticLocale(this.locale);
     if (typeof document !== 'undefined') {
       document.documentElement.dir = this.isRTL ? 'rtl' : 'ltr';
-      document.documentElement.lang = code;
+      document.documentElement.lang = this.locale;
       document.title = this.t('app.documentTitle');
     }
   }

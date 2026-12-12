@@ -44,7 +44,7 @@
 </script>
 
 <div class="fixed inset-0 bg-black/50 flex items-center justify-center z-50" role="presentation" onclick={() => onclose?.()} onkeydown={(e) => e.key === 'Escape' && onclose?.()}>
-  <div class="bg-surface-light rounded-lg p-6 w-80 shadow-2xl" role="dialog" aria-label={i18n.t('resize.title')} tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
+  <div class="bg-surface-light rounded-lg p-6 w-80 shadow-2xl" role="dialog" aria-modal="true" aria-label={i18n.t('resize.title')} tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
     <h2 class="text-lg font-semibold mb-4">{i18n.t('resize.title')}</h2>
 
     <div class="space-y-4">

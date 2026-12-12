@@ -17,9 +17,9 @@
 ## Next in order
 
 1. Collect RC2 feedback on project compatibility, layered PSD import and offline recovery. Reproduce reported regressions and repeat the [dependency checks](RELEASE_CHECKLIST.md#required-local-checks) when the offline build tools change.
-2. Extend the [installed app tests](docs/release/0.9.0-rc.2-validation-matrix.md#installed-offline-app-on-12-december) to the target host and OS shortcuts. Test real projects, current Firefox and Edge on macOS, native file pickers and printer output. Keep physical iOS Safari and Android Chrome checks open until devices are available.
+2. Extend the [installed app tests](docs/release/0.9.0-rc.2-validation-matrix.md#installed-offline-app-on-12-december) to the target host and OS shortcuts. Repeat the [desktop checks](docs/release/desktop-accessibility-languages.md) with representative projects, the native Firefox picker and physical printer output. Keep physical iOS Safari and Android Chrome checks open until devices are available.
 3. Repeat the [16 MP editing and layered PSD checks](docs/release/large-image-and-psd.md) on older hardware with representative photos and independently authored PSDs. Check group appearance against the originals, including overlapping layers. The automated fixtures cover worker fallback, undo, project reload and recovery.
-4. Finish native-speaker review, real pen testing and assistive-technology checks. Triage failures before proposing a stable release.
+4. Follow up the automated seven-language, focus and keyboard checks with independent native-speaker review, real pen testing and screen-reader sessions. Triage failures before proposing a stable release.
 5. Apply the [release checklist](RELEASE_CHECKLIST.md) and record a separate decision before any stable promotion.
 
 ## Planning history

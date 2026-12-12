@@ -57,6 +57,7 @@
     onclick={(e) => e.stopPropagation()}
     onkeydown={(e) => e.stopPropagation()}
     role="dialog"
+    aria-modal="true"
     aria-label={i18n.t('print.title')}
     tabindex="-1"
   >
@@ -71,7 +72,7 @@
       <div class="space-y-4">
         <div>
           <span class="text-xs font-semibold uppercase tracking-wide text-gray-500 block mb-1">{i18n.t('print.paperSize')}</span>
-          <select bind:value={paperSize} aria-label={i18n.t('print.paperSize')} class="w-full bg-surface-dark text-sm px-2 py-1.5 rounded">
+          <select data-dialog-focus bind:value={paperSize} aria-label={i18n.t('print.paperSize')} class="w-full bg-surface-dark text-sm px-2 py-1.5 rounded">
             {#each Object.entries(paperSizes) as [key, size]}
               <option value={key}>{key === 'letter' || key === 'legal' ? i18n.t(`print.${key}`, { size }) : size}</option>
             {/each}
@@ -99,20 +100,25 @@
         <div>
           <label class="text-xs text-gray-500 flex justify-between">
             <span>{i18n.t('print.margin')}</span>
-            <span>{margin}mm</span>
-            <input type="range" min="0" max="50" bind:value={margin} class="w-full" />
+            <span aria-hidden="true">{margin}mm</span>
+            <input type="range" min="0" max="50" bind:value={margin} aria-valuetext={`${margin} mm`} class="w-full" />
           </label>
         </div>
 
-        {#if showPreview && previewUrl}
-          <div class="border-t border-surface-lighter pt-4">
+        {#if previewUrl}
+          <div class:border-t={showPreview} class:border-surface-lighter={showPreview} class:pt-4={showPreview}>
             <div class="flex items-center justify-between mb-2">
-              <span class="text-xs font-semibold uppercase tracking-wide text-gray-500">{i18n.t('print.preview')}</span>
-              <button class="text-xs text-gray-500 hover:text-gray-300" onclick={() => showPreview = !showPreview}>
-                {i18n.t('print.hidePreview')}
+              {#if showPreview}
+                <span class="text-xs font-semibold uppercase tracking-wide text-gray-500">{i18n.t('print.preview')}</span>
+              {/if}
+              <button class="text-xs text-gray-500 hover:text-gray-300" onclick={() => showPreview = !showPreview}
+                aria-controls="print-preview-image" aria-expanded={showPreview}>
+                {#if !showPreview}<span aria-hidden="true">▶ </span>{/if}
+                {i18n.t(showPreview ? 'print.hidePreview' : 'print.showPreview')}
               </button>
             </div>
-            <div class="bg-white rounded p-2 flex items-center justify-center" style="min-height: 200px;">
+            <div id="print-preview-image" hidden={!showPreview} class="bg-white rounded p-2 items-center justify-center"
+              class:flex={showPreview} style="min-height: 200px;">
               <img
                 src={previewUrl}
                 alt={i18n.t('print.preview')}
@@ -121,10 +127,6 @@
               />
             </div>
           </div>
-        {:else}
-          <button class="text-xs text-gray-500 hover:text-gray-300" onclick={() => showPreview = true}>
-            ▶ {i18n.t('print.showPreview')}
-          </button>
         {/if}
 
         <div class="flex gap-2 pt-2">

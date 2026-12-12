@@ -17,6 +17,8 @@ npm run test:psd -- chromium firefox webkit
 npm run test:large-image -- --size=smoke
 npm run test:adjustments -- chromium firefox webkit
 npm run test:history -- chromium firefox webkit
+npm run test:accessibility -- chromium firefox webkit
+npm run test:languages -- chromium firefox webkit
 npm run test:recovery -- chromium firefox webkit
 npm run test:input -- chromium
 npm run test:upgrade -- chromium
@@ -24,6 +26,8 @@ npm run test:installed -- chromium
 ```
 
 Use `npm run test:browser -- msedge` with an installed Microsoft Edge. Use `chrome` for installed Google Chrome.
+
+Repeat the [desktop and language checks](docs/release/desktop-accessibility-languages.md) for the candidate. Record native picker results, actual screen-reader use and independent language review separately from automation.
 
 For changes to PSD loading, filtering, rendering or memory limits, use the [full-size reliability checks](docs/release/large-image-and-psd.md) to compare the worker and fallback, verify recovery and check layered exports. Record the browser, memory limit and any failures alongside the result.
 
