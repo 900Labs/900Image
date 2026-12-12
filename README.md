@@ -179,6 +179,7 @@ npm run test:adjustments -- chromium
 npm run test:history -- chromium
 npm run test:input -- chromium
 npm run test:upgrade -- chromium
+npm run test:installed -- chromium
 ```
 
 See the [architecture guide](docs/architecture.md) for the document model, recovery rules, image processing and test coverage.

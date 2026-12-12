@@ -53,6 +53,9 @@ jobs:
       - run: npm run test:layers -- ${{ matrix.browser }}
       - run: npm run test:adjustments -- ${{ matrix.browser }}
       - run: npm run test:history -- ${{ matrix.browser }}
+      - name: Verify installed offline editing and recovery
+        if: matrix.browser == 'chromium' || matrix.browser == 'msedge'
+        run: npm run test:installed -- ${{ matrix.browser }}
       - if: matrix.browser == 'chromium'
         run: npm run test:input -- chromium
       - if: matrix.browser == 'chromium'
@@ -73,3 +76,8 @@ jobs:
         env:
           UPGRADE_PREVIOUS_DIST: ${{ github.workspace }}/previous-release/dist
         run: npm run test:upgrade -- chromium
+      - name: Verify the installed RC1 app upgrades and recovers offline
+        if: matrix.browser == 'chromium'
+        env:
+          UPGRADE_PREVIOUS_DIST: ${{ github.workspace }}/previous-release/dist
+        run: npm run test:upgrade -- chromium --installed

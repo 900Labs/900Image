@@ -18,11 +18,12 @@ npm run test:history -- chromium firefox webkit
 npm run test:recovery -- chromium firefox webkit
 npm run test:input -- chromium
 npm run test:upgrade -- chromium
+npm run test:installed -- chromium
 ```
 
 Use `npm run test:browser -- msedge` with an installed Microsoft Edge. Use `chrome` for installed Google Chrome.
 
-For RC2, also run the [upgrade from the published RC1 source](docs/release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade). Check that offline recovery and reopening preserve the original adjustment pixels before opting into version 2.
+For RC2, also run the [upgrade from the published RC1 source](docs/release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade) in a browser tab and an installed window. Check that offline recovery and reopening preserve the original adjustment pixels before opting into version 2.
 
 When sharing dependency metadata with the npm registry is appropriate, run both `npm audit --omit=dev` and `npm audit --audit-level=high`. Record outstanding findings, including development tools. Review the compatibility of any proposed fixes.
 
@@ -39,7 +40,7 @@ When sharing dependency metadata with the npm registry is appropriate, run both 
 - Download an edited project and reopen it with **Load**. After the next 30-second recovery checkpoint, reload and **Restore** the latest copy. Compare layers, masks and adjustment values with the download.
 - In an existing installation, verify that an upgrade preserves earlier recovery copies. Try a network interruption, a retry and an offline restart.
 - Check PNG, JPEG, WebP and print. Verify that unsupported WebP export is disabled and no mislabeled file downloads.
-- Verify offline reload after the first successful PWA load.
+- On the target host, install the app, close all browser windows and disconnect. Launch through the OS shortcut, open a layered PSD, edit, export and save. Wait for a recovery copy, restart offline and check both Restore and Load.
 - Verify the production deployment serves the documented CSP header, or at minimum preserves the CSP meta tag from `index.html`.
 - Smoke test current Chrome, Firefox, Safari, and Edge.
 - Smoke test iOS Safari and Android Chrome with touch drawing and pinch zoom.

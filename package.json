@@ -42,6 +42,7 @@
     "test:history": "node scripts/desktop-history.mjs",
     "test:input": "node scripts/input-smoke.mjs",
     "test:upgrade": "node scripts/offline-upgrade.mjs",
+    "test:installed": "node scripts/offline-installed.mjs",
     "test:coverage": "vitest run --coverage"
   },
   "devDependencies": {
