@@ -240,6 +240,36 @@ function curvesAndHueFixture() {
   ] });
 }
 
+function stackedMasksAndCenterStrokeFixture() {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Stack base', left: 1, top: 1, opacity: 0.5,
+      imageData: solid(6, 3, [255, 0, 0, 128]) },
+    { name: 'Masked invert', clipping: true,
+      adjustment: { type: 'curves', rgb: [{ input: 0, output: 255 }, { input: 255, output: 0 }] },
+      mask: { left: 3, top: 1, defaultColor: 255, positionRelativeToLayer: false,
+        imageData: imageData(3, 3, x => Array(3).fill([255, 128, 0][x])) } },
+    { name: 'Stack hue', clipping: true,
+      adjustment: { type: 'hue/saturation',
+        master: { a: 0, b: 0, c: 0, d: 0, hue: 120, saturation: 0, lightness: 0 } } },
+    { name: 'Centered source', left: 8, top: 5, imageData: solid(3, 3, [200, 30, 30]),
+      effects: { stroke: [{ enabled: true, blendMode: 'normal', fillType: 'color', position: 'center',
+        color: { r: 255, g: 255, b: 255 }, opacity: 1, size: { units: 'Pixels', value: 2 } }] } },
+  ] });
+}
+
+function documentAdjustmentsFixture(translucent = false) {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Document red', imageData: solid(12, 10, [255, 0, 0, translucent ? 128 : 255]) },
+    { name: 'Offset blue', left: 4, top: 2, imageData: solid(3, 5, [0, 0, 255]) },
+    { name: 'Document invert', opacity: 0.5,
+      adjustment: { type: 'curves', rgb: [{ input: 0, output: 255 }, { input: 255, output: 0 }] },
+      mask: { left: 3, top: 2, defaultColor: 0, positionRelativeToLayer: false,
+        imageData: imageData(3, 5, x => Array(3).fill([255, 255, 0][x])) } },
+    { name: 'Document hue', adjustment: { type: 'hue/saturation',
+      master: { a: 0, b: 0, c: 0, d: 0, hue: 120, saturation: 0, lightness: 0 } } },
+  ] });
+}
+
 function rasterTextFixture() {
   const reference = [[255, 255, 255], [248, 233, 236], [230, 170, 184], [216, 107, 134], [200, 0, 70]];
   const glyph = imageData(5, 1, x => [200, 0, 70, [0, 34, 119, 187, 255][x]]);
@@ -667,6 +697,93 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
           assert(rgb.every((value, i) => Math.abs(premultiply(pixel[i]) - premultiply(value)) <= 1),
             `clipped adjustment at x=${x} produced ${pixel}, expected ${rgb} at alpha 64`);
         }
+      });
+      await checkAdvanced('stacked-masked-center-stroke', stackedMasksAndCenterStrokeFixture(), [
+        'Stack base', 'Masked invert', 'Stack hue', 'Centered source', 'Centered source / Stroke',
+      ], 3, [
+        [0, 0, [0, 0, 0, 0], 'outside all paint'],
+        [7, 6, [255, 255, 255, 255], 'center stroke extends outside'],
+        [8, 6, [255, 255, 255, 255], 'center stroke overlaps inside'],
+        [9, 6, [200, 30, 30, 255], 'source center remains visible'],
+      ], async project => {
+        const [base, invert, hue, source, stroke] = project.layers;
+        assert([base, invert, hue, source, stroke].every(layer => layer.visible));
+        assert.equal(invert.clipped, true);
+        assert.equal(hue.clipped, true);
+        assert.equal(invert.maskEnabled, true);
+        assert.equal(hue.maskEnabled, false);
+        assert(base.opacity > 0.49 && base.opacity < 0.51);
+        const mask = await decodePng(page, invert.maskDataUrl);
+        assert.deepEqual([0, 2, 3, 4, 5].map(x => pixelAt(mask, x, 1)[3]), [255, 255, 128, 0, 255],
+          'offset editable mask retains full, half, zero and default values');
+        const original = await decodePng(page, source.dataUrl);
+        assert.deepEqual(pixelAt(original, 0, 1), [200, 30, 30, 255], 'stroke preserves original paint');
+        assert.deepEqual(pixelAt(original, 1, 1), [200, 30, 30, 255]);
+        const paint = await decodePng(page, hue.dataUrl);
+        for (const [x, rgb] of [[0, [255, 0, 255]], [2, [255, 0, 255]], [3, [127, 128, 128]],
+          [4, [0, 255, 0]], [5, [255, 0, 255]]]) {
+          const actual = pixelAt(paint, x, 1);
+          assert.equal(actual[3], 255, 'stack overlay coverage stays opaque');
+          assert(rgb.every((value, i) => Math.abs(actual[i] - value) <= 2),
+            `hue must consume masked preceding result at x=${x}: ${actual}`);
+        }
+      }, exported => {
+        for (const [x, rgb] of [[1, [255, 0, 255]], [3, [255, 0, 255]], [4, [127, 128, 128]],
+          [5, [0, 255, 0]], [6, [255, 0, 255]]]) {
+          const pixel = pixelAt(exported, x, 2);
+          assert.equal(pixel[3], 64, 'stack applies base alpha and opacity once');
+          const premultiply = value => Math.round(value * pixel[3] / 255);
+          assert(rgb.every((value, i) => Math.abs(premultiply(pixel[i]) - premultiply(value)) <= 1),
+            `masked adjustment stack at x=${x}: ${pixel}`);
+        }
+      });
+      await checkAdvanced('document-adjustments', documentAdjustmentsFixture(), [
+        'Document red', 'Offset blue', 'Document invert', 'Document hue',
+      ], 1, [
+        [1, 3, [0, 255, 0, 255], 'default mask leaves red for hue rotation'],
+        [3, 3, [127, 128, 128, 255], 'masked half inversion on lower red', 2],
+        [4, 3, [128, 128, 127, 255], 'masked half inversion on offset blue', 2],
+        [5, 3, [255, 0, 0, 255], 'zero mask rotates blue to red'],
+        [6, 3, [255, 0, 0, 255], 'default mask applies outside mask bounds'],
+      ], async project => {
+        const [red, blueLayer, invert, hue] = project.layers;
+        assert([red, blueLayer, invert, hue].every(layer => layer.visible && layer.clipped !== true));
+        assert(invert.opacity > 0.49 && invert.opacity < 0.51);
+        assert.equal(invert.maskEnabled, true);
+        const mask = await decodePng(page, invert.maskDataUrl);
+        assert.deepEqual([2, 3, 4, 5, 6].map(x => pixelAt(mask, x, 3)[3]), [0, 255, 255, 0, 0]);
+        assert.deepEqual(pixelAt(await decodePng(page, red.dataUrl), 1, 3), [255, 0, 0, 255]);
+        assert.deepEqual(pixelAt(await decodePng(page, blueLayer.dataUrl), 0, 0), [0, 0, 255, 255]);
+      });
+      await checkAdvanced('clipped-document-adjustment', writePsdBuffer({ width: 12, height: 10, children: [
+        { name: 'Red', imageData: solid(12, 10, [255, 0, 0]) },
+        { name: 'Invert', adjustment: { type: 'curves', rgb: [{ input: 0, output: 255 }, { input: 255, output: 0 }] },
+          mask: { disabled: true, imageData: solid(12, 10, [0, 0, 0]) } },
+        { name: 'Rotate', clipping: true, adjustment: { type: 'hue/saturation',
+          master: { a: 0, b: 0, c: 0, d: 0, hue: 120, saturation: 0, lightness: 0 } } },
+        { name: 'Neutral', adjustment: { type: 'brightness/contrast', brightness: 0, contrast: 0 } },
+        { name: 'Final', clipping: true,
+          adjustment: { type: 'curves', rgb: [{ input: 0, output: 255 }, { input: 255, output: 0 }] } },
+      ] }), ['Red', 'Invert', 'Rotate', 'Neutral', 'Final'], 3, [
+        [2, 3, [0, 255, 0, 255], 'a neutral adjustment can carry a clipped invert'],
+      ], async project => {
+        const [, invert, rotate, neutral, final] = project.layers;
+        assert.equal(invert.maskEnabled, false);
+        assert(invert.maskDataUrl);
+        assert.equal(rotate.clipped, true);
+        assert.equal(final.clipped, true);
+        assert.deepEqual(pixelAt(await decodePng(page, neutral.dataUrl), 2, 3), [255, 0, 255, 255]);
+        assert.deepEqual(pixelAt(await decodePng(page, invert.dataUrl), 2, 3), [0, 255, 255, 255]);
+      });
+      await checkAdvanced('translucent-document-adjustments', documentAdjustmentsFixture(true), [
+        'Document red', 'Offset blue',
+      ], 1, [
+        [1, 3, [255, 0, 0, 128], 'translucent source stays intact'],
+        [4, 3, [0, 0, 255, 255], 'offset upper paint stays intact'],
+      ], async project => {
+        assert(project.layers.every(layer => layer.visible && layer.clipped !== true));
+        assert.deepEqual(pixelAt(await decodePng(page, project.layers[0].dataUrl), 1, 3), [255, 0, 0, 128]);
+        assert.deepEqual(pixelAt(await decodePng(page, project.layers[1].dataUrl), 0, 0), [0, 0, 255, 255]);
       });
       await checkAdvanced('raster-text', rasterTextFixture(), ['Text backing', 'Verified glyph', 'Stale reference'], 1, [
         [2, 0, [236, 165, 190, 255], 'verified partial text coverage', 2],

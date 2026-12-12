@@ -1,4 +1,5 @@
 import { writePsd, type Layer as PsdLayer } from 'ag-psd';
+import * as psd from 'ag-psd';
 import { describe, expect, it, vi } from 'vitest';
 import { createLayer } from '../canvas/layer';
 import { LIMITS } from '../utils/limits';
@@ -52,15 +53,92 @@ describe('PSD style admission and placement', () => {
     expect(layers[1].opacity).toBeCloseTo(0.4);
   });
 
-  it('never applies an unsupported or masked adjustment to unrelated paint', async () => {
+  it('admits a masked adjustment but never attaches across intervening paint or group boundaries', async () => {
     const { layers, notice } = await load([
       { name: 'Base', imageData: white() }, brighten({ mask: { imageData: white() } }),
       { name: 'Paint', imageData: white(), clipping: true }, brighten(),
       { name: 'Next', imageData: white() }, { name: 'Missing pixels' }, brighten(),
       { name: 'Group', children: [brighten()] },
     ]);
-    expect(layers.map(l => l.name)).toEqual(['Base', 'Paint', 'Next']);
+    expect(layers.map(l => l.name)).toEqual(['Base', 'Brighten', 'Paint', 'Next']);
+    expect(layers[1]).toMatchObject({ maskEnabled: true, clipped: true });
     expect(notice).toBe('approximate');
+  });
+
+  it('keeps disabled masks and stops a stack at an unsupported adjustment', async () => {
+    const { layers } = await load([
+      { name: 'Base', imageData: white(), left: 3, top: 2 },
+      brighten({ mask: { disabled: true, imageData: white(), left: 3, top: 2 } }),
+      brighten({ name: 'Next', hidden: true, opacity: 0.4 }),
+      brighten({ blendMode: 'multiply' }), brighten(),
+    ]);
+    expect(layers).toMatchObject([
+      { name: 'Base', clipped: false },
+      { name: 'Brighten', x: 3, y: 2, clipped: true, maskEnabled: false, mask: { width: 2, height: 1 } },
+      { name: 'Next', x: 3, y: 2, clipped: true, visible: false },
+    ]);
+    expect(layers[2].opacity).toBeCloseTo(0.4);
+  });
+
+  it('keeps the original paint when a masked stack would exceed the layer limit', async () => {
+    const plain = Array.from({ length: LIMITS.maxLayers - 2 }, () => ({ imageData: white() }));
+    const { layers } = await load([
+      { name: 'Base', imageData: white() }, brighten({ mask: { imageData: white() } }), brighten(), ...plain,
+    ]);
+    expect(layers).toHaveLength(LIMITS.maxLayers - 1);
+    expect(layers.every(layer => !layer.clipped)).toBe(true);
+  });
+
+  it('allows a later clip after neutral adjustments without making duplicate layers', async () => {
+    const { layers } = await load([
+      { name: 'Base', imageData: white() },
+      brighten({ adjustment: { type: 'brightness/contrast', brightness: 0, contrast: 0 } }),
+      brighten({ adjustment: { type: 'curves', rgb: [{ input: 0, output: 0 }, { input: 255, output: 255 }] } }),
+      brighten({ adjustment: { type: 'hue/saturation', master: {
+        a: 0, b: 0, c: 0, d: 0, hue: 0, saturation: 0, lightness: 0,
+      } } }),
+      brighten(),
+    ]);
+    expect(layers.map(l => l.name)).toEqual(['Base', 'Brighten']);
+  });
+
+  it('omits a centered stroke when the parent opacity would apply twice', async () => {
+    const card = styled();
+    card.effects!.stroke![0].position = 'center';
+    const { layers } = await load([{ name: 'Group', opacity: 0.5, children: [card] }]);
+    expect(layers.map(l => l.name)).toEqual(['Group/Card / Shadow', 'Group/Card']);
+  });
+
+  it('counts projected masks, decoded pixels and temporary coverage when reserving paint', async () => {
+    const original = LIMITS.maxDecodedDocumentBytes;
+    try {
+      // Base, paint, mask and decoded mask need 32 bytes, plus 24 for the coverage strip.
+      for (const limit of [55, 56]) {
+        Object.defineProperty(LIMITS, 'maxDecodedDocumentBytes', { value: limit });
+        const { layers } = await load([{ imageData: white() }, brighten({ mask: { imageData: white() } })]);
+        expect(layers).toHaveLength(limit === 55 ? 1 : 2);
+        const inactive = await load([{ imageData: white() }, brighten({ mask: { imageData: white(), disabled: true } })]);
+        expect(inactive.layers).toHaveLength(2);
+        expect(!!inactive.layers[1].mask).toBe(limit === 56);
+      }
+    } finally {
+      Object.defineProperty(LIMITS, 'maxDecodedDocumentBytes', { value: original });
+    }
+  });
+
+  it.each([true, false])('stops at a damaged mask only when enabled (disabled=%s)', async disabled => {
+    const decoder = vi.spyOn(psd, 'getLayerMaskImageData').mockImplementation(() => { throw new Error('mask failure'); });
+    try {
+      const { layers } = await load([
+        { name: 'Base', imageData: white() }, brighten({ mask: { disabled, imageData: white() } }),
+        brighten({ name: 'Later' }),
+      ]);
+      expect(decoder).toHaveBeenCalledOnce();
+      expect(layers.map(l => l.name)).toEqual(disabled ? ['Base', 'Brighten', 'Later'] : ['Base']);
+      expect(layers.every(layer => !layer.mask)).toBe(true);
+    } finally {
+      decoder.mockRestore();
+    }
   });
 
   it('keeps ordinary layers, following effects and a hidden stack in order', async () => {

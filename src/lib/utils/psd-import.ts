@@ -2,11 +2,15 @@ import type { BlendMode, Layer, Rect } from '../types';
 import type { Layer as PsdLayer, LayerMaskData, PixelData, Psd } from 'ag-psd';
 import { BLEND_MODES } from '../types';
 import { createLayer, normalizeLayerName, updateThumbnail } from '../canvas/layer';
-import { planPsdBrightness, type PsdAdjustmentPlan } from './psd-brightness';
+import { renderComposite } from '../canvas/renderer';
+import { drawPsdAdjustmentStack } from './psd-adjustment-stack';
+import { createPsdAdjustmentPlan, planPsdBrightness, type PsdAdjustmentPlan } from './psd-brightness';
 import { planPsdColorAdjustment } from './psd-color-adjustments';
 import { MAX_LAYER_EFFECT_WORK_PIXELS, planPsdEffects, type PsdEffectPlan } from './psd-effects';
 import { planPsdGradient, type PsdGradientPlan } from './psd-gradient';
-import { applyPsdMaskIntersection, balanceGroupMask, decodeZipMask, hasSoftPsdMask, projectPsdMask } from './psd-mask';
+import {
+  applyPsdMaskIntersection, balanceGroupMask, decodeZipMask, hasSoftPsdMask, projectPsdMask, validPsdMaskRle,
+} from './psd-mask';
 import { correctPsdTextAlpha } from './psd-text';
 import { fitsTextShadowBudget, flatTextBackdrop } from './psd-text-backdrop';
 import { planPsdVector, type PsdVectorPlan } from './psd-vector';
@@ -56,7 +60,7 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
   const width = psd.width;
   const height = psd.height;
   validateCanvasSize(width, height, 'PSD canvas');
-  const { items, groupMaskUsage, approximate: approximateStructure } = collectPsdLayers(psd);
+  const { items, groupMaskUsage, documentAdjustments, approximate: approximateStructure } = collectPsdLayers(psd);
   let approximate = approximateStructure;
   const layers: Layer[] = [];
   const groupPixels = new Map<PsdRasterMask, PixelData>();
@@ -182,7 +186,19 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
   }
 
   textReference = undefined;
-  insertPsdStyles(items, layers);
+  await insertPsdStyles(items, layers, decodeAdditionalMask);
+  if (documentAdjustments) {
+    const snapshot = createLayer(width, height);
+    try {
+      renderComposite(snapshot.ctx, layers, width, height);
+      // An opaque document copy would otherwise fill holes or change alpha.
+      if (isOpaque(snapshot)) {
+        layers.push(...await renderAdjustments(snapshot, documentAdjustments, decodeAdditionalMask));
+      }
+    } finally {
+      releaseCanvas(snapshot.canvas);
+    }
+  }
 
   if (layers.length === 0) {
     // ag-psd's lazy getter loses the original transparency flag. Its 8-bit
@@ -205,12 +221,53 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
   return { width, height, layers, notice: approximate ? 'approximate' : undefined };
 }
 
+function isOpaque(layer: Layer): boolean {
+  const rows = Math.max(1, Math.floor(65_536 / layer.width));
+  for (let y = 0; y < layer.height; y += rows) {
+    const { data } = layer.ctx.getImageData(0, y, layer.width, Math.min(rows, layer.height - y));
+    for (let i = 3; i < data.length; i += 4) if (data[i] !== 255) return false;
+  }
+  return true;
+}
+
+type DecodeMask = (mask: PsdRasterMask) => Promise<PixelData>;
+
+async function renderAdjustments(base: Layer, adjustments: ImportableAdjustment[], decode: DecodeMask) {
+  const stack = [];
+  for (const { plan, name, opacity, visible, mask, clipped } of adjustments) {
+    const valid = mask && (mask.channel.compression !== 1 ||
+      validPsdMaskRle(mask.channel.data!, mask.width, mask.height, mask.owner.rawData!.large));
+    const pixels = valid ? await decode(mask).catch(() => undefined) : undefined;
+    // A damaged optional mask must never expose unmasked paint. Later
+    // adjustments depend on this result, so stop at the last valid snapshot.
+    if (mask && !pixels && !mask.source.disabled) break;
+    const paint = createLayer(base.width, base.height, name, base.x, base.y);
+    paint.clipped = clipped;
+    paint.opacity = opacity;
+    paint.visible = visible;
+    if (mask && pixels) {
+      const { source, owner } = mask;
+      applyPsdMaskIntersection(paint, [projectPsdMask(paint, owner.left ?? 0, owner.top ?? 0, source, pixels)]);
+      paint.maskEnabled = !source.disabled;
+    }
+    stack.push({ paint, plan });
+  }
+  if (stack.length === 1) stack[0].plan.draw(stack[0].paint.ctx, base);
+  else drawPsdAdjustmentStack(base, stack);
+  return stack.map(({ paint }) => {
+    updateThumbnail(paint);
+    return paint;
+  });
+}
+
 // Insert from the top down so the original stack indices remain valid.
-function insertPsdStyles(items: ImportablePsdLayer[], layers: Layer[]) {
+async function insertPsdStyles(items: ImportablePsdLayer[], layers: Layer[], decode: DecodeMask) {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
     const base = layers[i];
-    const behind = item.effects?.map(effect => {
+    const behind: Layer[] = [];
+    const above: Layer[] = [];
+    for (const effect of item.effects ?? []) {
       const name = normalizeLayerName(base.name, effect.suffix);
       const paint = createLayer(effect.width, effect.height, name, effect.x, effect.y);
       effect.draw(paint.ctx, base);
@@ -218,20 +275,12 @@ function insertPsdStyles(items: ImportablePsdLayer[], layers: Layer[]) {
       paint.blendMode = effect.blendMode;
       paint.visible = base.visible;
       updateThumbnail(paint);
-      return paint;
-    });
-    if (item.adjustment) {
-      const { name, plan, opacity, visible } = item.adjustment;
-      const paint = createLayer(base.width, base.height, name, base.x, base.y);
-      plan.draw(paint.ctx, base);
-      paint.clipped = true;
-      paint.opacity = opacity;
-      paint.visible = visible;
-      updateThumbnail(paint);
-      layers.splice(i + 1, 0, paint);
+      (effect.above ? above : behind).push(paint);
     }
+    if (above.length) layers.splice(i + 1, 0, ...above);
+    if (item.adjustments) layers.splice(i + 1, 0, ...await renderAdjustments(base, item.adjustments, decode));
     if (item.gradient) insertGradient(layers, i, item, item.gradient);
-    if (behind?.length) layers.splice(i, 0, ...behind);
+    if (behind.length) layers.splice(i, 0, ...behind);
   }
 }
 
@@ -322,11 +371,20 @@ function selectRasterMask(layer: PsdLayer) {
 
 type PsdRasterMask = NonNullable<ReturnType<typeof selectRasterMask>>;
 
+interface ImportableAdjustment {
+  clipped: boolean;
+  plan: PsdAdjustmentPlan;
+  name: string;
+  opacity: number;
+  visible: boolean;
+  mask?: PsdRasterMask;
+}
+
 interface ImportablePsdLayer {
   source: PsdLayer;
   vector?: PsdVectorPlan;
   gradient?: PsdGradientPlan;
-  adjustment?: { plan: PsdAdjustmentPlan; name: string; opacity: number; visible: boolean };
+  adjustments?: ImportableAdjustment[];
   effects?: PsdEffectPlan[];
   textBacking?: number;
   clipped: boolean;
@@ -387,8 +445,9 @@ function collectPsdLayers(psd: Psd) {
 
     // Clipping attaches to a sibling, never to a previous group's last leaf.
     let hasBase = false;
+    let adjustmentBase: ImportablePsdLayer | undefined;
     let passThroughBase: ImportablePsdLayer | undefined;
-    for (const [index, psdLayer] of psdLayers.entries()) {
+    for (const psdLayer of psdLayers) {
       if (!psdLayer.clipping) {
         hasBase = false;
         passThroughBase = undefined;
@@ -401,6 +460,7 @@ function collectPsdLayers(psd: Psd) {
       const visible = parentVisible && psdLayer.hidden !== true;
       if (visible && opacity > 0 && mayChangeAppearance(psdLayer)) approximate = true;
       if (psdLayer.children && psdLayer.children.length > 0) {
+        adjustmentBase = undefined;
         const start = result.length;
         const mask = selectRasterMask(psdLayer);
         const zip = mask?.channel.compression === 2 || mask?.channel.compression === 3;
@@ -448,14 +508,16 @@ function collectPsdLayers(psd: Psd) {
       const vector = raster ? undefined : planPsdVector(psdLayer, psd.width, psd.height, psd.bitsPerChannel);
       if (!raster && !vector) {
         if (visible && opacity > 0) lastSkipped = result.length;
-        // A raster copy can represent an adjustment on its own sibling base.
-        // Never attach across a skipped layer, another clip or a group boundary.
-        const base = result[result.length - 1];
-        if (hasBase && base && base.source === psdLayers[index - 1] && !base.source.clipping &&
-            psdLayer.adjustment && canPaintAdjustment(psdLayer)) {
-          const plan = planPsdBrightness(psdLayer) ?? planPsdColorAdjustment(psdLayer);
-          if (plan) base.adjustment = { plan, name, opacity: ownOpacity, visible };
+        // Only consecutive adjustments on this sibling base can share RGB.
+        if (hasBase && adjustmentBase && psdLayer.clipping && (adjustmentBase.adjustments?.length ?? 0) < LIMITS.maxLayers) {
+          if (isNeutralAdjustment(psdLayer)) continue;
+          const adjustment = planAdjustment(psdLayer, name, ownOpacity, visible);
+          if (adjustment) {
+            (adjustmentBase.adjustments ??= []).push(adjustment);
+            continue;
+          }
         }
+        adjustmentBase = undefined;
         continue;
       }
       const width = vector?.width ?? rasterWidth;
@@ -477,6 +539,7 @@ function collectPsdLayers(psd: Psd) {
         visible: visible && (!psdLayer.clipping || clipped),
       });
       if (!psdLayer.clipping) hasBase = true;
+      adjustmentBase = psdLayer.clipping ? undefined : result.at(-1);
     }
   }
 
@@ -533,19 +596,86 @@ function collectPsdLayers(psd: Psd) {
   }
   const styles = planStyles(psd, result, Math.max(decodedBytes, retainedBytes));
   planTextChecks(psd, result, styles.bytes, lastSkipped);
-  return { items: result, approximate: approximate || styles.approximate, groupMaskUsage };
+  return { items: result, approximate: approximate || styles.approximate, groupMaskUsage,
+    documentAdjustments: styles.documentAdjustments };
 }
 
-function canPaintAdjustment(source: PsdLayer): boolean {
-  if (!source.clipping || source.effects && !source.effects.disabled || source.vectorMask && !source.vectorMask.disable) return false;
-  for (const field of ['mask', 'realMask'] as const) {
-    const mask = source[field];
-    if (!mask || mask.disabled) continue;
-    // Some writers emit a white, zero-area placeholder on unmasked adjustments.
-    if (mask.defaultColor !== 255 || mask.right !== mask.left || mask.bottom !== mask.top ||
-        source.rawData?.channels.some(channel => channel.id === RASTER_MASK_CHANNEL[field] && channel.data?.length)) return false;
+// A no-op needs no paint, but unlike an unknown transfer it leaves a known
+// input for the next adjustment. Only skip unambiguous identity settings.
+function isNeutralAdjustment(source: PsdLayer) {
+  if ((source.blendMode ?? 'normal') !== 'normal' || (source.effects && !source.effects.disabled)) return false;
+  const a = source.adjustment;
+  if (a?.type === 'brightness/contrast') return !a.auto && !a.brightness && !a.contrast;
+  if (a?.type === 'curves') {
+    return [a.rgb, a.red, a.green, a.blue].every(points => !points || (points[0]?.input === 0 &&
+      points.at(-1)?.input === 255 && points.every(point => point.input === point.output)));
   }
-  return true;
+  if (a?.type === 'hue/saturation') {
+    return !a.master?.a && [a.master, a.reds, a.yellows, a.greens, a.cyans, a.blues, a.magentas]
+      .every(range => !range || (!range.hue && !range.saturation && !range.lightness));
+  }
+  return false;
+}
+
+function planAdjustment(
+  source: PsdLayer, name: string, opacity: number, visible: boolean, identityCarrier = false,
+): ImportableAdjustment | undefined {
+  if (!source.adjustment || (source.effects && !source.effects.disabled) || (source.vectorMask && !source.vectorMask.disable)) return;
+  // A document adjustment uses an opaque snapshot as its temporary clipping
+  // base. Keep the original layer metadata for mask decoding and projection.
+  const clip = source.clipping ? source : { ...source, clipping: true };
+  const plan = identityCarrier ? createPsdAdjustmentPlan(() => {}) : planPsdBrightness(clip) ?? planPsdColorAdjustment(clip);
+  if (!plan) return;
+  let mask = selectRasterMask(source);
+  for (const field of ['mask', 'realMask'] as const) {
+    const other = source[field];
+    if (!other || other.disabled || mask?.field === field) continue;
+    // Some writers emit a white, zero-area placeholder on unmasked adjustments.
+    if (other.defaultColor !== 255 || other.right !== other.left || other.bottom !== other.top ||
+        source.rawData?.channels.some(channel => channel.id === RASTER_MASK_CHANNEL[field] && channel.data?.length)) return;
+  }
+  if (mask) {
+    const { width, height, channel, source: metadata } = mask;
+    if (width > LIMITS.maxCanvasDimension || height > LIMITS.maxCanvasDimension || width * height > LIMITS.maxCanvasPixels ||
+        source.rawData?.bitsPerChannel !== 8 || !channel.data?.length || ![0, 1, 2, 3].includes(channel.compression) ||
+        (channel.compression === 0 && channel.data.length !== width * height) ||
+        (channel.compression >= 2 && typeof DecompressionStream !== 'function') ||
+        (metadata.userMaskDensity ?? 1) !== 1 || metadata.userMaskFeather) {
+      if (!metadata.disabled) return;
+      mask = undefined;
+    }
+  }
+  return { plan, name, opacity, visible, mask, clipped: !!source.clipping };
+}
+
+// Only a top-level tail can be painted after all the editable source layers.
+// Don't move an adjustment past other paint or out of a nested group.
+function documentTail(children: PsdLayer[]) {
+  let start = children.length;
+  while (start && children[start - 1].adjustment) start--;
+  while (start < children.length && children[start].clipping) start++;
+  const adjustments: ImportableAdjustment[] = [];
+  let canClip = false;
+  for (let i = start; i < children.length && adjustments.length < LIMITS.maxLayers; i++) {
+    const source = children[i];
+    if (source.children || (source.clipping && !canClip) || (source.right ?? 0) !== (source.left ?? 0) ||
+        (source.bottom ?? 0) !== (source.top ?? 0)) break;
+    const opacity = (source.opacity ?? 1) * (source.fillOpacity ?? 1);
+    const neutral = isNeutralAdjustment(source);
+    if (neutral) {
+      if (source.clipping) continue;
+      canClip = false;
+      // Only a subsequent clip needs an actual layer for an identity transfer.
+      if (!children[i + 1]?.clipping || opacity !== 1 || source.hidden || hasActiveRasterMaskMetadata(source)) continue;
+    }
+    const adjustment = planAdjustment(source, source.name || 'Layer', opacity, !source.hidden, neutral);
+    if (!adjustment) break;
+    // A clip above a document adjustment shares the running RGB only
+    // when that adjustment completely replaces the previous composite.
+    if (!source.clipping) canClip = adjustment.visible && opacity === 1 && (!adjustment.mask || !!adjustment.mask.source.disabled);
+    adjustments.push(adjustment);
+  }
+  return adjustments;
 }
 
 // Reserve all original layers and masks first. Optional paint is rendered one
@@ -566,20 +696,47 @@ function planStyles(psd: Psd, items: ImportablePsdLayer[], bytes: number) {
     return true;
   }
 
+  function reserveStack(stack: ImportableAdjustment[], area: number, snapshot = false): boolean {
+    const pixels = area / 4;
+    let retained = 0;
+    let cost = 0;
+    let temporary = (stack.length === 1 ? 1 : 3) * Math.min(area, 256 * 1024);
+    for (const { plan, mask } of stack) {
+      retained += area;
+      cost += pixels * plan.passes;
+      if (mask) {
+        const decoded = estimatePixelBytes(mask.width, mask.height);
+        retained += area;
+        cost += pixels + decoded / 4;
+        temporary = Math.max(temporary, decoded + 12 * Math.min(pixels, 128 * 1024));
+      }
+    }
+    cost += pixels * (stack.length - 1); // Mix earlier snapshots into the next input.
+    if (snapshot) {
+      // The composite may need a base group, a masked child and color blend
+      // strips. Charge all admitted paint plus the document alpha scan.
+      const largest = Math.max(...items.map(item => estimatePixelBytes(item.width, item.height)));
+      temporary = area + Math.max(temporary, 2 * largest + 6 * 1024 * 1024);
+      cost += bytes / 4 + pixels;
+    }
+    if (work + cost > MAX_LAYER_EFFECT_WORK_PIXELS || !reserve(retained, temporary, stack.length)) {
+      // Inactive masks are optional editing data and cannot change the image.
+      if (!stack.some(item => item.mask?.source.disabled)) return false;
+      for (const item of stack) if (item.mask?.source.disabled) item.mask = undefined;
+      return reserveStack(stack, area, snapshot);
+    }
+    work += cost;
+    return true;
+  }
+
   for (const [index, layer] of items.entries()) {
     const eligible = rgb8 && !layer.clipped && !layer.source.clipping;
     const fill = layer.source.fillOpacity ?? 1;
     const area = estimatePixelBytes(layer.width, layer.height);
     const strip = Math.min(area, 256 * 1024);
-    if (layer.adjustment) {
-      const cost = layer.width * layer.height * layer.adjustment.plan.passes;
-      if (eligible && fill === 1 && !layer.clippingPassThrough &&
-          work + cost <= MAX_LAYER_EFFECT_WORK_PIXELS && reserve(area, strip)) {
-        work += cost;
-      } else {
-        layer.adjustment = undefined;
-        approximate = true;
-      }
+    if (layer.adjustments && (!eligible || fill !== 1 || layer.clippingPassThrough || !reserveStack(layer.adjustments, area))) {
+      layer.adjustments = undefined;
+      approximate = true;
     }
     if (!eligible || !layer.source.effects) continue;
     if (fill === 1 || (fill === 0 && !items[index + 1]?.clipped)) {
@@ -589,7 +746,7 @@ function planStyles(psd: Psd, items: ImportablePsdLayer[], bytes: number) {
     // Expanding a shadow outside an inherited group mask would expose
     // otherwise hidden pixels. Keep those cases on the approximation path.
     if (layer.inheritedMasks.length || items[index + 1]?.clipped) continue;
-    const effects = planPsdEffects(layer.source, layer, psd.imageResources?.globalAngle, psd);
+    const effects = planPsdEffects(layer.source, layer, psd.imageResources?.globalAngle, psd, layer.layerOpacity);
     if (effects.length) {
       const retained = effects.reduce((total, effect) => total + estimatePixelBytes(effect.width, effect.height), 0);
       const peak = Math.max(...effects.map(effect => effect.transientBytes));
@@ -600,7 +757,10 @@ function planStyles(psd: Psd, items: ImportablePsdLayer[], bytes: number) {
       } else approximate = true;
     }
   }
-  return { approximate, bytes };
+  const tail = rgb8 && items.length ? documentTail(psd.children ?? []) : [];
+  const documentAdjustments = tail.length && reserveStack(tail, estimatePixelBytes(psd.width, psd.height), true)
+    ? tail : undefined;
+  return { approximate, bytes, documentAdjustments };
 }
 
 function planTextChecks(psd: Psd, items: ImportablePsdLayer[], bytes: number, lastSkipped: number) {
@@ -610,7 +770,7 @@ function planTextChecks(psd: Psd, items: ImportablePsdLayer[], bytes: number, la
   if (bytes + canvasBytes + estimatePixelBytes(psd.width, psd.height) + 512 * 1024 > LIMITS.maxDecodedDocumentBytes) return;
   for (const [index, layer] of items.entries()) {
     if (!layer.source.text || !layer.visible || layer.opacity !== 1 || layer.vector || layer.mask ||
-        layer.inheritedMasks.length || layer.clipped || layer.adjustment || layer.source.effects ||
+        layer.inheritedMasks.length || layer.clipped || layer.adjustments || layer.source.effects ||
         layer.source.blendMode !== 'normal' || layer.x < 0 || layer.y < 0 ||
         layer.x + layer.width > psd.width || layer.y + layer.height > psd.height) continue;
     const overlapsPaint = (other: ImportablePsdLayer) => other.visible && rectanglesOverlap(other, layer) && (
@@ -622,7 +782,7 @@ function planTextChecks(psd: Psd, items: ImportablePsdLayer[], bytes: number, la
     while (backing >= lastSkipped && !overlapsPaint(items[backing])) backing--;
     if (backing < lastSkipped) continue;
     const below = items[backing];
-    if (below.clipped || below.adjustment || below.gradient || items[backing + 1]?.clipped) continue;
+    if (below.clipped || below.adjustments || below.gradient || items[backing + 1]?.clipped) continue;
     if (!fitsTextShadowBudget([...items.slice(backing + 1, index), ...above], layer)) continue;
     layer.textBacking = backing;
   }
