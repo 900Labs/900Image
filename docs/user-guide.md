@@ -1,5 +1,7 @@
 # 900Image User Guide
 
+This guide covers the development build. If you downloaded the prerelease, use the [RC2 user guide](https://github.com/900Labs/900Image/blob/v0.9.0-rc.2/docs/user-guide.md).
+
 900Image edits images in your browser. Image processing stays on your device. There is no account or image upload service. Once the app has loaded and its service worker has cached the app shell, it can open offline.
 
 ## Open and edit an image
@@ -10,11 +12,11 @@ Keep the original PSD. The editor uses available raster pixels first. When a sha
 
 A supported linear or reflected gradient overlay appears as a clipped pixel layer with the suffix **/ Gradient**. Hide it to compare the original paint, or change its opacity. The gradient stops are rasterized. If a standalone shape has zero fill, only the effect contributes paint. The editor keeps that paint on the shape itself.
 
-When Brightness/Contrast, Curves or Hue/Saturation is the first adjustment clipped directly to a paint layer, the editor can import it as a clipped copy with the adjustment’s name. Hide the copy to see the original or lower its opacity to soften the change. The copy can cover new brush marks on the layer below. Hide it before painting on the original. [Clipping requires project version 3](#clipping-layers).
+The editor can import consecutive Brightness/Contrast, Curves and Hue/Saturation adjustments as named pixel layers with editable masks. It supports adjustments clipped directly to the same paint layer and some adjustments at the top of a fully opaque document. [Clipping requires project version 3](#clipping-layers).
 
-Check near-gray colors when saturation is high. They can shift noticeably. Masked adjustments, stacked adjustments, Colorize and overlapping hue ranges can be missing from the import.
+Each copy records the visible result of earlier adjustments at import time. Changing a lower mask or repainting the original does not update the copies above it. Hide the copies from the top down to see the original or work on it. Check colors where hue ranges overlap. Colorize, nested adjustments and document adjustments over transparency can be missing.
 
-Supported drop shadows and solid outside strokes appear beneath the original with **/ Shadow** and **/ Stroke** in their names. Move, hide or edit these layers separately. Their pixels stay in place when you move or repaint the original. These imports have no live effect controls. Text also stays rasterized. Check lettering, soft shadows and corners against the original.
+Look for **/ Shadow** and **/ Stroke** layers. Supported shadows and solid outside strokes appear beneath the original. Centered strokes sit above it and cover both sides of the edge. A centered stroke can be missing when the source or its group has reduced opacity. Move or hide each layer separately. Text also stays rasterized. Check lettering, soft shadows and corners against the original.
 
 The editor includes group names in layer names. Hidden groups start hidden. Active group masks combine with each base layer’s enabled mask. You can edit the combined mask. The individual masks cannot be separated again. An active group mask takes the place of a disabled child mask. For overlapping Normal layers under one soft group mask, the editor adjusts lower masks to keep the group from looking too opaque. These masks reflect the original layer order. After moving or hiding a layer, check for gaps in the layers below it. Disable a lower mask to see its original paint. Nested masks, other blend modes and reduced group opacity can still look different.
 

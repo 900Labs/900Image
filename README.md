@@ -1,306 +1,119 @@
-<p align="center">
-  <img src="public/favicon.svg" width="88" alt="900Image logo" />
-</p>
+# 900Image
 
-<h1 align="center">900Image</h1>
+900Image is a free, open-source image editor that runs in your browser. Open a photo or layered PSD, edit it with masks and adjustments, then save an editable project or export a finished image. You can keep working offline without an account or subscription.
 
-<p align="center">
-  <strong>A private, offline-first image editor that runs entirely in your browser.</strong><br />
-  Layers, masks, adjustments, PSD import, batch processing, and export—without uploads, subscriptions, or desktop installation.
-</p>
-
-<p align="center">
-  <a href="https://github.com/900Labs/900Image/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/900Labs/900Image/actions/workflows/ci.yml/badge.svg" /></a>
-  <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-00c9c9" /></a>
-  <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-00c9c9" />
-  <img alt="PWA and offline ready" src="https://img.shields.io/badge/PWA-offline--ready-00c9c9" />
-</p>
-
-<p align="center">
-  <a href="#getting-started">Get started</a> ·
-  <a href="CONTRIBUTING.md">Contribute</a> ·
-  <a href="ROADMAP.md">Roadmap</a> ·
-  <a href="SECURITY.md">Security</a> ·
-  <a href="https://www.900labs.com/impact">Why it exists</a>
-</p>
-
-## Why 900Image exists
-
-> **Technology shouldn't have a zip code.**
-
-Modern creative software is essential infrastructure, but subscription pricing, cloud dependence, unreliable connectivity, and hardware requirements exclude too many people and small businesses—especially across developing economies.
-
-900Image is part of the [900 Labs impact initiative](https://www.900labs.com/impact): building enterprise-grade, open-source business tools for the 900 million+ people in developing economies who are priced out of the software modern companies depend on.
-
-| Principle | What it means here |
-|---|---|
-| **Free forever** | The complete editor is open source under GPL-3.0-or-later. No premium tier, usage limit, or surprise paywall. |
-| **Enterprise-grade quality** | Tests, CI, accessible controls, documented security boundaries, and conservative resource guardrails are part of the product—not afterthoughts. |
-| **Local-first architecture** | Images and projects stay in the browser. There is no backend, account, telemetry, analytics, or upload pipeline. The installed PWA works offline after its first load. |
-| **Community-maintained** | The roadmap, contribution process, security policy, and technical decisions live in this repository so anyone can inspect, improve, and adapt the tool. |
-
-Download [v0.9.0-rc.2](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.2) for prerelease testing. Keep a copy of older projects before [updating adjustment controls](docs/user-guide.md#sharing-with-an-older-editor). RC1 cannot open version 2 files. Stable release remains blocked pending the [remaining validation](docs/release/0.9.0-rc.2-validation-matrix.md#checks-still-required).
-
-The development build adds [live clipping](docs/user-guide.md#clipping-layers), Lighter Color and Darker Color. It combines nested raster masks and imports supported PSD shapes, gradient overlays, clipped color adjustments (Brightness/Contrast, Curves and Hue/Saturation), drop shadows and outside strokes as [pixel layers](docs/user-guide.md#open-and-edit-an-image). Projects using clipping or either new blend mode save as **version 3**. RC2 cannot open them. Keep an editable copy and export a PNG for people using older versions.
-
-[User guide](docs/user-guide.md) · [Self-hosting](docs/deployment.md) · [Roadmap](ROADMAP.md)
+[Download RC2](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.2) · [RC2 user guide](https://github.com/900Labs/900Image/blob/v0.9.0-rc.2/docs/user-guide.md) · [Self-hosting](docs/deployment.md) · [Roadmap](ROADMAP.md) · [CI](https://github.com/900Labs/900Image/actions/workflows/ci.yml)
 
 ![900Image editing a layered sunset landscape with a navigator, filters and layer controls](docs/images/editor.png)
 
-## Privacy in one sentence
+## Why it exists
 
-Your images never leave your browser. 900Image has no server component and makes no runtime network request for editing, analytics, telemetry, or AI processing.
+A shop owner preparing product photos or a teacher making classroom materials should be able to finish the job even when the connection drops. [900 Labs](https://www.900labs.com/impact/) builds open-source tools for people and communities priced out of subscription software. 900Image brings that work to image editing.
+
+## Current release
+
+**[v0.9.0-rc.2](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.2) is a prerelease.** It includes editable layer masks, two-color gradients, brush and eraser controls, and separate recovery copies for open projects. [Validation is still in progress](docs/release/0.9.0-rc.2-validation-matrix.md#checks-still-required), including physical iOS and Android testing.
+
+The **development build** adds [live clipping](docs/user-guide.md#clipping-layers), Lighter Color and Darker Color. It also improves keyboard access and imports more PSD shapes, masks, gradients, adjustment stacks, shadows and strokes.
+
+Keep a copy of the original project before [updating adjustment controls](docs/user-guide.md#sharing-with-an-older-editor) or sharing work with someone on an older editor.
+
+| Project uses | Saved format | Compatibility |
+| --- | --- | --- |
+| Original controls and blend modes | Version 1 | RC1, RC2 and development |
+| An adjustment layer with updated Highlights, Shadows or Vibrance at a nonzero value | Version 2 | RC2 and development |
+| Clipping, Lighter Color or Darker Color | Version 3 | Development only |
+
+The editor saves the highest version required by any layer, including hidden layers. **RC2 cannot open version 3 projects.** Export a PNG if someone only needs the finished image.
+
+## Getting started
+
+The release ZIP contains a ready-to-serve website. To try it locally with Python 3 installed, download the ZIP and its matching checksum from the [release page](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.2). Follow the verification instructions there, extract the archive and run this command from the folder containing `dist`.
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
+```
+
+Open `http://127.0.0.1:8000` in your browser. For a shared installation, [serve the contents of `dist` at the root of an HTTPS site](docs/deployment.md). Opening `index.html` directly from disk does not enable offline installation.
+
+Let the production app finish loading so the service worker can cache it. If your browser offers **Install**, you can add an app shortcut. Reopen the same address in the same browser profile and check that it works offline before relying on it.
+
+## First steps
+
+1. Choose **Open** or drag an image onto the canvas. Keep the original PSD if you import layered artwork.
+2. Crop or resize the image. Add a layer for text or brushwork. To hide part of a pixel layer, select it, choose **Add layer mask**, turn on **Paint mask** and choose **Hide**.
+3. Choose **Save** to download an editable JSON project. Use **Load** to reopen that file later.
+4. Choose **Export** for PNG, JPEG or WebP where supported. Use **Batch** to resize or convert several images, or **Print** to preview a page.
 
 ## Features
 
-### Layers
-- Add, delete, duplicate, rename, and reorder layers (drag-and-drop)
-- 14 blend modes including Lighten, Darken, Lighter Color and Darker Color
-- Per-layer opacity, visibility toggle, and blend mode
-- **Layer masks** — Select **Paint mask** and use **Hide** or **Reveal** without changing the image pixels
-- **Adjustment layers** — Edit the underlying image without changing its source pixels. [Older projects](docs/user-guide.md#adjust-light-and-color) keep their original appearance.
-- Merge down with mask and opacity compositing, or flatten all layers
-- Layer thumbnails with live updates
+| Task | Tools |
+| --- | --- |
+| Select and retouch | Rectangle selection, magic wand, brush, eraser, clone stamp, fill and eyedropper |
+| Draw and compose | Layers, masks, opacity, blend modes, gradients, text, rectangles, ellipses and lines |
+| Adjust color | Brightness, contrast, saturation, hue, temperature, exposure, vibrance, highlights and shadows |
+| Apply filters | Grayscale, sepia, invert, Gaussian blur and sharpen |
+| Navigate | Zoom, pan, grid snapping, navigator and [keyboard shortcuts](docs/user-guide.md#keyboard-shortcuts) |
+| Work in your language | English, Spanish, French, Portuguese, Arabic with right-to-left layout, Hindi and Swahili |
 
-### Tools
-- **Move** — Drag layers to reposition
-- **Crop** — Interactive crop with live preview
-- **Brush** — Color, size, hardness, opacity and optional pen pressure for size
-- **Eraser** — Erase with the same size, hardness, opacity and pressure controls
-- **Gradient** — Drag a two-color linear gradient or choose an angle and apply it to the layer or selection
-- **Fill (Paint Bucket)** — Flood fill with tolerance slider
-- **Eyedropper** — Sample colors from the canvas
-- **Clone Stamp** — Alt+click to set source, paint to clone
-- **Text** — Font family, size, color, bold, italic
-- **Rectangle / Ellipse / Line** — Shape tools with stroke/fill modes, stroke width, corner radius
-- **Rectangle Selection** — Select regions for copy/cut/paste
-- **Magic Wand** — Select contiguous pixels by color similarity with tolerance control
+The [user guide for the development build](docs/user-guide.md) covers selections, adjustment layers, printing, shortcuts and recovery. Native-speaker review of the translations remains open.
 
-### Adjustments (Destructive + Non-Destructive)
-- Brightness, contrast, saturation
-- Hue, temperature, vibrance, exposure
-- Highlights and shadows with signed controls for bright and dark areas
-- Live preview with commit/reset
+## PSD compatibility
 
-### Filters
-- Grayscale, sepia, invert
-- Gaussian blur and sharpen use a worker on layers of 262,144 pixels or more when available
-- One-click presets with live preview
+900Image imports PSD files and saves editable work in its own project format. Complex files can look different from the source. Compare your first export with a reference image before making changes.
 
-### Transform
-- Resize canvas with optional aspect ratio lock
-- Rotate 90° CW/CCW
-- Free rotate by arbitrary angle (canvas or active layer)
+The development build imports supported Brightness/Contrast, Curves and Hue/Saturation stacks as separate pixel layers with editable masks. It can also import supported outside and centered strokes. These layers capture the appearance at import time. Editing the source does not regenerate them. See the [examples and known differences](docs/release/project-compatibility.md).
 
-### Export & Output
-- **Export** — PNG, JPEG and browser-supported WebP with optional resizing
-- **Batch Processing** — Apply resize, format conversion, and adjustments to multiple images at once
-- **Print** — Paper size selection (A4, Letter, Legal, etc.), orientation, fit mode, margins, live preview
-- **PSD Import** — Import Photoshop files with layers, opacity, supported blend modes, and masks preserved where the PSD data maps to browser canvas features (via ag-psd)
+## Data and privacy
 
-### Project Management
-- **Save/Load** — Serialize projects to JSON files with layers, masks, and adjustment-layer metadata
-- **Recovery** — Separate local copies for open projects, a recovery chooser and warnings for unsaved work
-- **Project-file validation** — Imported projects must embed PNG layer data and cannot reference external image URLs
+Editing happens on your device. 900Image has no image upload service, analytics or telemetry. The browser downloads the app files and checks for updates. Project files embed layer images and reject external image URLs.
 
-### UX
-- **Undo/Redo** — Memory-budgeted history with up to 50 steps
-- **Navigator** — Click the minimap on wider screens to jump across the canvas
-- **Zoom controls** — Zoom in/out, actual size, fit to screen
-- **Grid** — Toggle grid overlay with configurable size and snap-to-grid for pointer-based crop, selection, move, drawing, shape, and text placement tools
-- **Status bar** — Cursor coordinates, canvas dimensions, layer count, zoom level
-- **Image info** — Dimensions, file size estimate, layer count
-- **Toast notifications** — Non-blocking success/error messages
-- **Keyboard controls** let you pan and zoom, reorder layers, operate masks and navigate dialogs. You can turn off single-letter shortcuts in the status bar.
-- **Languages** include English, Spanish, French, Portuguese, Arabic (RTL), Hindi and Swahili. The browser remembers the selected language offline when local storage is available. Native-speaker review is pending.
-- **Mobile layout** — Collapse **Editor panels** to enlarge the canvas. Scroll the tool and status bars horizontally.
+The editor periodically saves [recovery copies](docs/user-guide.md#recover-a-project) in this browser profile for this site. **Restore** opens a checkpoint that may be older than your last edit. Clearing site data, private browsing or a full storage quota can prevent recovery. Save a project file before changing browsers or clearing storage.
 
-### Privacy & Offline
-- **Progressive Web App** — Works fully offline after first load
-- **100% client-side** — No server, no telemetry, no analytics. Images never leave your browser.
-- **Offline-safe project files** — Project JSON imports reject external image URLs before loading layer images.
-- **Constrained editor imports** — Toolbar, drag/drop, and batch image imports are limited to supported raster formats and files that pass type, size, and file-signature checks.
-- **Aggregate memory admission** — Projects, PSD layers/masks, editor layers, batch outputs, and undo snapshots are checked against decoded-memory budgets instead of relying only on compressed file size.
+## Performance and limits
 
-## Tech Stack
+The editor uses Canvas 2D and loads the PSD parser on demand. In the development build measured on 12 December 2026, the editor script was about 126 kB and the optional PSD parser was about 84 kB, both gzipped.
 
-- **Svelte 5** — Compiles to vanilla JS, no virtual DOM runtime
-- **Vite** — Fast dev server and optimized builds
-- **HTML5 Canvas 2D** — Universal browser support, no GPU dependencies
-- **TailwindCSS** — Utility-first styling with small production bundle
-- **vite-plugin-pwa** — Service worker caching and installable manifest
-- **ag-psd** — Photoshop file import support
+| Resource | Limit |
+| --- | --- |
+| Canvas or layer | 8,192 pixels per side and 16 million pixels total |
+| Input file | 50 MiB for a raster image, 100 MiB for a PSD, 80 MiB for a project |
+| Document | 40 layers and 256 MiB of decoded layer and mask data |
+| Batch | 50 files and 256 MiB of retained output |
+| Undo history | Up to 50 steps within 256 MiB |
 
-## Getting Started
+Browser memory also covers temporary copies and the display. See the [large-image tests](docs/release/large-image-and-psd.md) for measured limits on constrained systems.
 
-### Prerequisites
+## Development
 
-- Node.js 20.19+, 22.12+, or 24+
+900Image uses Svelte 5, TypeScript, Vite, Tailwind CSS, Canvas 2D, ag-psd and vite-plugin-pwa. Use Node.js 20.19 or later in the 20.x series, 22.12 or later in 22.x, or 24 and above. CI uses Node.js 22.
 
-### Development
-
-```bash
+```sh
 git clone https://github.com/900Labs/900Image.git
 cd 900Image
-npm ci
+npm ci --strict-peer-deps --engine-strict
 npm run dev
 ```
 
-Open `http://localhost:5173` in your browser.
+Open the URL printed by Vite. To check the production build and preview offline behavior, run the following commands in the repository.
 
-### Build
-
-```bash
+```sh
+npm run check
+npm run test:coverage
 npm run build
 npm run preview
 ```
 
-### Type Check
+The [release checklist](RELEASE_CHECKLIST.md#required-local-checks) lists the browser commands and prerequisites. See the [architecture guide](docs/architecture.md), [desktop and language checks](docs/release/desktop-accessibility-languages.md) and [installed upgrade tests](docs/release/project-compatibility.md#upgrade-from-the-shipped-rc2-app) for details.
 
-```bash
-npm run check
-```
+## Contributing and support
 
-### Tests
+Bug reports, translations, test files made with invented data and focused fixes are welcome. Read the [support guide](SUPPORT.md), [contributing guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md). Discuss large features before starting work and update the documentation with behavior changes.
 
-```bash
-npm run test
-npm run test:coverage
-```
+Report security issues privately through the [security policy](SECURITY.md). The [July 2026 review](docs/audits/2026-07-security-and-quality-review.md) records the findings from that audit.
 
-Run the production [browser checks](docs/release/0.9.0-rc.2-validation-matrix.md) for a specific browser after installing its test binary.
-
-```bash
-npm run build
-npm run fixtures:release
-npx playwright install chromium
-npm run test:browser -- chromium
-npm run test:recovery -- chromium
-npm run test:layers -- chromium
-npm run test:psd -- chromium
-npm run test:large-image -- --size=smoke
-npm run test:adjustments -- chromium
-npm run test:history -- chromium
-npm run test:accessibility -- chromium
-npm run test:languages -- chromium
-npm run test:input -- chromium
-npm run test:upgrade -- chromium
-npm run test:installed -- chromium
-```
-
-See the [architecture guide](docs/architecture.md) for the document model, recovery rules, image processing and test coverage. The [large-image and PSD checks](docs/release/large-image-and-psd.md) include optional full-size runs and their memory limits.
-
-The [desktop and language checks](docs/release/desktop-accessibility-languages.md) cover native file pickers, keyboard focus, translated controls and offline language selection.
-
-The [real-project and installed upgrade checks](docs/release/project-compatibility.md) cover public PSDs, rotated photos, offline recovery and a Linux desktop shortcut. Some complex PSDs lose visual details on import. Compare with the original before exporting.
-
-## Usage
-
-1. **Open an image** — Click "Open" or drag and drop an image file onto the canvas. PSD files are also supported.
-2. **Edit** — Use the toolbar tools, apply adjustments/filters, or work with layers
-3. **Layers** — Add blank layers, duplicate, reorder by dragging, toggle visibility, adjust opacity, change blend modes, add masks, or create adjustment layers
-4. **Export** — Click "Export" to save as PNG, JPEG, or WebP where supported. Use "Batch" to process multiple images. Use "Print" for physical output.
-5. **Save project** — Use "Save" to serialize your work to a JSON file for later editing
-
-### Keyboard Shortcuts
-
-Use **Skip to canvas** to reach the editor. See the [keyboard guide](docs/user-guide.md#keyboard-shortcuts) for layer navigation, canvas focus and shortcut preferences.
-
-| Key | Action |
-|-----|--------|
-| `V` | Move tool |
-| `C` | Crop tool |
-| `B` | Brush tool |
-| `E` | Eraser tool |
-| `G` | Fill (paint bucket) tool |
-| `D` | Linear gradient |
-| `I` | Eyedropper tool |
-| `S` | Clone stamp tool |
-| `T` | Text tool |
-| `M` | Rectangle selection tool |
-| `W` | Magic wand tool |
-| `R` | Rectangle shape tool |
-| `O` | Ellipse shape tool |
-| `L` | Line shape tool |
-| `Ctrl/Cmd+Z` | Undo |
-| `Ctrl/Cmd+Shift+Z` or `Ctrl/Cmd+Y` | Redo |
-| `Ctrl/Cmd+E` | Export dialog |
-| `Ctrl/Cmd+S` | Save project |
-| `Ctrl/Cmd+C` | Copy selection |
-| `Ctrl/Cmd+X` | Cut selection |
-| `Ctrl/Cmd+V` | Paste (as new layer) |
-| `Ctrl/Cmd+Shift+V` | Paste in-place |
-| `Ctrl/Cmd+=` | Zoom in |
-| `Ctrl/Cmd+-` | Zoom out |
-| `Ctrl/Cmd+0` | Actual size (100%) |
-| `Ctrl/Cmd+'` | Toggle grid |
-| `Enter` | Apply crop |
-| `Escape` | Cancel crop |
-
-## Performance
-
-Designed for older hardware and low-bandwidth environments:
-
-- No virtual DOM runtime (Svelte 5 compiles to direct DOM updates)
-- Canvas 2D API (works on any GPU/driver, no WebGL required)
-- The main editor script is about 123 kB gzipped. The optional PSD parser adds about 84 kB gzipped.
-- Editing runs locally. The service worker caches static assets and checks for app updates.
-- Resource guardrails protect lower-memory devices:
-  - Maximum canvas/layer size: 8,192px per side and 16,000,000 total pixels
-  - Maximum image file: 50 MiB
-  - Maximum PSD file: 100 MiB
-  - Maximum project file: 80 MiB
-  - Maximum layers: 40
-  - Maximum batch size: 50 files
-  - Maximum retained decoded document pixels: 256 MiB RGBA-equivalent
-  - Maximum retained batch output: 256 MiB
-  - Undo history is capped at 50 steps and 256 MiB; snapshots that cannot fit are skipped before pixel copies are allocated
-
-## Project Structure
-
-```
-900Image/
-├── src/
-│   ├── lib/
-│   │   ├── canvas/           # Canvas engine (layer model, renderer, viewport, flood fill, magic wand)
-│   │   ├── filters/          # Adjustments and filter presets
-│   │   ├── stores/           # Svelte 5 runes state (editor.svelte.ts, toast.svelte.ts)
-│   │   ├── utils/            # Image loading, export, print, batch, PSD import, project save/load, i18n, math
-│   │   │                     # Resource limits and safe error helpers live in utils/limits.ts
-│   │   ├── locales/          # Translation files (en, es, fr, pt, ar, hi, sw)
-│   │   ├── types.ts          # TypeScript types and constants
-│   │   ├── components/       # Svelte UI components
-│   │   └── __tests__/        # Vitest test suite
-│   ├── App.svelte            # Main layout
-│   ├── main.ts               # Entry point
-│   └── app.css               # Global styles + Tailwind
-├── public/                   # Static assets (favicon, PWA icons)
-├── .github/workflows/        # CI (type check + build + test)
-├── index.html
-├── vite.config.ts
-├── vitest.config.ts
-├── tailwind.config.js
-└── package.json
-```
-
-## Contributing
-
-Contributions of every size are welcome—from bug reports and translations to performance work and new tools. Start with [CONTRIBUTING.md](CONTRIBUTING.md), check the [roadmap](ROADMAP.md), and open an issue before investing in a large feature so the design can be aligned early.
-
-Please follow the [Code of Conduct](CODE_OF_CONDUCT.md). Security issues should be reported privately using [SECURITY.md](SECURITY.md), not filed as public issues.
-
-The latest repository-wide review is summarized in the [July 2026 security and quality audit](docs/audits/2026-07-security-and-quality-review.md).
-
-Contributions must include matching documentation updates when behavior, workflows, public APIs, or contributor expectations change.
-
-For release verification, use [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
+Explore [other 900 Labs projects](https://github.com/900Labs?tab=repositories).
 
 ## License
 
 900Image is licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE).
-
-## Part of the 900 Labs Ecosystem
-
-- [900Invoice](https://github.com/900Labs/900Invoice) — Enterprise-grade invoicing for developing economies
-- [900Word](https://github.com/900Labs/900Word) — Offline-first word processor with ODT/DOCX support
-- [900Image](https://github.com/900Labs/900Image) — Browser-based image editor (this project)

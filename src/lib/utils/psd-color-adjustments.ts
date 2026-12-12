@@ -88,7 +88,9 @@ interface HueRange {
   fadeIn: number;
   solidEnd: number;
   length: number;
-  channel: HueSaturationAdjustmentChannel;
+  hue: number;
+  saturation: number;
+  lightness: number;
 }
 
 function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTransfer | undefined {
@@ -107,47 +109,75 @@ function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTr
     const solidEnd = fadeIn + wrapHue(c - b);
     const length = solidEnd + wrapHue(d - c);
     const start = wrapHue(a);
-    if (length === 0 || length >= 360 || ranges.some(range => {
-      const offset = wrapHue(start - range.start);
-      return offset < range.length || 360 - offset < length;
-    })) return;
-    ranges.push({ start, fadeIn, solidEnd, length, channel });
+    if (length === 0 || length >= 360) return;
+    const { hue, saturation, lightness } = channel;
+    const existing = ranges.find(range => range.start === start && range.fadeIn === fadeIn &&
+      range.solidEnd === solidEnd && range.length === length);
+    if (existing) {
+      // Coincident ranges act as one band. Keep the first nonzero edit for
+      // each slider in PSD channel order.
+      existing.hue ||= hue;
+      existing.saturation ||= saturation;
+      existing.lightness ||= lightness;
+    } else {
+      ranges.push({ start, fadeIn, solidEnd, length, hue, saturation, lightness });
+    }
   }
   if (ranges.length === 0 && (!master || !hasHueChange(master))) return;
 
   const masterHue = master?.hue ?? 0;
-  const masterSat = (master?.saturation ?? 0) / 100;
-  const masterLight = (master?.lightness ?? 0) / 100;
+  const masterSaturationGain = saturationGain(master?.saturation ?? 0);
+  const masterLightness = master?.lightness ?? 0;
+  const lightnessStep = Math.round(Math.abs(masterLightness) * 255 / 100);
+  const lightnessGain = (255 - lightnessStep) / 255;
+  const lightnessOffset = masterLightness > 0 ? lightnessStep : 0;
   return (pixels, i) => {
-    const r = pixels[i] / 255;
-    const g = pixels[i + 1] / 255;
-    const b = pixels[i + 2] / 255;
+    let r = pixels[i];
+    let g = pixels[i + 1];
+    let b = pixels[i + 2];
+    let hueShift = masterHue;
+    let targetLightness = 0;
+    let saturationFloor = 0;
+    let saturationCeiling = 0;
+    if (ranges.length) {
+      const max = Math.max(r, g, b);
+      const chroma = max - Math.min(r, g, b);
+      if (chroma > 0) {
+        const hue = rgbHue(r, g, b, max, chroma);
+        for (const range of ranges) {
+          const offset = wrapHue(hue - range.start);
+          if (offset >= range.length) continue;
+          const weight = offset < range.fadeIn ? offset / range.fadeIn
+            : offset <= range.solidEnd ? 1 : (range.length - offset) / (range.length - range.solidEnd);
+          hueShift += weight * range.hue;
+          targetLightness += weight * range.lightness;
+          const saturation = weight * range.saturation;
+          saturationFloor = Math.min(saturationFloor, saturation);
+          saturationCeiling = Math.max(saturationCeiling, saturation);
+        }
+        // A targeted lightness change fades to zero as the source approaches gray.
+        targetLightness = clamp(targetLightness, -100, 100) * chroma / 200;
+      }
+    }
+
+    // Apply lightness in the original byte domain before measuring hue and
+    // chroma. Fractional components can become distinct hues at high saturation.
+    r = Math.round(clamp(r + targetLightness, 0, 255) * lightnessGain + lightnessOffset);
+    g = Math.round(clamp(g + targetLightness, 0, 255) * lightnessGain + lightnessOffset);
+    b = Math.round(clamp(b + targetLightness, 0, 255) * lightnessGain + lightnessOffset);
     const max = Math.max(r, g, b);
     const min = Math.min(r, g, b);
     const chroma = max - min;
-    let light = (max + min) / 2;
+    const light = (max + min) / 2;
     if (chroma === 0) {
-      const gray = Math.round(255 * adjustLightness(light, masterLight));
-      pixels[i] = pixels[i + 1] = pixels[i + 2] = gray;
+      pixels[i] = pixels[i + 1] = pixels[i + 2] = max;
       return;
     }
 
-    let hue = wrapHue(60 * (max === r ? (g - b) / chroma : max === g ? 2 + (b - r) / chroma : 4 + (r - g) / chroma));
-    let sat = chroma / (1 - Math.abs(2 * light - 1));
-    for (const range of ranges) {
-      const offset = wrapHue(hue - range.start);
-      if (offset >= range.length) continue;
-      const weight = offset < range.fadeIn ? offset / range.fadeIn
-        : offset <= range.solidEnd ? 1 : (range.length - offset) / (range.length - range.solidEnd);
-      hue += weight * range.channel.hue;
-      sat = adjustSaturation(sat, weight * range.channel.saturation / 100);
-      light = adjustLightness(light, weight * range.channel.lightness / 100);
-      break;
-    }
-    hue = wrapHue(hue + masterHue) / 30;
-    sat = adjustSaturation(sat, masterSat);
-    light = adjustLightness(light, masterLight);
-    const amplitude = sat * Math.min(light, 1 - light);
+    // Use the strongest increase and decrease independently where ranges overlap.
+    const targetedSaturationGain = saturationGain(saturationFloor + saturationCeiling);
+    const amplitude = Math.min(light, 255 - light, chroma * targetedSaturationGain * masterSaturationGain / 2);
+    const hue = wrapHue(rgbHue(r, g, b, max, chroma) + hueShift) / 30;
     pixels[i] = hslChannel(hue, light, amplitude);
     pixels[i + 1] = hslChannel(hue + 8, light, amplitude);
     pixels[i + 2] = hslChannel(hue + 4, light, amplitude);
@@ -170,16 +200,19 @@ function wrapHue(angle: number): number {
   return ((angle % 360) + 360) % 360;
 }
 
-function adjustSaturation(saturation: number, amount: number): number {
-  if (amount <= 0) return saturation * (1 + amount);
-  return saturation === 0 ? 0 : Math.min(1, saturation / (1 - amount));
+function rgbHue(r: number, g: number, b: number, max: number, chroma: number): number {
+  if (max === r) return 60 * (g - b) / chroma;
+  if (max === g) return 120 + 60 * (b - r) / chroma;
+  return 240 + 60 * (r - g) / chroma;
 }
 
-function adjustLightness(light: number, amount: number): number {
-  return light + amount * (amount < 0 ? light : 1 - light);
+function saturationGain(percent: number): number {
+  const amount = percent / 100;
+  // A finite byte-domain gain preserves tiny differences at +100 saturation.
+  return amount <= 0 ? 1 + amount : 1 / Math.max(1 / 128, 1 - amount);
 }
 
 function hslChannel(hue: number, light: number, amplitude: number): number {
   const k = hue % 12;
-  return Math.round(255 * (light - amplitude * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+  return Math.round(light - amplitude * Math.max(-1, Math.min(k - 3, 9 - k, 1)));
 }

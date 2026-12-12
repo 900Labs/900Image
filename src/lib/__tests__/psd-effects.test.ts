@@ -24,6 +24,29 @@ function bounds(width: number, height: number, x = 0, y = 0): Rect {
   return { width, height, x, y };
 }
 
+function gradientShape(): PsdLayer {
+  return {
+    vectorFill: {
+      type: 'solid', name: 'Fading fill', smoothness: 1,
+      colorStops: [
+        { color: { r: 255, g: 0, b: 0 }, location: 0, midpoint: 0.5 },
+        { color: { r: 255, g: 0, b: 0 }, location: 1, midpoint: 0.5 },
+      ],
+      opacityStops: [
+        { opacity: 1, location: 0, midpoint: 0.5 },
+        { opacity: 0, location: 1, midpoint: 0.5 },
+      ],
+    },
+    vectorMask: { paths: [{
+      open: false, operation: 'combine', fillRule: 'even-odd',
+      knots: [[6, 6], [9, 6], [9, 9], [6, 9]].map(([x, y]) => ({
+        linked: false, points: [x, y, x, y, x, y],
+      })),
+    }] },
+    effects: { stroke: [stroke({ position: 'center' })] },
+  };
+}
+
 function render(
   plan: PsdEffectPlan, sourceWidth: number, sourceHeight: number,
   sourceAlpha: readonly number[], mask?: readonly number[], maskEnabled = true, opacity = 1,
@@ -199,6 +222,125 @@ describe('PSD shadow and outside stroke', () => {
     expect(result.at(-1, 0)[3]).toBe(128);
     expect(result.at(0, 0)[3]).toBe(255);
     expect(result.at(1, 0)[3]).toBe(0);
+  });
+
+  it('centers odd widths with even fractional coverage on both sides of the edge', () => {
+    const [plan] = planPsdEffects({
+      effects: { stroke: [stroke({ position: 'center', size: px(3), opacity: 0.6, blendMode: 'multiply' })] },
+    }, bounds(8, 8, 10, 20));
+    expect(plan).toMatchObject({
+      x: 8, y: 18, width: 12, height: 12,
+      suffix: ' / Stroke', above: true, opacity: 0.6, blendMode: 'multiply',
+    });
+    const result = render(plan, 8, 8, Array(64).fill(255));
+    expect([8, 9, 10, 11, 12, 13].map(x => result.at(x, 24)[3])).toEqual([128, 255, 255, 128, 0, 0]);
+    expect(result.at(8, 19)[3]).toBe(67);
+    expect(result.at(9, 18)[3]).toBe(67);
+    expect(result.at(14, 24)[3]).toBe(0);
+  });
+
+  it('uses the enabled mask as a centered contour around a hole', () => {
+    const [plan] = planPsdEffects({
+      effects: { stroke: [stroke({ position: 'center' })] },
+    }, bounds(5, 5));
+    const mask = Array(25).fill(255);
+    mask[12] = 0;
+    const result = render(plan, 5, 5, Array(25).fill(255), mask);
+    expect(result.at(2, 2)[3]).toBe(128);
+    expect(result.at(2, 3)[3]).toBe(128);
+    expect(result.at(2, 0)[3]).toBe(128);
+    expect(render(plan, 5, 5, Array(25).fill(255), mask, false).at(2, 2)[3]).toBe(0);
+  });
+
+  it('uses the opaque vector contour for an isolated, unmasked gradient without reading its raster fill', () => {
+    const shape = gradientShape();
+    const frame = bounds(5, 5, 5, 5);
+    const [plan] = planPsdEffects(shape, frame, undefined, { width: 20, height: 20 });
+    const [raster] = planPsdEffects(shape, frame);
+    const scratchContext = {
+      save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(),
+      bezierCurveTo: vi.fn(), closePath: vi.fn(), fill: vi.fn(),
+      getImageData: vi.fn((_x: number, _y: number, width: number, height: number) => {
+        const image = new ImageData(width, height);
+        for (let i = 3; i < image.data.length; i += 4) image.data[i] = 255;
+        return image;
+      }),
+    };
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue(scratchContext as unknown as CanvasRenderingContext2D);
+    try {
+      const result = render(plan, 5, 5, Array(25).fill(0));
+      expect(scratchContext.bezierCurveTo).toHaveBeenCalledTimes(4);
+      expect(scratchContext.fill).toHaveBeenCalledWith('evenodd');
+      expect(scratchContext.getImageData).toHaveBeenCalledWith(0, 0, 3, 3);
+      expect(getContext.mock.contexts[0]).toMatchObject({ width: 0, height: 0 });
+      expect(result.sourceRead).not.toHaveBeenCalled();
+      expect(result.at(5, 7)[3]).toBe(128);
+      expect(result.at(9, 7)[3]).toBe(128);
+      expect(result.at(7, 7)[3]).toBe(0);
+      expect(plan.transientBytes).toBe(raster.transientBytes + 4 * 3 * 3);
+      expect(plan.workPixels).toBe(raster.workPixels + 2 * 3 * 3);
+    } finally {
+      getContext.mockRestore();
+    }
+  });
+
+  it('keeps raster coverage for a competing style, raster mask, or misaligned contour', () => {
+    const shape = gradientShape();
+    const frame = bounds(5, 5, 5, 5);
+    const page = { width: 20, height: 20 };
+    const [raster] = planPsdEffects(shape, frame);
+    const masked = planPsdEffects({ ...shape, mask: { defaultColor: 255 } }, frame, undefined, page);
+    const competing = planPsdEffects({
+      ...shape, effects: { ...shape.effects, innerShadow: [shadow()] },
+    }, frame, undefined, page);
+    const displaced = planPsdEffects(shape, bounds(5, 5, 7, 5), undefined, page);
+    for (const [plan] of [masked, competing, displaced]) expect(plan.transientBytes).toBe(raster.transientBytes);
+    expect(render(masked[0], 5, 5, Array(25).fill(0)).sourceRead).toHaveBeenCalled();
+  });
+
+  it('skips centered paint and its shadow knockout below full effective opacity with a visible fill', () => {
+    const source: PsdLayer = { effects: {
+      stroke: [stroke({ position: 'center', size: px(3) })],
+      dropShadow: [shadow({ angle: 180, distance: px(2) })],
+    } };
+    const frame = bounds(2, 1);
+    const local = planPsdEffects({ ...source, opacity: 0.5 }, frame);
+    const inherited = planPsdEffects(source, frame, undefined, undefined, 0.5);
+    for (const plans of [local, inherited]) {
+      expect(plans.map(plan => plan.suffix)).toEqual([' / Shadow']);
+      expect(render(plans[0], 2, 1, [255, 255]).at(2, 0)[3]).toBe(255);
+    }
+    const empty = { opacity: 0.5, fillOpacity: 0 };
+    const centered = stroke({ position: 'center' });
+    expect(planPsdEffects({ ...source, ...empty }, frame).some(plan => plan.above)).toBe(false);
+    expect(planPsdEffects({ ...empty, effects: { stroke: [centered, centered] } }, frame)).toHaveLength(0);
+    expect(planPsdEffects({ ...empty, effects: { stroke: [centered] } }, frame)).toHaveLength(1);
+    expect(planPsdEffects({ ...source, opacity: 0.5, effects: { stroke: [stroke()] } }, frame)).toHaveLength(1);
+  });
+
+  it('gives centered strokes an erosion budget and only uses their outer coverage for shadow knockout', () => {
+    const [concealed, unconfined, centered] = planPsdEffects({
+      effects: {
+        stroke: [stroke({ position: 'center', size: px(3) })],
+        dropShadow: [
+          shadow({ angle: 180, distance: px(2), layerConceals: false }),
+          shadow({ angle: 180, distance: px(2), layerConceals: true }),
+        ],
+      },
+    }, bounds(2, 1));
+    const drawn = render(concealed, 2, 1, [255, 255]);
+    expect(drawn.at(2, 0)[3]).toBe(0);
+    expect(drawn.at(3, 0)[3]).toBe(127);
+    expect(render(unconfined, 2, 1, [255, 255]).at(3, 0)[3]).toBe(255);
+    const [outside, shifted] = planPsdEffects({
+      effects: { stroke: [stroke({ position: 'center', size: px(2) }), stroke()] },
+    }, bounds(2, 1));
+    expect(outside.above).toBeUndefined();
+    expect(shifted.above).toBe(true);
+    expect(centered.above).toBe(true);
+    expect(shifted.transientBytes).toBe(outside.transientBytes + outside.width * outside.height);
+    expect(shifted.workPixels).toBeGreaterThan(outside.workPixels);
   });
 
   it('retains the hard outline when antialiasing would exceed the stroke work limit', () => {

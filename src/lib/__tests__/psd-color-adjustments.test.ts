@@ -97,15 +97,50 @@ describe('clipped PSD Hue/Saturation transfers', () => {
     expect(output).toEqual([160, 160, 160, 255, 0, 0, 0, 0]);
   });
 
-  it('skips neutral, Colorize, overlapping or invalid targeted settings', () => {
+  it('combines hue offsets across overlapping feathered ranges and limits repeated saturation changes', () => {
+    const hue = plan({
+      type: 'hue/saturation',
+      reds: hueChannel({ ...RED_RANGE, hue: 60, saturation: -50 }),
+      yellows: hueChannel({ a: 330, b: 350, c: 10, d: 60, hue: 60, saturation: -50 }),
+    })!;
+    expect(render(hue, [255, 0, 0, 255, 0, 0, 255, 255]).output).toEqual([
+      64, 191, 64, 255, 0, 0, 255, 255,
+    ]);
+  });
+
+  it('lets opposing saturation edits cancel where both ranges have full weight', () => {
+    const hue = plan({
+      type: 'hue/saturation',
+      reds: hueChannel({ ...RED_RANGE, saturation: 50 }),
+      yellows: hueChannel({ a: 330, b: 350, c: 10, d: 60, saturation: -50 }),
+    })!;
+    expect(render(hue, [200, 80, 80, 255]).output).toEqual([200, 80, 80, 255]);
+  });
+
+  it('keeps the first saturation edit for coincident ranges and applies separate lightness edits', () => {
+    const hue = plan({
+      type: 'hue/saturation',
+      reds: hueChannel({ ...RED_RANGE, saturation: -50 }),
+      yellows: hueChannel({ ...RED_RANGE, saturation: 50, lightness: 100 }),
+    })!;
+    const { output } = render(hue, [170, 100, 100, 255, 70, 70, 70, 255]);
+    expect(output).toEqual([188, 153, 153, 255, 70, 70, 70, 255]);
+  });
+
+  it('uses the rounded lightness-adjusted source before amplifying near-gray chroma', () => {
+    const hue = plan({ type: 'hue/saturation', master: hueChannel({ hue: 122, saturation: 100, lightness: -37 }) })!;
+    const { output } = render(hue, [172, 170, 175, 255, 195, 195, 194, 255, 149, 147, 148, 255, 100, 100, 100, 255]);
+    const reference = [217, 152, 0, 255, 58, 181, 186, 255, 29, 157, 33, 255, 63, 63, 63, 255];
+    expect(output.every((value, i) => Math.abs(value - reference[i]) <= 2)).toBe(true);
+  });
+
+  it('skips neutral, Colorize or invalid targeted settings', () => {
     expect(plan({ type: 'hue/saturation', master: hueChannel() })).toBeUndefined();
     expect(plan({ type: 'hue/saturation', master: hueChannel({ a: 256, saturation: 50 }) })).toBeUndefined();
     expect(plan({ type: 'hue/saturation', master: hueChannel({ hue: Infinity }) })).toBeUndefined();
     expect(plan({ type: 'hue/saturation', reds: hueChannel({ ...RED_RANGE, saturation: -101 }) })).toBeUndefined();
     expect(plan({ type: 'hue/saturation', reds: hueChannel({ ...RED_RANGE, a: -1, saturation: -1 }) })).toBeUndefined();
-    expect(plan({
-      type: 'hue/saturation', reds: hueChannel({ ...RED_RANGE, hue: 120 }), yellows: hueChannel({ ...RED_RANGE, hue: 10 }),
-    })).toBeUndefined();
+    expect(plan({ type: 'hue/saturation', reds: hueChannel({ a: 0, b: 0, c: 0, d: 0, hue: 9 }) })).toBeUndefined();
   });
 });
 

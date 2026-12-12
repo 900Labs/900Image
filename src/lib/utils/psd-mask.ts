@@ -4,6 +4,35 @@ import { LIMITS, validateCanvasSize } from './limits';
 
 const ZIP_FEED_BYTES = 16 * 1024;
 
+// Validate the selected 8-bit PackBits payload without expanding any pixels.
+export function validPsdMaskRle(data: Uint8Array, width: number, height: number, large: boolean): boolean {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 ||
+      width > LIMITS.maxCanvasDimension || height > LIMITS.maxCanvasDimension ||
+      width * height > LIMITS.maxCanvasPixels || data.length > LIMITS.maxPsdFileBytes) return false;
+
+  const countBytes = large ? 4 : 2;
+  const tableEnd = height * countBytes;
+  if (tableEnd > data.length) return false;
+  let offset = tableEnd;
+  for (let entry = 0; entry < tableEnd; entry += countBytes) {
+    let length = data[entry] * 256 + data[entry + 1];
+    if (large) length = length * 65_536 + data[entry + 2] * 256 + data[entry + 3];
+    const end = offset + length;
+    if (end > data.length) return false;
+    let decoded = 0;
+    while (offset < end) {
+      const code = data[offset++];
+      if (code === 128) continue;
+      const literal = code < 128;
+      decoded += literal ? code + 1 : 257 - code;
+      offset += literal ? code + 1 : 1;
+      if (offset > end || decoded > width) return false;
+    }
+    if (decoded !== width) return false;
+  }
+  return offset === data.length;
+}
+
 export async function decodeZipMask(data: Uint8Array, width: number, height: number, prediction: boolean): Promise<PixelData> {
   validateCanvasSize(width, height, 'PSD mask');
   if (!data.byteLength || data.byteLength > LIMITS.maxPsdFileBytes || typeof DecompressionStream !== 'function') {

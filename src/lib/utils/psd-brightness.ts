@@ -9,6 +9,7 @@ const STRIP_PIXELS = 65_536;
 
 export interface PsdAdjustmentPlan {
   passes: number;
+  transfer: PsdAdjustmentTransfer;
   draw(ctx: CanvasRenderingContext2D, base: Layer): void;
 }
 
@@ -55,6 +56,7 @@ export function planPsdBrightness(source: PsdLayer): PsdAdjustmentPlan | undefin
 export function createPsdAdjustmentPlan(transfer: PsdAdjustmentTransfer, passes = 1): PsdAdjustmentPlan {
   return {
     passes,
+    transfer,
     draw(ctx, base) {
       const { width, height } = base;
       const stripHeight = Math.max(1, Math.floor(STRIP_PIXELS / width));

@@ -4,7 +4,47 @@ import type { Layer } from '../types';
 import { createLayer } from '../canvas/layer';
 import { LIMITS } from '../utils/limits';
 import { importPsdFromBuffer, validatePsdStructure } from '../utils/psd-import';
-import { balanceGroupMask, decodeZipMask, projectPsdMask } from '../utils/psd-mask';
+import { balanceGroupMask, decodeZipMask, projectPsdMask, validPsdMaskRle } from '../utils/psd-mask';
+
+describe('PSD 8-bit PackBits mask channels', () => {
+  it.each([false, true])('validates ag-psd channels with the parsed PSB flag %s', (large) => {
+    const bytes = writePsd({ width: 3, height: 2, children: [{
+      imageData: pixels(3, 2), mask: { imageData: pixels(3, 2, [0, 0, 0, 42, 84, 126]) },
+    }] }, { psb: large });
+    const layer = readPsd(bytes, { useRawData: true }).children![0];
+    const { large: parsedLarge, channels } = layer.rawData!;
+    const mask = channels.find(channel => channel.id === -2)!;
+    expect(parsedLarge).toBe(large);
+    expect(mask.compression).toBe(1);
+    expect(validPsdMaskRle(mask.data!, 3, 2, parsedLarge)).toBe(true);
+    expect(validPsdMaskRle(mask.data!, 3, 2, !parsedLarge)).toBe(false);
+  });
+
+  it('accepts no-op packets and reads only the selected channel view', () => {
+    const backing = Uint8Array.of(255, 0, 5, 0, 4, 128, 1, 25, 50, 128, 255, 90, 128, 128, 255);
+    expect(validPsdMaskRle(backing.subarray(1, -1), 2, 2, false)).toBe(true);
+    expect(validPsdMaskRle(backing, 2, 2, false)).toBe(false);
+  });
+
+  it.each([
+    ['truncated row table', [0, 2, 0], 2],
+    ['row outside the channel', [0, 3, 255, 90], 1],
+    ['literal crossing its row boundary', [0, 2, 0, 2, 1, 25, 255, 90], 2],
+    ['run without a value', [0, 1, 255], 1],
+    ['row decoding too long', [0, 2, 254, 90], 1],
+    ['row decoding too short', [0, 2, 0, 90], 1],
+    ['trailing channel bytes', [0, 2, 255, 90, 128], 1],
+  ] as const)('rejects %s', (_label, payload, rows) => {
+    expect(validPsdMaskRle(Uint8Array.from(payload), 2, rows, false)).toBe(false);
+  });
+
+  it('rejects a PSB row length with its high bit set and invalid dimensions', () => {
+    const oversized = Uint8Array.of(128, 0, 0, 2, 255, 90);
+    expect(validPsdMaskRle(oversized, 2, 1, true)).toBe(false);
+    expect(validPsdMaskRle(Uint8Array.of(0, 0), 0, 1, false)).toBe(false);
+    expect(validPsdMaskRle(Uint8Array.of(0, 0), LIMITS.maxCanvasDimension, LIMITS.maxCanvasDimension, false)).toBe(false);
+  });
+});
 
 describe('PSD 8-bit ZIP mask channels', () => {
   const samples = [120, 10, 250, 17, 255, 1];
