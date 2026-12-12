@@ -1,4 +1,4 @@
-import type { AdjustmentLayer, HueSaturationAdjustmentChannel, Layer as PsdLayer } from 'ag-psd';
+import type { AdjustmentLayer, ExposureAdjustment, HueSaturationAdjustmentChannel, Layer as PsdLayer } from 'ag-psd';
 import { describe, expect, it, vi } from 'vitest';
 import type { Layer } from '../types';
 import type { PsdAdjustmentPlan } from '../utils/psd-brightness';
@@ -108,13 +108,32 @@ describe('clipped PSD Hue/Saturation transfers', () => {
     ]);
   });
 
-  it('lets opposing saturation edits cancel where both ranges have full weight', () => {
+  it('combines opposing saturation-only edits as signed changes to the input chroma', () => {
     const hue = plan({
       type: 'hue/saturation',
       reds: hueChannel({ ...RED_RANGE, saturation: 50 }),
       yellows: hueChannel({ a: 330, b: 350, c: 10, d: 60, saturation: -50 }),
     })!;
-    expect(render(hue, [200, 80, 80, 255]).output).toEqual([200, 80, 80, 255]);
+    expect(render(hue, [200, 80, 80, 255]).output).toEqual([230, 50, 50, 255]);
+  });
+
+  it('retains the saturation boost in a fully desaturated overlapping band', () => {
+    const hue = plan({
+      type: 'hue/saturation',
+      reds: hueChannel({ a: 121, b: 129, c: 175, d: 183, saturation: -100 }),
+      magentas: hueChannel({ a: 318, b: 76, c: 106, d: 262, saturation: 49 }),
+    })!;
+    const { output } = render(hue, [8, 255, 46, 255]);
+    const saved = [32, 231, 62, 255];
+    expect(output.every((value, i) => Math.abs(value - saved[i]) <= 2)).toBe(true);
+  });
+
+  it('feathers the chroma gain when a range adjusts hue, saturation and lightness together', () => {
+    const hue = plan({
+      type: 'hue/saturation',
+      reds: hueChannel({ ...RED_RANGE, hue: 60, saturation: 50, lightness: 25 }),
+    })!;
+    expect(render(hue, [160, 100, 130, 255]).output).toEqual([179, 89, 89, 255]);
   });
 
   it('keeps the first saturation edit for coincident ranges and applies separate lightness edits', () => {
@@ -134,13 +153,66 @@ describe('clipped PSD Hue/Saturation transfers', () => {
     expect(output.every((value, i) => Math.abs(value - reference[i]) <= 2)).toBe(true);
   });
 
-  it('skips neutral, Colorize or invalid targeted settings', () => {
+  it('colorizes the floored source lightness, including gray, without changing coverage', () => {
+    const hue = plan({ type: 'hue/saturation', master: hueChannel({ a: 256, c: 100 }) })!;
+    const { output } = render(hue, [128, 128, 128, 128, 129, 127, 126, 255, 0, 0, 0, 255, 255, 255, 255, 255]);
+    expect(output).toEqual([255, 1, 1, 255, 254, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255]);
+  });
+
+  it('uses the Colorize settings in place of the other slider values', () => {
+    const hue = plan({
+      type: 'hue/saturation', master: hueChannel({ a: 256, b: -118, c: 45, d: 14, hue: 180, lightness: 100 }),
+      reds: hueChannel({ ...RED_RANGE, saturation: -100 }),
+    })!;
+    const { output } = render(hue, [24, 50, 59, 255, 24, 51, 58, 255]);
+    const saved = [41, 39, 101, 255, 41, 39, 101, 255];
+    expect(output.every((value, i) => Math.abs(value - saved[i]) <= 1)).toBe(true);
+    expect(plan({ type: 'hue/saturation', master: hueChannel({ a: 256, b: -361 }) })).toBeUndefined();
+    expect(plan({ type: 'hue/saturation', master: hueChannel({ a: 256, c: -1 }) })).toBeUndefined();
+    expect(plan({ type: 'hue/saturation', master: hueChannel({ a: 256, d: 101 }) })).toBeUndefined();
+  });
+
+  it('skips neutral or invalid targeted settings', () => {
     expect(plan({ type: 'hue/saturation', master: hueChannel() })).toBeUndefined();
-    expect(plan({ type: 'hue/saturation', master: hueChannel({ a: 256, saturation: 50 }) })).toBeUndefined();
+    expect(plan({ type: 'hue/saturation', master: hueChannel({ a: 512, saturation: 50 }) })).toBeUndefined();
     expect(plan({ type: 'hue/saturation', master: hueChannel({ hue: Infinity }) })).toBeUndefined();
     expect(plan({ type: 'hue/saturation', reds: hueChannel({ ...RED_RANGE, saturation: -101 }) })).toBeUndefined();
     expect(plan({ type: 'hue/saturation', reds: hueChannel({ ...RED_RANGE, a: -1, saturation: -1 }) })).toBeUndefined();
     expect(plan({ type: 'hue/saturation', reds: hueChannel({ a: 0, b: 0, c: 0, d: 0, hue: 9 }) })).toBeUndefined();
+  });
+});
+
+describe('clipped PSD Invert and Exposure transfers', () => {
+  it('inverts all RGB channels and leaves coverage for the clipping stack', () => {
+    const invert = plan({ type: 'invert' })!;
+    const { output } = render(invert, [12, 234, 0, 123, 0, 0, 0, 0, 255, 128, 64, 255]);
+    expect(output).toEqual([243, 21, 255, 255, 0, 0, 0, 0, 0, 127, 191, 255]);
+    expect(plan({ type: 'invert' }, { clipping: false })).toBeUndefined();
+    expect(plan({ type: 'invert' }, { blendMode: 'overlay' })).toBeUndefined();
+  });
+
+  it('matches the measured positive offset and clips highlights to white', () => {
+    const exposure = plan({ type: 'exposure', exposure: 0, gamma: 1, offset: 0.1738000065088272 })!;
+    expect(render(exposure, [0, 76, 128, 128, 200, 255, 0, 255]).output).toEqual([115, 134, 167, 255, 225, 255, 115, 255]);
+  });
+
+  it('darkens a negative offset, clips shadows to black and accepts the offset endpoints', () => {
+    const negative = plan({ type: 'exposure', exposure: 0, gamma: 1, offset: -0.5 })!;
+    const positive = plan({ type: 'exposure', exposure: 0, gamma: 1, offset: 0.5 })!;
+    expect(render(negative, [76, 200, 255, 255]).output).toEqual([0, 84, 186, 255]);
+    expect(render(positive, [76, 200, 255, 255]).output).toEqual([197, 255, 255, 255]);
+  });
+
+  it('skips neutral offsets and offsets that quantize to identity', () => {
+    expect(plan({ type: 'exposure', exposure: 0, gamma: 1, offset: 0 })).toBeUndefined();
+    expect(plan({ type: 'exposure', exposure: 0, gamma: 1, offset: 1e-10 })).toBeUndefined();
+  });
+
+  it.each<Partial<ExposureAdjustment>>([
+    { exposure: 1 }, { exposure: NaN }, { exposure: undefined }, { gamma: 0.8 }, { gamma: Infinity }, { gamma: undefined },
+    { offset: 0.51 }, { offset: -0.51 }, { offset: NaN }, { offset: Infinity }, { offset: undefined },
+  ])('skips unsupported or malformed Exposure settings %#', settings => {
+    expect(plan({ type: 'exposure', exposure: 0, gamma: 1, offset: 0.2, ...settings })).toBeUndefined();
   });
 });
 
@@ -149,7 +221,7 @@ it('only plans normal clipped supported adjustments, and draws bounded layer-loc
   const source: AdjustmentLayer = { ...adjustment, red: [...adjustment.red] };
   expect(plan(source, { clipping: false })).toBeUndefined();
   expect(plan(source, { blendMode: 'overlay' })).toBeUndefined();
-  expect(plan({ type: 'invert' })).toBeUndefined();
+  expect(plan({ type: 'vibrance', vibrance: 50 })).toBeUndefined();
   const width = 1024;
   const height = 66;
   const { getImageData, putImageData } = render(plan(source)!, Array(width * height * 4).fill(0), width, height);

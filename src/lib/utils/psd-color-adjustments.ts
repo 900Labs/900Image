@@ -1,23 +1,49 @@
 import type {
-  CurvesAdjustment, CurvesAdjustmentChannel, HueSaturationAdjustment, HueSaturationAdjustmentChannel, Layer,
+  CurvesAdjustment, CurvesAdjustmentChannel, ExposureAdjustment, HueSaturationAdjustment, HueSaturationAdjustmentChannel, Layer,
 } from 'ag-psd';
 import { clamp } from './math';
 import { createPsdAdjustmentPlan, type PsdAdjustmentPlan, type PsdAdjustmentTransfer } from './psd-brightness';
 
 const HUE_CHANNELS = ['reds', 'yellows', 'greens', 'cyans', 'blues', 'magentas'] as const;
+const INVERT = Uint8Array.from({ length: 256 }, (_, value) => 255 - value);
 
 // Paint one direct, normal RGB clip. The importer admits the document bit
 // depth and controlling masks, and applies the base coverage to this paint.
 export function planPsdColorAdjustment(source: Layer): PsdAdjustmentPlan | undefined {
   if (!source.clipping || (source.blendMode ?? 'normal') !== 'normal') return;
   const adjustment = source.adjustment;
-  const transfer = adjustment?.type === 'curves' ? planCurves(adjustment)
-    : adjustment?.type === 'hue/saturation' ? planHueSaturation(adjustment) : undefined;
-  if (!transfer) return;
-  // Charge one pixel visit for the transfer and one for each possible hue range comparison.
-  const active = adjustment?.type === 'hue/saturation'
-    ? HUE_CHANNELS.filter(key => adjustment[key] && hasHueChange(adjustment[key])).length : 0;
-  return createPsdAdjustmentPlan(transfer, 1 + active);
+  let transfer: PsdAdjustmentTransfer | undefined;
+  let passes = 1;
+  switch (adjustment?.type) {
+    case 'curves': transfer = planCurves(adjustment); break;
+    case 'invert': transfer = applyLookup(INVERT); break;
+    case 'exposure': transfer = planExposure(adjustment); break;
+    case 'hue/saturation':
+      transfer = planHueSaturation(adjustment);
+      // Include one pass for each possible hue range comparison.
+      passes += HUE_CHANNELS.filter(key => adjustment[key] && hasHueChange(adjustment[key])).length;
+      break;
+  }
+  return transfer && createPsdAdjustmentPlan(transfer, passes);
+}
+
+function planExposure({ exposure, gamma, offset }: ExposureAdjustment): PsdAdjustmentTransfer | undefined {
+  if (exposure !== 0 || gamma !== 1 || offset === undefined || !Number.isFinite(offset) || offset === 0 || Math.abs(offset) > 0.5) return;
+  // The supported offset operates in linear light with exposure and gamma neutral.
+  const table = Uint8Array.from({ length: 256 }, (_, value) => {
+    const linear = clamp((value / 255) ** 2.2 + offset, 0, 1);
+    return Math.round(255 * linear ** (1 / 2.2));
+  });
+  if (table.every((value, input) => value === input)) return;
+  return applyLookup(table);
+}
+
+function applyLookup(table: Uint8Array): PsdAdjustmentTransfer {
+  return (pixels, i) => {
+    pixels[i] = table[pixels[i]];
+    pixels[i + 1] = table[pixels[i + 1]];
+    pixels[i + 2] = table[pixels[i + 2]];
+  };
 }
 
 function planCurves(adjustment: CurvesAdjustment): PsdAdjustmentTransfer | undefined {
@@ -89,13 +115,14 @@ interface HueRange {
   solidEnd: number;
   length: number;
   hue: number;
-  saturation: number;
+  saturationDelta: number;
   lightness: number;
 }
 
 function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTransfer | undefined {
   const master = adjustment.master;
   // The first word of the ag-psd master record contains the Colorize flag.
+  if (master?.a === 0x0100) return planColorize(master);
   if (master && (master.a !== 0 || !validHueChannel(master))) return;
   const ranges: HueRange[] = [];
   for (const key of HUE_CHANNELS) {
@@ -111,16 +138,17 @@ function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTr
     const start = wrapHue(a);
     if (length === 0 || length >= 360) return;
     const { hue, saturation, lightness } = channel;
+    const saturationDelta = saturationGain(saturation) - 1;
     const existing = ranges.find(range => range.start === start && range.fadeIn === fadeIn &&
       range.solidEnd === solidEnd && range.length === length);
     if (existing) {
       // Coincident ranges act as one band. Keep the first nonzero edit for
       // each slider in PSD channel order.
       existing.hue ||= hue;
-      existing.saturation ||= saturation;
+      existing.saturationDelta ||= saturationDelta;
       existing.lightness ||= lightness;
     } else {
-      ranges.push({ start, fadeIn, solidEnd, length, hue, saturation, lightness });
+      ranges.push({ start, fadeIn, solidEnd, length, hue, saturationDelta, lightness });
     }
   }
   if (ranges.length === 0 && (!master || !hasHueChange(master))) return;
@@ -128,7 +156,8 @@ function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTr
   const masterHue = master?.hue ?? 0;
   const masterSaturationGain = saturationGain(master?.saturation ?? 0);
   const masterLightness = master?.lightness ?? 0;
-  const lightnessStep = Math.round(Math.abs(masterLightness) * 255 / 100);
+  const saturationOnly = masterHue === 0 && masterLightness === 0 && ranges.every(range => range.hue === 0 && range.lightness === 0);
+  const lightnessStep = Math.floor(Math.abs(masterLightness) * 255 / 100);
   const lightnessGain = (255 - lightnessStep) / 255;
   const lightnessOffset = masterLightness > 0 ? lightnessStep : 0;
   return (pixels, i) => {
@@ -137,8 +166,8 @@ function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTr
     let b = pixels[i + 2];
     let hueShift = masterHue;
     let targetLightness = 0;
-    let saturationFloor = 0;
-    let saturationCeiling = 0;
+    let desaturation = 0;
+    let saturationBoost = 0;
     if (ranges.length) {
       const max = Math.max(r, g, b);
       const chroma = max - Math.min(r, g, b);
@@ -151,9 +180,11 @@ function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTr
             : offset <= range.solidEnd ? 1 : (range.length - offset) / (range.length - range.solidEnd);
           hueShift += weight * range.hue;
           targetLightness += weight * range.lightness;
-          const saturation = weight * range.saturation;
-          saturationFloor = Math.min(saturationFloor, saturation);
-          saturationCeiling = Math.max(saturationCeiling, saturation);
+          // A feather interpolates the chroma gain from neutral to the full
+          // adjustment. Interpolating the slider would weaken large boosts.
+          const change = weight * range.saturationDelta;
+          if (change < 0) desaturation = Math.min(desaturation, change);
+          else saturationBoost = saturationOnly ? Math.max(saturationBoost, change) : saturationBoost + change;
         }
         // A targeted lightness change fades to zero as the source approaches gray.
         targetLightness = clamp(targetLightness, -100, 100) * chroma / 200;
@@ -174,13 +205,43 @@ function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTr
       return;
     }
 
-    // Use the strongest increase and decrease independently where ranges overlap.
-    const targetedSaturationGain = saturationGain(saturationFloor + saturationCeiling);
+    // Saturation-only overlaps combine signed changes to the same source
+    // chroma. In particular, a full desaturation can still overlap a boost.
+    const targetedSaturationGain = saturationOnly ? 1 + saturationBoost + desaturation
+      : (1 + Math.min(127, saturationBoost)) * (1 + desaturation);
     const amplitude = Math.min(light, 255 - light, chroma * targetedSaturationGain * masterSaturationGain / 2);
     const hue = wrapHue(rgbHue(r, g, b, max, chroma) + hueShift) / 30;
     pixels[i] = hslChannel(hue, light, amplitude);
     pixels[i + 1] = hslChannel(hue + 8, light, amplitude);
     pixels[i + 2] = hslChannel(hue + 4, light, amplitude);
+  };
+}
+
+function planColorize(master: HueSaturationAdjustmentChannel): PsdAdjustmentTransfer | undefined {
+  // ag-psd exposes the Colorize-only hue, saturation and lightness as b/c/d.
+  if (!integerIn(master.b, -360, 360) || !integerIn(master.c, 0, 100) || !integerIn(master.d, -100, 100)) return;
+  const hue = Math.round(wrapHue(master.b) * 255 / 360) * 12 / 255;
+  const saturation = Math.floor(master.c * 255 / 100) / 255;
+  const step = Math.floor(Math.abs(master.d) * 255 / 100);
+  const gain = (255 - step) / 255;
+  const offset = master.d > 0 ? step : 0;
+  const colors = new Uint8Array(256 * 3);
+  for (let input = 0; input < 256; input++) {
+    const light = Math.round(input * gain + offset);
+    const amplitude = saturation * Math.min(light, 255 - light);
+    const i = input * 3;
+    colors[i] = hslChannel(hue, light, amplitude);
+    colors[i + 1] = hslChannel(hue + 8, light, amplitude);
+    colors[i + 2] = hslChannel(hue + 4, light, amplitude);
+  }
+  return (pixels, i) => {
+    const r = pixels[i];
+    const g = pixels[i + 1];
+    const b = pixels[i + 2];
+    const tone = Math.floor((Math.max(r, g, b) + Math.min(r, g, b)) / 2) * 3;
+    pixels[i] = colors[tone];
+    pixels[i + 1] = colors[tone + 1];
+    pixels[i + 2] = colors[tone + 2];
   };
 }
 

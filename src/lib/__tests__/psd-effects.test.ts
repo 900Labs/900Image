@@ -252,8 +252,9 @@ describe('PSD shadow and outside stroke', () => {
     expect(render(plan, 5, 5, Array(25).fill(255), mask, false).at(2, 2)[3]).toBe(0);
   });
 
-  it('uses the opaque vector contour for an isolated, unmasked gradient without reading its raster fill', () => {
+  it.each(['center', 'inside'] as const)('uses the opaque vector contour for an isolated gradient with a %s stroke', position => {
     const shape = gradientShape();
+    shape.effects = { stroke: [stroke({ position })] };
     const frame = bounds(5, 5, 5, 5);
     const [plan] = planPsdEffects(shape, frame, undefined, { width: 20, height: 20 });
     const [raster] = planPsdEffects(shape, frame);
@@ -275,14 +276,84 @@ describe('PSD shadow and outside stroke', () => {
       expect(scratchContext.getImageData).toHaveBeenCalledWith(0, 0, 3, 3);
       expect(getContext.mock.contexts[0]).toMatchObject({ width: 0, height: 0 });
       expect(result.sourceRead).not.toHaveBeenCalled();
-      expect(result.at(5, 7)[3]).toBe(128);
-      expect(result.at(9, 7)[3]).toBe(128);
+      expect(plan.clipToBase).toBeUndefined();
+      expect(result.at(5, 7)[3]).toBe(position === 'center' ? 128 : 0);
+      expect(result.at(9, 7)[3]).toBe(position === 'center' ? 128 : 0);
+      expect(result.at(6, 7)[3]).toBe(position === 'center' ? 128 : 255);
       expect(result.at(7, 7)[3]).toBe(0);
       expect(plan.transientBytes).toBe(raster.transientBytes + 4 * 3 * 3);
       expect(plan.workPixels).toBe(raster.workPixels + 2 * 3 * 3);
     } finally {
       getContext.mockRestore();
     }
+  });
+
+  it.each([1, 2, 3, 5, 7])('paints exactly %i inside pixels on a solid square', size => {
+    const frame = bounds(16, 16, 2, 5);
+    const [plan] = planPsdEffects({ effects: { stroke: [stroke({ position: 'inside', size: px(size) })] } }, frame);
+    expect(plan).toMatchObject({ ...frame, above: true, clipToBase: true });
+    const canvas = render(plan, 16, 16, Array(256).fill(255));
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        expect(canvas.at(x + frame.x, y + frame.y)[3]).toBe(Math.min(x, y, 15 - x, 15 - y) < size ? 255 : 0);
+      }
+    }
+  });
+
+  it('normalizes an inside stroke to raster coverage and leaves a masked hole untouched', () => {
+    const frame = bounds(5, 5);
+    const source: PsdLayer = { effects: { stroke: [stroke({ position: 'inside' })] } };
+    const [plan] = planPsdEffects(source, frame);
+    const mask = Array(25).fill(128);
+    mask[12] = 0;
+    const result = render(plan, 5, 5, Array(25).fill(128), mask);
+    expect(plan.clipToBase).toBe(true);
+    expect(result.at(2, 2)[3]).toBe(0);
+    expect(result.at(2, 3)[3]).toBe(255);
+    expect(result.at(2, 0)[3]).toBe(255);
+    expect(result.at(1, 1)[3]).toBeLessThan(255);
+
+    const [noFill] = planPsdEffects({ ...source, fillOpacity: 0 }, frame);
+    expect(noFill.above).toBe(true);
+    expect(noFill.clipToBase).toBeUndefined();
+    expect(render(noFill, 5, 5, Array(25).fill(128), mask, true, 0).at(2, 0)[3]).toBe(64);
+  });
+
+  it('preserves independent inside paint over a Multiply base', () => {
+    const [plan] = planPsdEffects({
+      blendMode: 'multiply', effects: { stroke: [stroke({ position: 'inside', blendMode: 'normal' })] },
+    }, { x: 0, y: 0, width: 8, height: 8 });
+    expect(plan.above).toBe(true);
+    expect(plan.clipToBase).toBeFalsy();
+    expect(plan.blendMode).toBe('normal');
+    const edge = render(plan, 8, 8, [128, ...Array(63).fill(255)]);
+    expect(edge.at(0, 0)[3]).toBe(0);
+    expect(edge.at(1, 0)[3]).toBe(255);
+  });
+
+  it('keeps mixed strokes ordered and leaves the shadow outside an inside stroke', () => {
+    const frame = bounds(2, 1);
+    const inset = stroke({ position: 'inside', size: px(3) });
+    const outset = stroke({ size: px(1), opacity: 0.6 });
+    const shadowAndInset = planPsdEffects({
+      effects: { stroke: [inset], dropShadow: [shadow({ angle: 180, distance: px(1) })] },
+    }, frame);
+    const [drop, inside] = shadowAndInset;
+    expect(shadowAndInset).toHaveLength(2);
+    expect(drop.suffix).toBe(' / Shadow');
+    expect(inside.clipToBase).toBe(true);
+    expect(render(drop, 2, 1, [255, 255]).at(2, 0)[3]).toBe(255);
+
+    const mixed = planPsdEffects({ effects: { stroke: [inset, outset] } }, frame);
+    expect(mixed.map(plan => [plan.above, plan.clipToBase, plan.opacity])).toEqual([
+      [undefined, undefined, 0.6], [true, true, 1],
+    ]);
+    const centers = planPsdEffects({
+      effects: { stroke: [inset, stroke({ position: 'center', opacity: 0.8 })] },
+    }, frame);
+    expect(centers.map(plan => [plan.above, plan.clipToBase, plan.opacity])).toEqual([
+      [true, undefined, 0.8], [true, undefined, 1],
+    ]);
   });
 
   it('keeps raster coverage for a competing style, raster mask, or misaligned contour', () => {
@@ -378,7 +449,7 @@ describe('PSD shadow and outside stroke', () => {
         shadow({ present: false }),
         shadow({ contour: { name: 'Curve', curve: [{ x: 0, y: 0 }, { x: 10, y: 50 }, { x: 255, y: 255 }] } }),
       ],
-      stroke: [stroke({ position: 'inside' }), stroke({ fillType: 'gradient' }), stroke({ size: { units: 'Points', value: 5 } })],
+      stroke: [stroke({ overprint: true }), stroke({ fillType: 'gradient' }), stroke({ size: { units: 'Points', value: 5 } })],
     } };
     expect(planPsdEffects(styles, bounds(10, 10))).toEqual([]);
     const normal = { effects: { dropShadow: [shadow()], stroke: [stroke()] } };

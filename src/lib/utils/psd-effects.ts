@@ -14,6 +14,8 @@ export interface PsdEffectPlan extends Rect {
   blendMode: BlendMode;
   /** Paint extends inside the base edge and sits above the base. */
   above?: true;
+  /** Color changes within the base coverage without adding coverage of its own. */
+  clipToBase?: true;
   /** Peak working bytes, excluding the existing base and retained effect canvas. */
   transientBytes: number;
   workPixels: number;
@@ -23,6 +25,8 @@ export interface PsdEffectPlan extends Rect {
 }
 
 interface StrokePlan extends PsdEffectPlan {
+  position: 'inside' | 'center' | 'outside';
+  field: Rect;
   radius: number;
   padding: number;
   antialias: boolean;
@@ -68,6 +72,9 @@ export function planPsdEffects(
   const strokes = styles.stroke ?? [];
   const scale = styles.scale ?? 1;
   if (!Number.isFinite(scale) || scale <= 0 || shadows.length + strokes.length > MAX_STYLES) return [];
+  const fill = source.fillOpacity ?? 1;
+  const canClipInside = fill === 1 && (source.blendMode ?? 'normal') === 'normal' &&
+    !strokes.some(stroke => stroke.position === 'center' && mayPaintStyle(stroke));
 
   const strokePlans: StrokePlan[] = [];
   let widestStroke: StrokePlan | undefined;
@@ -75,21 +82,23 @@ export function planPsdEffects(
     const effect = strokes[i];
     if (effect.enabled !== true || effect.present === false) continue;
     // Independent paint layers would apply the overall opacity twice where
-    // a centered stroke overlaps a visible fill or another style.
-    if (effect.position === 'center' && layerOpacity < 1 && (source.fillOpacity !== 0 || !onlyStroke(styles))) continue;
-    const contour = effect.position === 'center' ? planStrokeContour(source, bounds, documentBounds) : undefined;
-    const plan = planStroke(effect, bounds, scale, contour);
+    // a stroke above the base overlaps a visible fill or another style.
+    const above = effect.position === 'center' || effect.position === 'inside';
+    if (above && layerOpacity < 1 && (fill !== 0 || !onlyStroke(styles))) continue;
+    const contour = above ? planStrokeContour(source, bounds, documentBounds) : undefined;
+    const clipToBase = effect.position === 'inside' && canClipInside && !contour;
+    const plan = planStroke(effect, bounds, scale, contour, clipToBase);
     if (!plan) continue;
     strokePlans.push(plan);
-    if (!widestStroke || plan.radius > widestStroke.radius ||
-        (plan.radius === widestStroke.radius && plan.above && !widestStroke.above)) {
+    if (plan.position !== 'inside' && (!widestStroke || plan.radius > widestStroke.radius ||
+        (plan.radius === widestStroke.radius && plan.above && !widestStroke.above))) {
       widestStroke = plan;
     }
   }
   const shadowPlans: PsdEffectPlan[] = [];
   const extendsCanvas = !widestStroke && isUnboundedMaskedFill(source, bounds, documentBounds);
   // The effects panels list the frontmost instance first. Outside strokes
-  // sit above drop shadows. Centered strokes sit above the source pixels.
+  // sit above drop shadows. Inside and centered strokes sit above the source pixels.
   for (let i = shadows.length - 1; i >= 0; i--) {
     const effect = shadows[i];
     if (effect.enabled !== true || effect.present === false) continue;
@@ -242,7 +251,7 @@ function planShadow(
 
       // Photoshop also conceals this shadow beneath the outside stroke's
       // silhouette, even when the stroke itself is drawn at reduced opacity.
-      const strokeAlpha = knockout ? readStrokeAlpha(base, knockout).expanded : undefined;
+      const strokeAlpha = knockout ? spreadStroke(readStrokeAlpha(base, knockout), knockout) : undefined;
       writeEffect(ctx, width, height, paint.rgb, (x, y, index) => {
         const opacity = fx || fy ? sampleAlpha(alpha, width, height, x - fx, y - fy) : alpha[index];
         if (knockout && strokeAlpha) {
@@ -347,23 +356,26 @@ function samplePixel(alpha: Uint8Array, width: number, height: number, x: number
 }
 
 function planStroke(
-  effect: LayerEffectStroke, source: Rect, scale: number, contour?: PsdVectorPlan,
+  effect: LayerEffectStroke, source: Rect, scale: number, contour?: PsdVectorPlan, clipToBase = false,
 ): StrokePlan | undefined {
-  const centered = effect.position === 'center';
-  if ((!centered && effect.position !== 'outside') || effect.fillType !== 'color' || effect.overprint) return;
+  const { position } = effect;
+  if ((position !== 'inside' && position !== 'center' && position !== 'outside') ||
+      effect.fillType !== 'color' || effect.overprint) return;
+  const centered = position === 'center';
+  const inside = position === 'inside';
   const size = pixels(effect.size, scale);
   const radius = centered ? size / 2 : Math.round(size);
   if (!Number.isFinite(radius) || radius <= 0) return;
   const padding = Math.ceil(radius);
   const paint = readPaint(effect, 'normal');
   if (!paint) return;
-  const bounds = {
+  const field = {
     x: source.x - padding, y: source.y - padding,
     width: source.width + padding * 2, height: source.height + padding * 2,
   };
-  const { width, height } = bounds;
-  const area = width * height;
-  if (!isValidBounds(bounds)) return;
+  const output = inside ? source : field;
+  const area = field.width * field.height;
+  if (!isValidBounds(field)) return;
   const passes = centered ? 2 : 1;
   const hardWork = diskWork(radius, padding, false) * area;
   if (hardWork * passes > MAX_STROKE_WORK_PIXELS) return;
@@ -372,29 +384,34 @@ function planStroke(
   const diskPixels = antialias ? softWork : hardWork;
   const contourArea = contour ? contour.width * contour.height : 0;
   const plan: StrokePlan = {
-    ...bounds,
+    x: output.x, y: output.y, width: output.width, height: output.height,
+    position,
+    field,
     radius,
     padding,
     antialias,
-    ...(centered ? { above: true as const } : {}),
+    ...(position !== 'outside' ? { above: true as const } : {}),
+    ...(clipToBase ? { clipToBase: true as const } : {}),
     suffix: ' / Stroke',
     opacity: paint.opacity,
     blendMode: paint.blendMode,
-    transientBytes: strokeAlphaBytes(bounds) + (centered ? area : 0) + 4 * contourArea + 2 * STRIP_PIXELS * 4,
-    workPixels: diskPixels * passes + (centered ? 3 : 2) * area + 2 * contourArea,
+    transientBytes: strokeAlphaBytes(field) + (centered ? area : 0) + 4 * contourArea + 2 * STRIP_PIXELS * 4,
+    workPixels: diskPixels * passes + (position === 'outside' ? 2 : 3) * area + 2 * contourArea,
     spreadWorkPixels: diskPixels + 2 * area,
     draw(ctx, base) {
-      const { alpha, expanded } = readStrokeAlpha(base, plan, contour);
-      if (centered) {
-        // The contour band spans dilated coverage minus eroded coverage.
-        // Dilating the inverse alpha yields the complement of erosion.
-        for (let i = 0; i < alpha.length; i++) alpha[i] = 255 - alpha[i];
-        const inverse = new Uint8Array(area);
-        expandDisk(alpha, inverse, width, height, plan);
-        writeEffect(ctx, width, height, paint.rgb, (_x, _y, index) => expanded[index] + inverse[index] - 255);
+      const alpha = readStrokeAlpha(base, plan, contour);
+      if (inside) {
+        drawInsideStroke(ctx, alpha, plan, paint.rgb, !contour && !clipToBase && base.opacity > 0);
         return;
       }
-      writeEffect(ctx, width, height, paint.rgb, (_x, _y, index) => {
+      const expanded = spreadStroke(alpha, plan);
+      if (centered) {
+        // The contour band spans dilated coverage minus eroded coverage.
+        const inverse = erodeStroke(alpha, plan);
+        writeEffect(ctx, plan.width, plan.height, paint.rgb, (_x, _y, index) => expanded[index] + inverse[index] - 255);
+        return;
+      }
+      writeEffect(ctx, plan.width, plan.height, paint.rgb, (_x, _y, index) => {
         const baseAlpha = alpha[index];
         // The source is composited above the stroke. Fill the missing share
         // of coverage under partial edge pixels without dimming the stroke twice.
@@ -407,19 +424,48 @@ function planStroke(
   return plan;
 }
 
+function drawInsideStroke(
+  ctx: CanvasRenderingContext2D, alpha: Uint8Array, plan: StrokePlan, rgb: [number, number, number],
+  opaqueOnly: boolean,
+): void {
+  const inverse = erodeStroke(alpha, plan);
+  const { width, height, field, padding, clipToBase } = plan;
+  writeEffect(ctx, width, height, rgb, (x, y) => {
+    const index = (y + padding) * field.width + x + padding;
+    const coverage = 255 - alpha[index];
+    // A separate raster stroke over a visible fill cannot add color to
+    // partially covered pixels without also increasing their opacity.
+    if (coverage === 0 || (opaqueOnly && coverage !== 255)) return 0;
+    // Normalize to the covered share before the renderer applies clipping.
+    const band = inverse[index] - alpha[index];
+    return clipToBase ? band * 255 / coverage : band;
+  });
+}
+
+function erodeStroke(alpha: Uint8Array, plan: StrokePlan): Uint8Array {
+  // The spread of the inverted plane is the complement of erosion.
+  for (let i = 0; i < alpha.length; i++) alpha[i] = 255 - alpha[i];
+  return spreadStroke(alpha, plan);
+}
+
+function spreadStroke(alpha: Uint8Array, plan: StrokePlan): Uint8Array {
+  const expanded = new Uint8Array(alpha.length);
+  expandDisk(alpha, expanded, plan.field.width, plan.field.height, plan);
+  return expanded;
+}
+
 function strokeAlphaBytes({ width, height }: Rect): number {
   return 2 * width * height + 5 * width;
 }
 
 function readStrokeAlpha(base: Layer, plan: StrokePlan, contour?: PsdVectorPlan) {
-  const { width, height, padding } = plan;
+  const { field, padding } = plan;
+  const { width, height } = field;
   const alpha = new Uint8Array(width * height);
-  const expanded = new Uint8Array(width * height);
-  if (!contour || (base.maskEnabled && base.mask) || !readContourAlpha(contour, alpha, plan)) {
+  if (!contour || (base.maskEnabled && base.mask) || !readContourAlpha(contour, alpha, field)) {
     readBaseAlpha(base, alpha, width, height, padding, padding);
   }
-  expandDisk(alpha, expanded, width, height, plan);
-  return { alpha, expanded };
+  return alpha;
 }
 
 function readContourAlpha(contour: PsdVectorPlan, alpha: Uint8Array, target: Rect): boolean {
@@ -469,8 +515,8 @@ function expandDisk(
     const outer = diskFringe(radius, padding, dy, halfWidth, antialias);
     for (let dx = halfWidth + 1; dx <= outer; dx++) {
       const reach = radius + 1 - Math.hypot(dx, dy);
-      // Center alignment retains the fraction of a pixel along the edge,
-      // including half-covered straight edges for odd widths.
+      // Above-base strokes use fractional edge coverage. Center alignment
+      // retains half-covered straight edges for odd widths.
       fringe[dx] = Math.round((above ? reach : reach * reach) * 255);
     }
     for (let y = Math.max(0, -dy); y < Math.min(height, height - dy); y++) {

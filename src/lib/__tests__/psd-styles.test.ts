@@ -3,6 +3,8 @@ import * as psd from 'ag-psd';
 import { describe, expect, it, vi } from 'vitest';
 import { createLayer } from '../canvas/layer';
 import { LIMITS } from '../utils/limits';
+import * as renderer from '../canvas/renderer';
+import * as psdMasks from '../utils/psd-mask';
 import * as effects from '../utils/psd-effects';
 import { importPsdFromBuffer } from '../utils/psd-import';
 import { flatTextBackdrop } from '../utils/psd-text-backdrop';
@@ -38,6 +40,107 @@ function load(children: PsdLayer[]) {
 }
 
 describe('PSD style admission and placement', () => {
+  const base = () => ({ name: 'Base', imageData: white() });
+  const clip = () => ({ name: 'Clip', imageData: white(), clipping: true, opacity: 0.5 });
+  const isolated = (options: Partial<PsdLayer> = {}): PsdLayer => ({
+    name: 'Group', blendMode: 'normal', children: [base(), brighten({ clipping: false, ...options }), clip()],
+  });
+
+  it('keeps an isolated adjustment and its following clips on the same raster base', async () => {
+    const { layers } = await load([base(), isolated()]);
+    expect(layers).toMatchObject([
+      { name: 'Base' }, { name: 'Group/Base', clipped: false },
+      { name: 'Group/Brighten', clipped: true, visible: true },
+      { name: 'Group/Clip', clipped: true, visible: true },
+    ]);
+    expect(layers[3].opacity).toBeCloseTo(0.5);
+  });
+
+  it('never promotes orphan clips when isolated paint is unsafe or over budget', async () => {
+    const full = Array.from({ length: LIMITS.maxLayers - 2 }, base);
+    for (const group of [
+      [isolated({ mask: { imageData: white() } })], [isolated({ hidden: true })],
+      [isolated({ blendMode: 'multiply' })], [isolated(), ...full],
+    ]) {
+      const { layers } = await load(group);
+      expect(layers[1]).toMatchObject({ name: 'Group/Clip', visible: false, clipped: false });
+    }
+  });
+
+  function opaqueComposite() {
+    return vi.spyOn(renderer, 'renderComposite').mockImplementation((ctx, _layers, width, height) => {
+      const pixels = new ImageData(width, height);
+      pixels.data.fill(255);
+      vi.spyOn(ctx, 'getImageData').mockReturnValue(pixels);
+    });
+  }
+
+  it('renders only the preceding layers and inserts before foreground shadows', async () => {
+    const render = opaqueComposite();
+    try {
+      const { layers } = await load([base(), brighten({ clipping: false }), styled(), brighten({ clipping: false })]);
+      const first = ['Base', 'Brighten', 'Card / Shadow', 'Card / Stroke', 'Card'];
+      expect(layers.map(l => l.name)).toEqual([...first, 'Brighten']);
+      expect(render.mock.calls.map(call => call[1].map(l => l.name))).toEqual([['Base'], first]);
+    } finally {
+      render.mockRestore();
+    }
+  });
+
+  it('accounts for the previous full-size masked snapshot in the next rendering peak', async () => {
+    const render = opaqueComposite();
+    const original = LIMITS.maxDecodedDocumentBytes;
+    try {
+      // The originals use 16 bytes. Each snapshot uses 192 bytes per plane.
+      // Keep space for the first masked snapshot but not two more full scratch planes.
+      Object.defineProperty(LIMITS, 'maxDecodedDocumentBytes', { value: 6 * 1024 * 1024 + 900 });
+      const { layers } = await load([
+        base(), brighten({ clipping: false, mask: { imageData: white() } }), base(), brighten({ clipping: false }),
+      ]);
+      expect(layers.map(l => l.name)).toEqual(['Base', 'Brighten', 'Base']);
+      expect(render).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(LIMITS, 'maxDecodedDocumentBytes', { value: original });
+      render.mockRestore();
+    }
+  });
+
+  it('keeps external clips on the folder content and avoids uncertain document scopes', async () => {
+    const render = opaqueComposite();
+    try {
+      const folder: PsdLayer = { name: 'Folder', blendMode: 'pass through', children: [base(), brighten({ clipping: false })] };
+      const { layers } = await load([base(), folder, clip()]);
+      expect(layers).toMatchObject([
+        { name: 'Base' }, { name: 'Folder/Base' }, { name: 'Clip', clipped: true, visible: true },
+      ]);
+      await load([base(), { ...folder, opacity: 0.5 }, { ...folder, mask: { imageData: white() } }]);
+      expect(render).not.toHaveBeenCalled();
+    } finally {
+      render.mockRestore();
+    }
+  });
+
+  it('avoids nested balancing if any active group mask was skipped', async () => {
+    const original = psd.readPsd;
+    const read = vi.spyOn(psd, 'readPsd').mockImplementation((...args) => {
+      const parsed = original(...args);
+      const inner = parsed.children![0].children![1].children![0];
+      inner.rawData!.channels = inner.rawData!.channels.filter(c => c.id !== -2);
+      return parsed;
+    });
+    const nested = vi.spyOn(psdMasks, 'applyNestedGroupMask');
+    const mask = () => ({ imageData: white() });
+    try {
+      await load([{ mask: mask(), children: [base(), { mask: mask(), children: [
+        { mask: mask(), children: [base()] },
+      ] }] }]);
+      expect(nested).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+      nested.mockRestore();
+    }
+  });
+
   it('keeps the first adjustment before later clips and applies ancestor opacity to the base alone', async () => {
     const { layers } = await load([{ name: 'Group', opacity: 0.5, children: [
       { name: 'Base', imageData: white(), left: 3, top: 2, mask: { imageData: white() } },
@@ -93,6 +196,7 @@ describe('PSD style admission and placement', () => {
     const { layers } = await load([
       { name: 'Base', imageData: white() },
       brighten({ adjustment: { type: 'brightness/contrast', brightness: 0, contrast: 0 } }),
+      brighten({ adjustment: { type: 'exposure', exposure: 0, offset: 0, gamma: 1 } }),
       brighten({ adjustment: { type: 'curves', rgb: [{ input: 0, output: 0 }, { input: 255, output: 255 }] } }),
       brighten({ adjustment: { type: 'hue/saturation', master: {
         a: 0, b: 0, c: 0, d: 0, hue: 0, saturation: 0, lightness: 0,
