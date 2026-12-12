@@ -54,18 +54,42 @@ describe('image export', () => {
   it('encodes the selected layer when flattening is disabled and the composite when there is no selection', async () => {
     const layer = createLayer(2, 2);
     const output = new Blob([bytesToArrayBuffer(png.bytes)], { type: png.mimeType });
-    const encoded: HTMLCanvasElement[] = [];
+    const encoded: { canvas: HTMLCanvasElement; width: number; height: number }[] = [];
     vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, callback) {
-      encoded.push(this);
+      encoded.push({ canvas: this, width: this.width, height: this.height });
       callback(output);
     });
     const options = { ...exportOptions, format: 'png', flatten: false } as const;
 
     await expect(imageExport.exportImage([layer], 10, 8, { ...options, activeLayer: layer })).resolves.toBe(output);
-    expect(encoded[0]).toBe(layer.canvas);
+    expect(encoded[0].canvas).toBe(layer.canvas);
+    expect([layer.canvas.width, layer.canvas.height]).toEqual([2, 2]);
     await expect(imageExport.exportImage([layer], 10, 8, options)).resolves.toBe(output);
-    expect(encoded[1]).not.toBe(layer.canvas);
+    expect(encoded[1].canvas).not.toBe(layer.canvas);
     expect([encoded[1].width, encoded[1].height]).toEqual([10, 8]);
+    expect([encoded[1].canvas.width, encoded[1].canvas.height]).toEqual([0, 0]);
+  });
+
+  it('releases temporary export surfaces on encoder failure without clearing the active layer', async () => {
+    const layer = createLayer(4, 3);
+    let finish!: BlobCallback;
+    let encoded!: HTMLCanvasElement;
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, callback) {
+      encoded = this;
+      finish = callback;
+    });
+    const options = { ...exportOptions, format: 'png', activeLayer: layer } as const;
+    const pending = imageExport.exportImage([layer], 4, 3, { ...options, resizeWidth: 2, resizeHeight: 2 });
+    expect([encoded.width, encoded.height]).toEqual([2, 2]);
+    finish(null);
+    await expect(pending).rejects.toThrow('could not encode');
+    expect([encoded.width, encoded.height]).toEqual([0, 0]);
+
+    const direct = imageExport.exportImage([layer], 4, 3, { ...options, flatten: false });
+    expect(encoded).toBe(layer.canvas);
+    finish(null);
+    await expect(direct).rejects.toThrow('could not encode');
+    expect([layer.canvas.width, layer.canvas.height]).toEqual([4, 3]);
   });
 
   it('resizes the selected layer on a separate canvas before calling the encoder', async () => {

@@ -224,7 +224,7 @@
       touchHistory = null;
     }
     if (rollback && isSelectDragging) editor.setSelectionRect(touchSelection);
-    if (rollback && shapeSnapshot && shapeLayer && editor.activeLayer === shapeLayer) {
+    if (rollback && shapeSnapshot && shapeLayer && editor.layers.includes(shapeLayer)) {
       shapeLayer.ctx.putImageData(shapeSnapshot, 0, 0);
       shapeLayer.revision++;
       editor.triggerRender();
@@ -501,7 +501,11 @@
       lastBrushPos = canvasPos;
     }
 
-    if (isShapeDragging && shapeStart && editor.activeLayer) {
+    if (isShapeDragging && shapeStart) {
+      if (editor.activeLayer !== shapeLayer) {
+        resetGesture(true);
+        return;
+      }
       shapeCurrent = canvasPos;
       drawShapePreview();
     }
@@ -520,8 +524,9 @@
       if (!gestureBlocked && gradientDrag && editor.tool === 'gradient') {
         editor.commitGradient({ ...gradientDrag, end: getCanvasPos(getPointerPos(e)) });
       }
-      if (!gestureBlocked && shapeStart && shapeCurrent && editor.activeLayer) commitShape();
-      resetGesture(false);
+      const shapeLayerChanged = isShapeDragging && editor.activeLayer !== shapeLayer;
+      if (!gestureBlocked && !shapeLayerChanged && shapeStart && shapeCurrent) commitShape();
+      resetGesture(shapeLayerChanged);
       gestureBlocked = false;
     }
   }
@@ -621,8 +626,8 @@
   }
 
   function drawShapePreview() {
-    if (!editor.activeLayer || !shapeSnapshot || !shapeStart || !shapeCurrent) return;
-    const layer = editor.activeLayer;
+    const layer = shapeLayer;
+    if (!layer || !shapeSnapshot || !shapeStart || !shapeCurrent) return;
     layer.ctx.putImageData(shapeSnapshot, 0, 0);
     drawShape(layer.ctx, shapeStart, shapeCurrent, shiftKeyState);
     layer.revision++;
@@ -696,10 +701,8 @@
   }
 
   function commitShape() {
-    if (!editor.activeLayer || !shapeStart || !shapeCurrent) return;
-    if (shapeSnapshot) {
-      editor.activeLayer.ctx.putImageData(shapeSnapshot, 0, 0);
-    }
+    if (!shapeLayer || !shapeSnapshot || !shapeStart || !shapeCurrent) return;
+    shapeLayer.ctx.putImageData(shapeSnapshot, 0, 0);
     editor.commitShape(shapeStart, shapeCurrent, shiftKeyState);
   }
 

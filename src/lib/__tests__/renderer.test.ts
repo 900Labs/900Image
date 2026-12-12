@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { flattenToCanvas } from '../canvas/renderer';
 import { createLayer, duplicateLayer, addMask, removeMask, toggleMask } from '../canvas/layer';
 import type { Layer, AdjustmentValues } from '../types';
@@ -15,6 +15,20 @@ function makeAdjLayer(w: number, h: number, adj: Partial<AdjustmentValues> = {},
   layer.adjustmentValues = { ...zeroAdj, ...adj };
   return layer;
 }
+
+describe('layer storage', () => {
+  it('requests frequent readback for large layers at the 16 MiB boundary', () => {
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext');
+    try {
+      makeLayer(2048, 2047);
+      expect(getContext).toHaveBeenLastCalledWith('2d');
+      makeLayer(2048, 2048);
+      expect(getContext).toHaveBeenLastCalledWith('2d', { willReadFrequently: true });
+    } finally {
+      getContext.mockRestore();
+    }
+  });
+});
 
 describe('renderComposite', () => {
   it('renders without error for single layer', () => {
@@ -61,6 +75,21 @@ describe('renderComposite', () => {
     const l1 = makeLayer(4, 4, 'l1');
     addMask(l1);
     expect(() => flattenToCanvas([l1], 4, 4)).not.toThrow();
+  });
+
+  it('releases temporary mask and adjustment surfaces while keeping the result and source intact', () => {
+    const layer = makeLayer(4, 4);
+    addMask(layer);
+    const adjustment = makeAdjLayer(4, 4, { brightness: 50 });
+    const create = vi.spyOn(document, 'createElement');
+    try {
+      const output = flattenToCanvas([layer, adjustment], 4, 4);
+      const temporary = create.mock.results.map(call => call.value)
+        .filter(canvas => canvas instanceof HTMLCanvasElement && canvas !== output);
+      expect(temporary).toHaveLength(2);
+      for (const canvas of temporary) expect([canvas.width, canvas.height]).toEqual([0, 0]);
+      for (const canvas of [output, layer.canvas, layer.mask!]) expect([canvas.width, canvas.height]).toEqual([4, 4]);
+    } finally { create.mockRestore(); }
   });
 
   it('renders empty layer list without error', () => {

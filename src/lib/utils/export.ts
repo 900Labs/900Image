@@ -20,32 +20,38 @@ export async function exportImage(
   height: number,
   options: ExportOptions,
 ): Promise<Blob> {
-  let canvas: HTMLCanvasElement;
+  const active = options.flatten ? null : options.activeLayer;
+  if (active) validateCanvasSize(active.width, active.height, 'Active layer export');
+  else validateCanvasSize(width, height, 'Export');
 
-  if (options.flatten || !options.activeLayer) {
-    validateCanvasSize(width, height, 'Export');
-    canvas = flattenToCanvas(layers, width, height);
-  } else {
-    validateCanvasSize(options.activeLayer.width, options.activeLayer.height, 'Active layer export');
-    canvas = options.activeLayer.canvas;
-  }
-
-  if (options.resizeWidth !== null || options.resizeHeight !== null) {
-    if (!options.resizeWidth || !options.resizeHeight) {
+  const { resizeWidth, resizeHeight } = options;
+  if (resizeWidth !== null || resizeHeight !== null) {
+    if (!resizeWidth || !resizeHeight) {
       throw new UserFacingError('Export resize dimensions are invalid.');
     }
-    validateCanvasSize(options.resizeWidth, options.resizeHeight, 'Export resize');
-    const resized = document.createElement('canvas');
-    resized.width = options.resizeWidth;
-    resized.height = options.resizeHeight;
-    const ctx = resized.getContext('2d')!;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(canvas, 0, 0, options.resizeWidth, options.resizeHeight);
-    canvas = resized;
+    validateCanvasSize(resizeWidth, resizeHeight, 'Export resize');
   }
 
-  return encodeCanvas(canvas, options.format, options.quality);
+  const source = active?.canvas ?? flattenToCanvas(layers, width, height);
+  let resized: HTMLCanvasElement | undefined;
+  try {
+    if (resizeWidth && resizeHeight) {
+      resized = document.createElement('canvas');
+      resized.width = resizeWidth;
+      resized.height = resizeHeight;
+      const ctx = resized.getContext('2d')!;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(source, 0, 0, resizeWidth, resizeHeight);
+      if (!active) source.width = source.height = 0;
+    }
+
+    // Keep the encoder's input alive until toBlob finishes, even for asynchronous failures.
+    return await encodeCanvas(resized ?? source, options.format, options.quality);
+  } finally {
+    if (!active && source.width) source.width = source.height = 0;
+    if (resized) resized.width = resized.height = 0;
+  }
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {

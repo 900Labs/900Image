@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Keep layers inside hidden PSD groups hidden. Apply group opacity to each imported child and recover a separate raster mask when the primary mask has no pixels and no active vector mask is present.
+- Check PSD channel depth and editable mask sizes before allocating layers. Reduce memory pressure during Undo on large layers and release temporary rendering, export and replaced canvases.
+- Prevent a shape preview from entering Undo or Redo history or overwriting another layer when the selection changes during a drag.
+
 ### Security
-- Updated the offline build tools to use `glob` 14.0.9 and `minimatch` 11.0.12. This clears the four moderate npm audit findings recorded for RC2. The generated editor and service worker are unchanged.
+- Updated the offline build tools to use `glob` 14.0.9 and `minimatch` 11.0.12. This clears the four moderate npm audit findings recorded for RC2. That dependency update alone left the generated editor and service worker unchanged.
 
 ## [0.9.0-rc.2] - 2026-12-12
 

@@ -175,6 +175,8 @@ npx playwright install chromium
 npm run test:browser -- chromium
 npm run test:recovery -- chromium
 npm run test:layers -- chromium
+npm run test:psd -- chromium
+npm run test:large-image -- --size=smoke
 npm run test:adjustments -- chromium
 npm run test:history -- chromium
 npm run test:input -- chromium
@@ -182,7 +184,7 @@ npm run test:upgrade -- chromium
 npm run test:installed -- chromium
 ```
 
-See the [architecture guide](docs/architecture.md) for the document model, recovery rules, image processing and test coverage.
+See the [architecture guide](docs/architecture.md) for the document model, recovery rules, image processing and test coverage. The [large-image and PSD checks](docs/release/large-image-and-psd.md) include optional full-size runs and their memory limits.
 
 ## Usage
 

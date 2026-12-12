@@ -1,10 +1,10 @@
-import { writePsd, type Layer as PsdLayer, type Psd } from 'ag-psd';
+import { writePsd, type Layer as PsdLayer, type LayerRawData, type Psd } from 'ag-psd';
 import { describe, expect, it, vi } from 'vitest';
 import { LIMITS } from '../utils/limits';
 import { importPsdFromBuffer, importPsdFromFile, readPsdBlendMode, validatePsdStructure } from '../utils/psd-import';
 import { bytesToArrayBuffer, layeredPsdFile, minimalFlatPsd, RASTER_FIXTURES } from './binary-fixtures';
 
-function rasterLayer(index: number): PsdLayer {
+function rasterLayer(index: number, rawData: Partial<LayerRawData> = {}): PsdLayer {
   return {
     name: `Layer ${index}`,
     left: 0,
@@ -16,8 +16,15 @@ function rasterLayer(index: number): PsdLayer {
       bitsPerChannel: 8,
       channels: [],
       large: false,
+      ...rawData,
     },
   };
+}
+
+function opaquePixels(width: number, height: number): ImageData {
+  const image = new ImageData(width, height);
+  image.data.fill(255);
+  return image;
 }
 
 describe('PSD import admission', () => {
@@ -103,6 +110,86 @@ describe('PSD import admission', () => {
     expect([...strip].filter((_, index) => index % 4 === 3)).toEqual([48, 56, 64, 80, 88, 96]);
   });
 
+  it('preserves leaf order, document offsets and blend modes while inheriting nested group opacity and visibility', async () => {
+    const imageData = opaquePixels(2, 2);
+    const fixture = writePsd({ width: 8, height: 8, children: [
+      { name: 'Base', imageData },
+      { name: 'Outer', opacity: 128 / 255, children: [
+        { name: 'Offset', left: -1, top: 3, blendMode: 'multiply', opacity: 192 / 255, imageData },
+        { name: 'Inner', opacity: 64 / 255, children: [
+          { name: 'Nested', left: 3, top: -1, blendMode: 'screen', opacity: 160 / 255, imageData },
+        ] },
+        { name: 'Hidden', hidden: true, children: [{ name: 'Hidden child', imageData }] },
+        { name: 'Zero opacity', opacity: 0, children: [{ name: 'Clear child', imageData }] },
+      ] },
+      { name: 'Top', imageData },
+    ] });
+
+    const { layers } = await importPsdFromBuffer(fixture);
+
+    expect(layers).toMatchObject([
+      { name: 'Base', opacity: 1, visible: true },
+      { name: 'Outer/Offset', x: -1, y: 3, blendMode: 'multiply', opacity: (128 / 255) * (192 / 255), visible: true },
+      { name: 'Outer/Inner/Nested', x: 3, y: -1, blendMode: 'screen', opacity: (128 / 255) * (64 / 255) * (160 / 255), visible: true },
+      { name: 'Outer/Hidden/Hidden child', opacity: 128 / 255, visible: false },
+      { name: 'Outer/Zero opacity/Clear child', opacity: 0, visible: true },
+      { name: 'Top', opacity: 1, visible: true },
+    ]);
+  });
+
+  it('imports a single real raster mask at its document offset when the regular mask has no pixels', async () => {
+    const mask = opaquePixels(2, 2);
+    mask.data.set([0, 0, 0, 255, 96, 96, 96, 255]);
+    const fixture = writePsd({ width: 8, height: 8, children: [{
+      name: 'Masked', left: 2, top: 3, imageData: opaquePixels(3, 3),
+      realMask: { left: 3, top: 4, imageData: mask },
+    }] });
+
+    const { layers: [layer] } = await importPsdFromBuffer(fixture);
+
+    expect(layer).toMatchObject({ name: 'Masked', x: 2, y: 3, maskEnabled: true });
+    expect(layer.mask).toMatchObject({ width: 3, height: 3 });
+    const localMaskPixels = layer.maskCtx!.getImageData(1, 1, 2, 2).data;
+    expect([...localMaskPixels].filter((_, index) => index % 4 === 3)).toEqual([0, 96, 255, 255]);
+  });
+
+  it('uses the regular raster mask when both mask channels contain pixels', async () => {
+    const mask = opaquePixels(2, 2);
+    mask.data.set([64, 64, 64, 255]);
+    const fixture = writePsd({ width: 4, height: 4, children: [{
+      name: 'Masked', imageData: opaquePixels(2, 2),
+      mask: { imageData: mask, disabled: true },
+      realMask: { imageData: opaquePixels(2, 2) },
+    }] });
+
+    const { layers: [layer] } = await importPsdFromBuffer(fixture);
+
+    expect(layer.maskEnabled).toBe(false);
+    const localMaskPixels = layer.maskCtx!.getImageData(0, 0, 2, 2).data;
+    expect([...localMaskPixels].filter((_, index) => index % 4 === 3)).toEqual([64, 255, 255, 255]);
+  });
+
+  it('does not use a partial raster component as a combined vector mask', async () => {
+    const fixture = writePsd({ width: 4, height: 4, children: [{
+      name: 'Vector masked', imageData: opaquePixels(2, 2), vectorMask: { paths: [] },
+      realMask: { imageData: opaquePixels(2, 2) },
+    }] });
+
+    const { layers: [layer] } = await importPsdFromBuffer(fixture);
+
+    expect(layer).toMatchObject({ mask: null, maskEnabled: false });
+  });
+
+  it('uses the real raster mask when the vector mask is explicitly disabled', async () => {
+    const fixture = writePsd({ width: 4, height: 4, children: [{
+      name: 'Raster only', imageData: opaquePixels(2, 2), vectorMask: { paths: [], disable: true },
+      realMask: { imageData: opaquePixels(2, 2) },
+    }] });
+    const { layers: [layer] } = await importPsdFromBuffer(fixture);
+    expect(layer.maskEnabled).toBe(true);
+    expect(layer.mask).toMatchObject({ width: 2, height: 2 });
+  });
+
   it('allows supported blend modes', () => {
     expect(readPsdBlendMode('multiply')).toBe('multiply');
     expect(readPsdBlendMode('screen')).toBe('screen');
@@ -147,24 +234,76 @@ describe('PSD import admission', () => {
     expect(() => validatePsdStructure(psd)).toThrow(/decoded image memory/);
   });
 
-  it('counts the layer-sized retained mask even when the PSD mask bounds are small', () => {
-    const children = Array.from({ length: 4 }, (_, index) => rasterLayer(index));
-    const psd = {
-      width: 4_000,
-      height: 4_000,
-      children: [{ ...children[0], mask: { left: 0, top: 0, right: 1, bottom: 1 } }, ...children.slice(1)],
-    } as unknown as Psd;
+  it.each([['mask', -2], ['realMask', -3]] as const)('accepts metadata-only %s bounds without matching channel data', (field, id) => {
+    const mask = { left: 0, top: 0, right: 4_000, bottom: 4_000 };
+    for (const channels of [[], [{ id, compression: 0, data: undefined }], [{ id: 0, compression: 0, data: Uint8Array.of(255) }]] satisfies LayerRawData['channels'][]) {
+      const children = Array.from({ length: 4 }, (_, index) => rasterLayer(index));
+      children[0] = { ...rasterLayer(0, { channels }), [field]: mask };
+      expect(() => validatePsdStructure({ width: 4_000, height: 4_000, children })).not.toThrow();
+    }
+  });
 
-    expect(() => validatePsdStructure(psd)).toThrow(/decoded image memory/);
+  it.each([['mask', -2], ['realMask', -3]] as const)('counts the layer-sized retained %s when its small channel has pixels', (field, id) => {
+    const children = Array.from({ length: 4 }, (_, index) => rasterLayer(index));
+    children[0] = {
+      ...rasterLayer(0, { channels: [{ id, compression: 0, data: Uint8Array.of(255) }] }),
+      [field]: { left: 0, top: 0, right: 1, bottom: 1 },
+    };
+
+    expect(() => validatePsdStructure({ width: 4_000, height: 4_000, children })).toThrow(/decoded image memory/);
   });
 
   it('charges a real PSD mask to the decoded-memory budget', () => {
     const children = Array.from({ length: 4 }, (_, index) => rasterLayer(index));
-    children[3].realMask = { left: 0, top: 0, right: 4_000, bottom: 4_000 };
+    children[3] = {
+      ...rasterLayer(3, { channels: [{ id: -3, compression: 0, data: Uint8Array.of(255) }] }),
+      realMask: { left: 0, top: 0, right: 4_000, bottom: 4_000 },
+    };
 
     expect(() => validatePsdStructure({ width: 4_000, height: 4_000, children }))
       .toThrow(/^PSD real mask "Layer 3" needs too much decoded image memory/);
   });
+
+  it('budgets only the selected raster channel for a dual-mask 32-bit layer', () => {
+    const mask = { left: 0, top: 0, right: 2_500, bottom: 1_000 };
+    const layer: PsdLayer = {
+      ...rasterLayer(0, { bitsPerChannel: 32, channels: [
+        { id: -2, compression: 0, data: Uint8Array.of(255) },
+        { id: -3, compression: 0, data: Uint8Array.of(255) },
+      ] }),
+      right: 3_000, bottom: 2_000, mask, realMask: mask,
+    };
+    const base = { ...rasterLayer(1, { bitsPerChannel: 32 }), right: 3_000, bottom: 2_000 };
+    const document = { width: 3_000, height: 2_000, children: [base, layer] };
+    // Two 96 MB source buffers and one 40 MB mask fit. Counting the unused mask would exceed 256 MiB.
+    expect(() => validatePsdStructure(document)).not.toThrow();
+    layer.mask = { ...mask, bottom: 2_000 };
+    expect(() => validatePsdStructure(document)).toThrow(/decoded image memory/);
+  });
+
+  it.each([
+    ['16-bit RGB', { bitsPerChannel: 16, colorMode: 3 }, 2],
+    ['32-bit RGB', { bitsPerChannel: 32, colorMode: 3 }, 1],
+    ['8-bit CMYK', { bitsPerChannel: 8, colorMode: 4 }, 3],
+  ] as const)('accounts for %s decoded layer buffers before allocating pixels', (_format, rawData, allowed) => {
+    const children = Array.from({ length: allowed }, (_, index) => rasterLayer(index, rawData));
+
+    expect(() => validatePsdStructure({ width: 4_000, height: 4_000, children })).not.toThrow();
+    children.push(rasterLayer(allowed, rawData));
+    expect(() => validatePsdStructure({ width: 4_000, height: 4_000, children })).toThrow(/decoded image memory/);
+  });
+
+  it.each([['mask', -2, 16, 2, 2_048], ['realMask', -3, 32, 1, 1_024]] as const)(
+    'accounts for the larger decoded %s buffer at %i / %i-bit', (field, id, bitsPerChannel, count, maskSize) => {
+      const children = Array.from({ length: count }, (_, index) => rasterLayer(index, { bitsPerChannel }));
+      // Only preflight is exercised. This sample marks a channel with data without allocating a full-size raster.
+      children[0] = {
+        ...rasterLayer(0, { bitsPerChannel, channels: [{ id, compression: 0, data: Uint8Array.of(255) }] }),
+        [field]: { left: 0, top: 0, right: maskSize, bottom: maskSize },
+      };
+      expect(() => validatePsdStructure({ width: 4_000, height: 4_000, children })).toThrow(/decoded image memory/);
+    },
+  );
 
   it('rejects excessive group nesting before bitmap decode', () => {
     let child: unknown = rasterLayer(0);

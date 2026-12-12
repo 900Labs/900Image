@@ -12,6 +12,7 @@ function drawLayerWithMask(ctx: CanvasRenderingContext2D | OffscreenCanvasRender
     tmpCtx.globalCompositeOperation = 'destination-in';
     tmpCtx.drawImage(layer.mask, 0, 0);
     ctx.drawImage(tmp, layer.x, layer.y);
+    tmp.width = tmp.height = 0;
   } else {
     ctx.drawImage(layer.canvas, layer.x, layer.y);
   }
@@ -91,6 +92,7 @@ export function renderComposite(
       ctx.save();
       ctx.globalAlpha = layer.opacity;
       ctx.drawImage(tmpCanvas, 0, 0);
+      tmpCanvas.width = tmpCanvas.height = 0;
       ctx.restore();
 
       i++;

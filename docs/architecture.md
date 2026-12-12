@@ -29,7 +29,9 @@ Keep components focused on controls and input handling. Put document mutations, 
 
 The editor store is the document mutation boundary. Add a store operation when a new UI action changes pixels or layer metadata. Preserve the existing sequence for undoable edits by capturing history before mutation, applying the edit, updating thumbnails or revision state where needed, and requesting a render.
 
-History snapshots include pixel data, masks, layer metadata, active layer, and canvas dimensions. Brush and pointer gestures use a shared gesture snapshot so one stroke forms one undo step. Keep pre-capture size checks intact. History is capped at 50 steps and 256 MiB across retained snapshots in `src/lib/utils/limits.ts` and `editor.svelte.ts`.
+History snapshots include pixel data, masks, layer metadata, active layer, and canvas dimensions. Brush and pointer gestures use a shared gesture snapshot so one stroke forms one undo step. Keep pre-capture size checks intact. Undo and redo stacks each have limits of 50 steps and 256 MiB in `src/lib/utils/limits.ts` and `editor.svelte.ts`.
+
+The editor requests `willReadFrequently` on editable layers of at least 4,194,304 pixels (16 MiB of RGBA) because snapshots read the entire layer. A successful full replacement releases the outgoing layer and mask canvases. Undo and Redo recreate them from independent pixel data. Never release a canvas still shared with the new stack.
 
 ## Saving and recovery
 
@@ -60,11 +62,17 @@ For new allocations, validate dimensions before creating canvases and count the 
 
 Raster imports check file type, size, and signature before browser decode, then check decoded dimensions. PSD parsing is loaded dynamically. The importer reads raw channel data, checks structure and cumulative layer and mask costs before conversion, then releases parser canvases as layers are copied. Project files accept embedded PNG data, validate its dimensions against project metadata, and reject external image URLs.
 
+PSD import checks two separate 256 MiB totals. The first estimates decoded buffers at 4 bytes per pixel for 8-bit RGBA, 5 for 8-bit CMYK and 8 or 16 for 16-bit or 32-bit channels. The second counts editable RGBA canvases including each retained mask at the full size of its layer. Actual browser memory also includes temporary copies, history and the display. The importer prefers a primary raster mask with pixels and can use the separate real mask when there is no active vector mask. Both checks use the same mask choice as the decoder.
+
+The layer stack is flat. Each imported leaf carries its ancestor names, visibility and multiplied opacity. See the [user guide](user-guide.md) for differences from isolated group compositing.
+
 ## Outputs and background work
 
 Single-image export, batch processing, and PSD or project loading live in `src/lib/utils/`. Single and batch raster outputs share `src/lib/utils/canvas-encoder.ts`. Keep its MIME and signature verification before assigning a download extension. Browsers can silently substitute PNG for WebP. The UI probes encoder support and disables WebP when the browser cannot produce valid WebP data.
 
-Blur and sharpen use `src/lib/filters/filter-worker.ts` at 512 × 512 pixels or larger. The worker transfers the pixel buffer. The editor checks whether the active document state still matches before applying the returned pixels. Preserve the synchronous path for small images and the fallback when the worker cannot start.
+The renderer releases temporary mask and adjustment canvases after drawing. Single-image export releases temporary composites and resized canvases once their consumers finish, including on encoding errors. The active layer stays available for editing.
+
+Blur and sharpen use `src/lib/filters/filter-worker.ts` at 262,144 pixels or more. The worker transfers the pixel buffer. The editor checks whether the active document state still matches before applying the returned pixels. Preserve the synchronous path for small images and the fallback when the worker cannot start. The [large-image and PSD checks](release/large-image-and-psd.md) verify a completed transfer and compare decoded output across both paths.
 
 ## Tests and CI
 
