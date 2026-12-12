@@ -10,7 +10,7 @@ Install the locked dependencies and build once. The scripts serve the build on l
 npm ci --strict-peer-deps --engine-strict
 npm run build
 npx playwright install chromium firefox webkit
-npm run test:large-image -- --size=smoke
+npm run test:large-image -- --size=smoke --sessions
 npm run test:psd -- chromium firefox webkit
 ```
 
@@ -18,6 +18,7 @@ CI checks the 512 × 512 worker threshold in Chromium. Chromium, Firefox, WebKit
 
 ```bash
 npm run test:large-image -- --size=full
+npm run test:large-image -- --size=full --sessions
 npm run test:psd -- --large chromium firefox webkit
 ```
 
@@ -28,11 +29,57 @@ For phase measurements, add `--memory` to a single-mode JPEG run in a dedicated 
 ## What the tests establish
 
 - **JPEG editing.** A repeatable 4000 × 4000 image combines gradients and fine texture. Sharpen must return a completed 64,000,000-byte worker buffer. A second run disables workers. Both must change the image and produce identical decoded PNG pixels. Undo must restore the original pixels. Reopening the downloaded project and restoring the IndexedDB copy must each return the filtered pixels. The test advances the page clock by 31 seconds and waits for a committed record before reloading.
+- **Repeated recovery.** With `--sessions`, a second tab opens the original JPEG and saves a second checkpoint. After closing that tab, the first editor alternates between the original and sharpened copies four times without reloading. Each new PNG must match the corresponding verified download byte for byte. The script hashes these repeat downloads as streams to avoid decoding another large image in the editor.
+- **Two tabs editing one copy.** The separate `npm run test:recovery -- chromium` test opens a shared 7 × 7 checkpoint twice. One tab inverts the image and the other converts it to grayscale. It checks both stored pixels and edits whichever tab received the new key. The other copy must keep its pixel and timestamp.
 - **PSD import.** A 4000 × 3990 version of the same small reference artwork contains six raster layers, nested groups, a hidden ancestor, Multiply blending, negative offsets and four mask cases. The test checks layer order, effective opacity, visibility, mask alpha and selected composite colors. It compares all decoded pixels after project reload, rejection of a too-deep PSD and Undo of an unsaved rename. Verification runs in a separate tab after the editor closes and hashes the PNG in strips.
 
 ## Measurements on 12 December 2026
 
-The development build had service worker SHA-256 prefix `d4b565e9c0ce`. Each attempt used a fresh Linux ARM64 Playwright 1.62.0 container with two CPUs, no external network, 256 MiB of shared memory and no swap. Installed Chrome on macOS also passed the full JPEG workflow without a container cap.
+### Full-size export
+
+We compared the same 16 MP JPEG on the previous build (`6523081e`, service worker `d4b565e9c0ce`) and the development build (`afae6b157eb3`). Each build passed three Chromium worker runs and three fallback runs at 1536 MiB. All twelve restored the same filtered pixels. Each attempt used a fresh Linux ARM64 Playwright 1.62.0 container with two CPUs, no external network, 256 MiB of shared memory and no swap.
+
+The application now encodes a single plain full-size raster directly. This avoids creating a 4000 × 4000 intermediate canvas with 64,000,000 bytes of RGBA pixels. The browser can still allocate memory for encoding. Resized documents still use the compositor because direct resampling changed translucent pixels in WebKit. A separate layered export test compares decoded PNG and JPEG pixels with and without the intermediate canvas and checks all 256 PNG alpha values.
+
+The table shows median sampled peak anonymous memory in MiB across the six runs per build, with the range in parentheses. Each export phase starts before the export dialog opens and ends after the download. PNG verification runs in a separate phase.
+
+| Export | Previous build | Development build |
+| --- | ---: | ---: |
+| Original | 433 (428–436) | 388 (386–412) |
+| Sharpened | 607 (569–675) | 579 (531–591) |
+| After Undo | 565 (562–797) | 635 (516–738) |
+| After manual Load | 779 (645–819) | 759 (566–776) |
+| After Restore | 712 (659–1,011) | 843 (644–929) |
+
+The first export used less memory in every measured run. Later exports varied in both directions. The highest whole-run peaks were similar at 1,498,357,760 and 1,497,972,736 bytes respectively. These measurements include data retained from earlier steps and cannot show how much memory the encoder alone used.
+
+### Two large recovery copies
+
+The first ten `--sessions` attempts used `afae6b157eb3` at 1536 MiB. Nine passed. In one fallback run, the browser crashed while waiting for the second tab to save. The kernel reported two out-of-memory kills. Immediately before opening that tab, the test had created a full-size canvas to verify the first restored PNG.
+
+The revised test compares the first restored PNG to its previously decoded reference using a streaming SHA-256 hash. This keeps the verifier from allocating a second full image in the reopened editor. The application, inputs, memory cap and nine exports per attempt stayed the same.
+
+All ten repeats passed, five worker and five fallback. Across the 40 same-page restores every PNG matched. All ten reached the total memory cap of 1,610,612,736 bytes, including file cache, with no out-of-memory events. The earlier failure remains relevant. Changing how the test verifies the download does not establish a safe memory margin for the app. Installed Chrome 158 on macOS also passed both modes without a container cap.
+
+Three runs per mode used `--memory`. The table shows the second tab's peak and the four Restore peaks across those six runs.
+
+| Step | Median sampled peak in MiB | Range in MiB |
+| --- | ---: | ---: |
+| Second tab opens and saves | 1,126 | 1,043–1,282 |
+| First repeated Restore | 827 | 741–1,131 |
+| Second repeated Restore | 910 | 847–1,080 |
+| Third repeated Restore | 1,129 | 981–1,320 |
+| Fourth repeated Restore | 1,155 | 1,034–1,180 |
+
+Each Restore sample starts after choosing a copy and ends when the recovery dialog closes. Measurements include the browser, editor history and test processes. They cannot establish how much each contributed.
+
+### Layered PSD regression check
+
+The same build passed the 15.96 MP PSD workflow in Chromium at 2048 MiB and in Firefox and WebKit at 2560 MiB. The kernel reported no out-of-memory events. Peaks were 1,515,237,376 bytes for Chromium, 1,706,180,608 for Firefox and 2,072,510,464 and 2,243,022,848 for the two WebKit runs. Each run included an export after Undo.
+
+## Earlier recovery measurements on 12 December 2026
+
+The earlier development build had service worker SHA-256 prefix `d4b565e9c0ce`. Each attempt used a fresh Linux ARM64 Playwright 1.62.0 container with two CPUs, no external network, 256 MiB of shared memory and no swap. Installed Chrome on macOS also passed the full JPEG workflow without a container cap.
 
 | Input and browser | Memory cap | Highest peak in bytes | Outcome |
 | --- | ---: | ---: | --- |

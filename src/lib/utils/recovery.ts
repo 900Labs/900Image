@@ -1,6 +1,6 @@
 import { uuid } from './math';
 import type { ProjectFile } from './project';
-import { saveAutosave, type AutosaveEntry } from './storage';
+import { writeAutosave, type AutosaveEntry } from './storage';
 
 interface DocumentSource {
   readonly documentVersion: number;
@@ -59,12 +59,12 @@ export class RecoverySession {
     const project = await snapshot;
     if (!project) return true;
     if (slot.savedAt !== undefined) project.savedAt = Math.max(project.savedAt, slot.savedAt + 1);
-    if (!await saveAutosave(project, slot.key, slot.savedAt)) {
-      if (slot.savedAt === undefined) return false;
-      // Two windows may have restored the same draft. A failed compare must
-      // never turn into an unconditional overwrite of the shared copy.
+    const result = await writeAutosave(project, slot.key, slot.savedAt);
+    if (result === 'failed') return false;
+    if (result === 'stale') {
+      // Another window changed the draft. Keep both versions under separate keys.
       const fork = 'autosave:' + uuid();
-      if (!await saveAutosave(project, fork)) return false;
+      if (await writeAutosave(project, fork) !== 'written') return false;
       slot.key = fork;
     }
     slot.version = version;

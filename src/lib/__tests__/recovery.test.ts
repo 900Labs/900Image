@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RecoverySession } from '../utils/recovery';
-import { saveAutosave } from '../utils/storage';
+import { writeAutosave, type AutosaveWriteResult } from '../utils/storage';
 import type { ProjectFile } from '../utils/project';
 
-vi.mock('../utils/storage', () => ({ saveAutosave: vi.fn() }));
+vi.mock('../utils/storage', () => ({ writeAutosave: vi.fn() }));
 
 const stored = { key: 'autosave:original', savedAt: 12, canvasWidth: 3, canvasHeight: 4, layerCount: 1 };
 
@@ -22,7 +22,7 @@ afterEach(() => vi.resetAllMocks());
 
 describe('recovery session ownership', () => {
   it('creates independent keys and skips unchanged, empty and provisional states', async () => {
-    const save = vi.mocked(saveAutosave).mockResolvedValue(true);
+    const save = vi.mocked(writeAutosave).mockResolvedValue('written');
     const session = new RecoverySession();
     const source = documentSource();
     source.isDocumentEditPending = true;
@@ -44,8 +44,8 @@ describe('recovery session ownership', () => {
   });
 
   it('serializes overlapping writes, coalesces a repeated edit and handles clock rollback', async () => {
-    let finish!: (ok: boolean) => void;
-    const save = vi.mocked(saveAutosave).mockResolvedValue(true)
+    let finish!: (result: AutosaveWriteResult) => void;
+    const save = vi.mocked(writeAutosave).mockResolvedValue('written')
       .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const session = new RecoverySession();
     const source = documentSource();
@@ -55,14 +55,14 @@ describe('recovery session ownership', () => {
     const second = session.checkpoint(source);
     const third = session.checkpoint(source);
     expect(source.recoverySnapshot).toHaveBeenCalledOnce();
-    finish(true);
+    finish('written');
     await expect(Promise.all([first, second, third])).resolves.toEqual([true, true, true]);
     expect(save).toHaveBeenCalledTimes(2);
     expect(save.mock.calls[1]).toEqual([{ ...project(), savedAt: 11 }, save.mock.calls[0][1], 10]);
   });
 
   it('forks a stale restored copy without overwriting the newer record', async () => {
-    const save = vi.mocked(saveAutosave).mockResolvedValue(true).mockResolvedValueOnce(false);
+    const save = vi.mocked(writeAutosave).mockResolvedValue('written').mockResolvedValueOnce('stale');
     const session = new RecoverySession();
     const source = documentSource();
     session.resume(source, stored);
@@ -79,7 +79,7 @@ describe('recovery session ownership', () => {
   });
 
   it('retains the legacy key and respects a selected discard until another edit', async () => {
-    const save = vi.mocked(saveAutosave).mockResolvedValue(true);
+    const save = vi.mocked(writeAutosave).mockResolvedValue('written');
     const session = new RecoverySession();
     const source = documentSource();
     session.resume(source, { ...stored, key: 'autosave' });
@@ -96,7 +96,7 @@ describe('recovery session ownership', () => {
   });
 
   it('retries failed encoding and storage without advancing the saved version', async () => {
-    const save = vi.mocked(saveAutosave).mockResolvedValue(true).mockResolvedValueOnce(false);
+    const save = vi.mocked(writeAutosave).mockResolvedValue('written').mockResolvedValueOnce('failed');
     const session = new RecoverySession();
     const source = documentSource();
     source.recoverySnapshot.mockRejectedValueOnce(new Error('encoding'));
@@ -106,8 +106,12 @@ describe('recovery session ownership', () => {
     expect(save).toHaveBeenCalledTimes(2);
     session.resume(source, stored);
     source.changeVersion++;
-    save.mockResolvedValue(false);
+    save.mockResolvedValueOnce('failed');
     await expect(session.checkpoint(source)).resolves.toBe(false);
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(save.mock.calls[2]).toEqual([{ ...project(), savedAt: 13 }, stored.key, 12]);
+    await expect(session.checkpoint(source)).resolves.toBe(true);
     expect(save).toHaveBeenCalledTimes(4);
+    expect(save.mock.calls[3]).toEqual(save.mock.calls[2]);
   });
 });

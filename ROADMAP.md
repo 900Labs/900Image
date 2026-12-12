@@ -16,7 +16,7 @@
 
 ## Next in order
 
-1. Extend the [16 MP recovery checks](docs/release/large-image-and-psd.md) to multiple large recovery copies and repeated restores in one session. Check memory peaks and verify that each tab preserves its own edits. Collect RC2 feedback on project compatibility, layered PSD import and offline recovery. Reproduce reported regressions and repeat the [dependency checks](RELEASE_CHECKLIST.md#required-local-checks) when the offline build tools change.
+1. Reduce peak memory when switching between [two 16 MP recovery copies](docs/release/large-image-and-psd.md). Measure the recovery chooser, layer decoding and export separately. Keep checking both tabs’ saved edits. Collect RC2 feedback on project compatibility, layered PSD import and offline recovery. Reproduce reported regressions and repeat the [dependency checks](RELEASE_CHECKLIST.md#required-local-checks) when the offline build tools change.
 2. Improve [PSD compatibility](docs/release/project-compatibility.md#still-open) for mixed strokes on translucent edges, combined child and group masks, and document adjustments over transparency. Reduce remaining color differences in mixed hue ranges. Obtain a real export for the placeholder composite.
 3. Repeat the [installed RC2 upgrade](docs/release/project-compatibility.md#upgrade-from-the-shipped-rc2-app) at the deployment origin using native shortcuts and a network disconnect. Run the [large-image checks](docs/release/large-image-and-psd.md) on older hardware and the [desktop checks](docs/release/desktop-accessibility-languages.md) with the native Firefox picker and physical printers. Keep iOS Safari and Android Chrome open until devices are available.
 4. Follow up the automated seven-language, focus and keyboard checks with independent native-speaker review, real pen testing and screen-reader sessions. Triage failures before proposing a stable release.
@@ -169,7 +169,7 @@ The following phases preserve the original scope and design ideas. Some details 
 - `editor.saveProject()` serializes layers, masks and adjustment metadata to JSON.
 - `editor.loadProject(file)` validates the project and restores the editor state.
 - Save Project downloads `900image-project-<timestamp>.json`.
-- Autosave writes the current project to IndexedDB every 30 seconds when the document has layers.
+- Autosave checks for changed projects with layers about every 30 seconds. A failed write retries on the same copy. Two tabs editing one checkpoint can keep separate versions.
 - "Recover previous session" prompt on startup
 
 ### 4.2 Clipboard Paste (External)

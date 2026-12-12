@@ -82,13 +82,15 @@ The dot beside **Save** marks unsaved changes. Finish or reset an active edit fi
 
 ### Recover a project
 
-The editor checks for changes about every 30 seconds and tries again when the page becomes hidden. Each open project with layers gets its own recovery copy in this browser profile on this site. A second tab can edit independently. If two tabs edit the same recovered copy, their changes are saved separately.
+The editor checks for changes about every 30 seconds and tries again when the page becomes hidden. Each open project with layers gets its own recovery copy in this browser profile on this site. A second tab can edit independently. If two tabs edit the same recovered copy, the editor saves each version separately.
 
 1. Reopen the editor or choose **Recover projects** in the toolbar.
 2. Select a copy by date, dimensions and layer count, then choose **Restore**. Use **Save** to download a portable backup.
 3. Choose **Start fresh** to leave all copies in place. To free space, select an unwanted copy, choose **Discard** and confirm. Only that copy is removed.
 
 **Save** downloads the current project. **Restore** opens a browser copy that may be missing edits made since the last automatic save. If you just saved a project, use **Load** to reopen the downloaded file.
+
+If autosave fails, use **Save** right away and check that the project file downloaded. The editor leaves any previous copy in place and retries at the next automatic save. Keep the tab open until you have a backup.
 
 Recovery copies stay in IndexedDB even after a project download. Private browsing, clearing site data or a full storage quota can prevent recovery. A final save when closing the tab is never guaranteed. Keep a project file for important work.
 

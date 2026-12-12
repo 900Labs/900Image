@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, readFileSync } from 'node:fs';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +8,8 @@ import { chromium } from 'playwright';
 import { preview } from 'vite';
 
 const memoryEnabled = process.argv.includes('--memory');
-const options = Object.fromEntries(process.argv.slice(2).filter(arg => arg !== '--memory').map(arg => {
+const sessions = process.argv.includes('--sessions');
+const options = Object.fromEntries(process.argv.slice(2).filter(arg => !['--memory', '--sessions'].includes(arg)).map(arg => {
   const match = /^--(size|mode|browser)=(.+)$/.exec(arg);
   assert(match, `Unknown argument: ${arg}`);
   return [match[1], match[2]];
@@ -131,9 +133,8 @@ async function generateFixture() {
 }
 
 // Wait for the editor's periodic write to commit without copying a large project
-// out of IndexedDB. A fresh context with a paused clock has no earlier checkpoint.
-async function recover(page, memory) {
-  memory.phase('autosave');
+// out of IndexedDB. The paused clock is shared by the tabs in this context.
+async function waitForCopies(page, expected) {
   await page.clock.fastForward(31000);
   const deadline = Date.now() + 30000;
   for (;;) {
@@ -151,10 +152,15 @@ async function recover(page, memory) {
         });
       } finally { db.close(); }
     });
-    if (count === 1) break;
-    assert(count === 0 && Date.now() < deadline, 'Expected exactly one committed recovery copy');
+    if (count === expected) return;
+    assert(count < expected && Date.now() < deadline, `Expected ${expected} recovery copies, got ${count}`);
     await new Promise(resolve => setTimeout(resolve, 150));
   }
+}
+
+async function recover(page, memory) {
+  memory.phase('autosave');
+  await waitForCopies(page, 1);
   memory.phase('reload-dialog');
   await page.reload();
   const dialog = page.getByRole('dialog', { name: 'Recover Previous Session?' });
@@ -163,7 +169,58 @@ async function recover(page, memory) {
   await button(dialog, 'Restore').click();
   await dialog.waitFor({ state: 'hidden' });
   if (memoryEnabled) await page.getByText('synthetic', { exact: true }).waitFor();
-  memory.phase('restored-export');
+}
+
+// Compare repeat downloads with the exact PNGs already decoded and verified in this
+// run. Streaming keeps the verifier from allocating another full image in the editor.
+async function fileHash(path) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+async function repeatRecovery(page, memory, exportPng, original, filtered, errors) {
+  memory.phase('second-copy');
+  const second = await page.context().newPage();
+  second.on('pageerror', error => errors.push(error.message));
+  try {
+    await second.goto(url);
+    await button(second, 'Start fresh').click();
+    const [chooser] = await Promise.all([
+      second.waitForEvent('filechooser'), button(second.locator('header'), 'Open').click(),
+    ]);
+    await chooser.setFiles(fixture);
+    await second.getByText('synthetic', { exact: true }).waitFor();
+    await waitForCopies(second, 2);
+  } finally { await second.close(); }
+
+  // The newer copy has the original pixels. Switch between it and the
+  // sharpened copy twice without navigating or restarting the editor.
+  const dialog = page.getByRole('dialog', { name: 'Recover Previous Session?' });
+  const picker = dialog.locator('#autosave-entry');
+  let keys;
+  for (let round = 0; round < 4; round++) {
+    const label = `repeat-${round + 1}`;
+    memory.phase(label + '-picker');
+    await button(page, 'Recover projects').click();
+    await picker.waitFor();
+    const options = await picker.locator('option').evaluateAll(items => items.map(item => item.value));
+    assert.equal(options.length, 2);
+    assert.notEqual(options[0], options[1]);
+    keys ??= options;
+    assert.deepEqual(options, keys, 'Same two checkpoints in newest-first order');
+    await picker.selectOption({ index: round % 2 });
+    memory.phase(label + '-restore');
+    await Promise.all([
+      page.waitForEvent('dialog').then(async prompt => {
+        assert.equal(prompt.type(), 'confirm');
+        await prompt.accept();
+      }),
+      button(dialog, 'Restore').click(),
+    ]);
+    await dialog.waitFor({ state: 'hidden' });
+    await exportPng(label, round % 2 ? filtered : original);
+  }
 }
 
 async function verify(runMode) {
@@ -237,16 +294,24 @@ async function verify(runMode) {
         } finally { input.remove(); }
       });
     };
-    const exportPng = async label => {
+    const exportPng = async (label, reference) => {
       const path = join(temporary, `${runMode}-${label}.png`);
+      memory.phase(label + '-export');
       await top('Export').click();
       const dialog = page.getByRole('dialog', { name: 'Export Image' });
       const bytes = await download(button(dialog, 'Export'), path);
       await dialog.waitFor({ state: 'hidden' });
+      memory.phase(label + '-verify');
+      if (reference) {
+        assert.equal(await fileHash(path), reference.pngHash, label + ' must reproduce the verified PNG');
+        await rm(path);
+        return;
+      }
+      const pngHash = sessions && (label === 'original' || label === 'filtered') ? await fileHash(path) : undefined;
       const decoded = await hashPng(path);
       assert.deepEqual([decoded.width, decoded.height], [dimension, dimension]);
       await rm(path);
-      return { hash: decoded.hash, bytes };
+      return { hash: decoded.hash, bytes, pngHash };
     };
 
     memory.phase('edit');
@@ -255,6 +320,7 @@ async function verify(runMode) {
     await page.getByText('synthetic', { exact: true }).waitFor();
     console.log(`${runMode} import_seconds=${seconds(start)}`);
     const original = await exportPng('original');
+    memory.phase('sharpen');
     start = performance.now();
     await button(page, 'Sharpen').click();
     await page.waitForFunction(() => document.querySelector('button[title="Sharpen"]')?.disabled === false, null, { polling: 100 });
@@ -279,8 +345,15 @@ async function verify(runMode) {
     assert.equal(reloaded.hash, filtered.hash, 'Reload must restore the filtered pixels');
     console.log(`${runMode} save, undo and reload passed`);
     await recover(page, memory);
-    const restored = await exportPng('restored');
-    assert.equal(restored.hash, filtered.hash, 'Restore must recover the filtered pixels');
+    if (sessions) {
+      // Avoid creating a full verification canvas in the newly reopened editor.
+      await exportPng('restored', filtered);
+      await repeatRecovery(page, memory, exportPng, original, filtered, errors);
+      console.log(`${runMode} two recovery copies and four same-page restores passed`);
+    } else {
+      const restored = await exportPng('restored');
+      assert.equal(restored.hash, filtered.hash, 'Restore must recover the filtered pixels');
+    }
     assert.deepEqual(errors, [], 'No uncaught page errors');
     assert.equal(blocked.length, 0, 'Unexpected external request during raster test');
     console.log(`${runMode} restored workers=${results.length} original_sha256=${original.hash} filtered_sha256=${filtered.hash} png_bytes=${filtered.bytes} project_bytes=${projectBytes}`);

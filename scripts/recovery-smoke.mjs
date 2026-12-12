@@ -131,7 +131,115 @@ async function verifyLargeProject(page, context) {
   await check('Restore');
 }
 
-async function verify(name, context, origin) {
+// Inspect each small record separately; do not materialize every stored project
+// at once, since other recovery tests exercise large images.
+async function storedPixels(page) {
+  return page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('900image');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const request = operation => new Promise((resolve, reject) => {
+      operation.onsuccess = () => resolve(operation.result);
+      operation.onerror = () => reject(operation.error);
+    });
+    try {
+      const keys = await request(db.transaction('projects').objectStore('projects').getAllKeys());
+      const result = [];
+      for (const key of keys) {
+        const project = await request(db.transaction('projects').objectStore('projects').get(key));
+        const image = new Image();
+        image.src = project.layers[0].dataUrl;
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(image, 0, 0);
+        result.push({ key, savedAt: project.savedAt, width: project.canvasWidth,
+          layers: project.layers.length, pixel: [...ctx.getImageData(0, 0, 1, 1).data] });
+      }
+      return result;
+    } finally { db.close(); }
+  });
+}
+
+async function waitForPixels(page, predicate) {
+  const end = Date.now() + 10000;
+  while (Date.now() < end) {
+    const entries = await storedPixels(page);
+    if (predicate(entries)) return entries;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail('Timed out waiting for recovery pixels');
+}
+
+async function verifySharedCopyFork(context, open) {
+  const seed = await open();
+  const dataUrl = await seed.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 7;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(0, 0, 7, 7);
+    return canvas.toDataURL();
+  });
+  const project = { version: 1, canvasWidth: 7, canvasHeight: 7, savedAt: 1, activeLayerId: 'seed',
+    layers: [{ id: 'seed', name: 'Shared paint', x: 0, y: 0, width: 7, height: 7,
+      visible: true, opacity: 1, blendMode: 'normal', dataUrl, maskDataUrl: null, maskEnabled: false }] };
+  await pick(seed, 'Load', { name: 'shared.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(project)) });
+  await seed.getByText('Shared paint', { exact: true }).waitFor();
+  await context.clock.fastForward(31000);
+  const [initial] = await waitForPixels(seed, entries => entries.length === 1);
+  assert.deepEqual(initial.pixel, [255, 0, 0, 255]);
+  await seed.close();
+
+  const first = await open();
+  const second = await open();
+  try {
+    for (const tab of [first, second]) {
+      await tab.getByRole('dialog', { name: 'Recover Previous Session?' }).waitFor();
+      assert.match(await tab.locator('#autosave-details').innerText(), /7/);
+    }
+    for (const tab of [first, second]) {
+      await button(tab, 'Restore').click();
+      await tab.getByRole('dialog').waitFor({ state: 'hidden' });
+      await tab.getByText('Shared paint', { exact: true }).waitFor();
+    }
+    // Both editors change before the shared clock advances to either save.
+    await button(first, 'Invert').click();
+    await first.waitForFunction(() => document.querySelector('button[title="Invert"]')?.disabled === false);
+    await button(second, 'Grayscale').click();
+    await second.waitForFunction(() => document.querySelector('button[title="Grayscale"]')?.disabled === false);
+    await context.clock.fastForward(31000);
+    const copies = await waitForPixels(first, entries => entries.length === 2);
+    const inverted = copies.find(entry => entry.pixel.join(',') === '0,255,255,255');
+    const gray = copies.find(entry => entry.pixel.join(',') === '76,76,76,255');
+    assert(inverted && gray, 'Each tab must keep its own filtered pixels');
+    assert.notEqual(inverted.key, gray.key, 'A stale save must fork to a separate record');
+    assert([inverted, gray].every(entry => entry.width === 7 && entry.layers === 1));
+    assert([inverted, gray].some(entry => entry.key === initial.key), 'One writer retains the selected copy');
+
+    // Either tab can win the initial write. Edit the one that had to fork.
+    const [fork, retained, tab] = inverted.key === initial.key
+      ? [gray, inverted, second] : [inverted, gray, first];
+    const expected = fork.pixel.map((channel, i) => i === 3 ? channel : 255 - channel);
+    await button(tab, 'Invert').click();
+    await tab.waitForFunction(() => document.querySelector('button[title="Invert"]')?.disabled === false);
+    await context.clock.fastForward(31000);
+    const later = await waitForPixels(tab, entries => entries.length === 2 &&
+      entries.some(entry => entry.key === fork.key && entry.savedAt > fork.savedAt));
+    assert.deepEqual(later.find(entry => entry.key === fork.key).pixel, expected);
+    assert.deepEqual(later.find(entry => entry.key === retained.key), retained,
+      'The original writer must keep its own pixels and timestamp');
+  } finally {
+    await first.close();
+    await second.close();
+  }
+}
+
+async function runScenario(context, origin, scenario) {
   const errors = [];
   async function open() {
     const page = await context.newPage();
@@ -144,6 +252,11 @@ async function verify(name, context, origin) {
   const start = Date.now();
   await context.clock.install({ time: new Date(start) });
   await context.clock.pauseAt(new Date(start + 2000));
+  await scenario(context, open);
+  assert.deepEqual(errors, []);
+}
+
+async function verifyRecovery(context, open) {
   const first = await open();
   await context.clock.fastForward(5000);
   const second = await open();
@@ -216,8 +329,7 @@ async function verify(name, context, origin) {
   delete recovered.savedAt;
   assert.deepEqual(recovered, saved, 'The next recovery copy must match the downloaded project');
   await verifyLargeProject(page, context);
-  assert.deepEqual(errors, []);
-  console.log(name, 'independent autosaves, idle tabs, selective restore/discard, replacement guards, post-save recovery and large masked project passed');
+  await page.close();
 }
 
 const names = process.argv.slice(2);
@@ -226,14 +338,18 @@ for (const name of names) assert(Object.hasOwn(engines, name), 'Unknown browser:
 const server = await preview({ preview: { host: '127.0.0.1', port: 0 }, logLevel: 'error' });
 try {
   for (const name of names) {
-    const context = await engines[name].launchPersistentContext('', {
-      channel: ['chrome', 'msedge'].includes(name) ? name : undefined, locale: 'en-US', acceptDownloads: true,
-    });
-    try {
-      await verify(name, context, server.resolvedUrls.local[0]);
-    } finally {
-      await context.close();
+    // Each scenario starts with an empty disposable profile.
+    for (const scenario of [verifyRecovery, verifySharedCopyFork]) {
+      const context = await engines[name].launchPersistentContext('', {
+        channel: ['chrome', 'msedge'].includes(name) ? name : undefined, locale: 'en-US', acceptDownloads: true,
+      });
+      try {
+        await runScenario(context, server.resolvedUrls.local[0], scenario);
+      } finally {
+        await context.close();
+      }
     }
+    console.log(name, 'independent autosaves, idle tabs, selective restore/discard, replacement guards, post-save recovery, large masked project and shared-copy fork passed');
   }
 } finally {
   await server.close();

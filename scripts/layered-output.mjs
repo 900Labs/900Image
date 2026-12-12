@@ -149,13 +149,13 @@ async function verify(name, serverUrl) {
     const button = (label, area = page) => area.getByRole('button', { name: label, exact: true });
     const top = label => button(label, page.locator('header'));
     const dialog = page.getByRole('dialog');
-    const load = async project => {
+    const load = async (project, layerName = 'Masked swatch') => {
       const chooser = page.waitForEvent('filechooser');
       await top('Load').click();
       await (await chooser).setFiles({
         name: 'layered-project.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
       });
-      await page.getByText('Masked swatch', { exact: true }).waitFor();
+      await page.getByText(layerName, { exact: true }).waitFor();
     };
     const download = async trigger => {
       const [file] = await Promise.all([page.waitForEvent('download'), trigger.click()]);
@@ -250,6 +250,38 @@ async function verify(name, serverUrl) {
     const resized = await exportImage('PNG', { activeLayer: true, width: 80, height: 64 });
     assert.deepEqual([resized.width, resized.height], [80, 64]);
     assertPixel(pixelAt(resized, 70, 50), [128, 40, 80, 255], 1, 'Resized active layer');
+
+    const alphas = Array.from({ length: 256 }, (_, alpha) => alpha);
+    const translucent = await page.evaluate(alphas => {
+      const canvas = document.createElement('canvas');
+      const width = canvas.width = alphas.length;
+      const height = canvas.height = 4;
+      const ctx = canvas.getContext('2d');
+      const image = ctx.createImageData(width, height);
+      for (let i = 0; i < width * height; i++) {
+        image.data.set([i % 256, (i * 17) % 256, (i * 59) % 256, alphas[i % width]], i * 4);
+      }
+      ctx.putImageData(image, 0, 0);
+      return {
+        x: 0, y: 0, width, height, id: 'alpha-ramp', name: 'Translucent alpha ramp',
+        opacity: 1, visible: true, blendMode: 'normal', maskDataUrl: null, maskEnabled: false,
+        isAdjustment: false, adjustmentValues: null, dataUrl: canvas.toDataURL('image/png'),
+      };
+    }, alphas);
+    const singleLayer = {
+      version: 1, canvasWidth: translucent.width, canvasHeight: translucent.height,
+      activeLayerId: translucent.id, savedAt: 0, layers: [translucent],
+    };
+    await load(singleLayer, translucent.name);
+    const directPng = await exportImage('PNG');
+    const directJpeg = await exportImage('JPEG');
+    assert.deepEqual([directPng.width, directPng.height], [translucent.width, translucent.height]);
+    assert.deepEqual(alphas.map((_, x) => pixelAt(directPng, x, 2)[3]), alphas, 'PNG export changed the alpha ramp');
+
+    const hidden = { ...translucent, id: 'hidden-ramp', name: 'Hidden comparison layer', visible: false };
+    await load({ ...singleLayer, layers: [translucent, hidden] }, hidden.name);
+    assert.deepEqual(await exportImage('PNG'), directPng, 'Direct and composited PNG pixels differ');
+    assert.deepEqual(await exportImage('JPEG'), directJpeg, 'Direct and composited JPEG pixels differ');
     assert.deepEqual(errors, []);
     console.log(`${name}: layered JSON round trip, transparent PNG, resized active layer, JPEG and three print layouts passed`);
   } finally {
