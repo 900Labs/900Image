@@ -18,11 +18,16 @@ async function assertFocusVisible(locator) {
 }
 
 async function tabTo(page, target) {
+  // Headless Firefox can stop at the page boundary. Navigate toward the target
+  // instead of relying on the browser to wrap focus through its own toolbar.
+  const backwards = await target.evaluate(element =>
+    Boolean(document.activeElement.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_PRECEDING));
+  const key = backwards ? `Shift+${page.traversalKey}` : page.traversalKey;
   for (let i = 0; i < 180; i++) {
     if (await focused(target)) return;
-    await page.keyboard.press(page.traversalKey ?? 'Tab');
+    await page.keyboard.press(key);
   }
-  throw new Error('Keyboard traversal did not reach the expected named control');
+  throw new Error(`${key} did not reach ${target}`);
 }
 
 async function modalEdges(page, dialog) {
@@ -148,15 +153,23 @@ async function verify(name, url) {
     console.log(`${name}: Print accessible names and focus passed`);
 
     stage = 'Batch';
+    // Keep interception active across both key presses, including while the
+    // first chooser closes. Each key should open exactly one picker.
+    let pickerCount = 0;
+    const countPicker = () => { pickerCount++; };
+    page.on('filechooser', countPicker);
     const batch = top('Batch Processing');
     dialog = await openByKeyboard(page, batch, 'Batch Processing', panel => panel.getByRole('button', { name: /select files/i }));
     const chooseFiles = dialog.getByRole('button', { name: /select files/i });
     for (const key of ['Enter', 'Space']) {
+      stage = `Batch ${key}`;
       await tabTo(page, chooseFiles);
       const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.keyboard.press(key)]);
       assert.equal(chooser.isMultiple(), true, 'Batch picker must accept multiple files');
       await chooser.setFiles([]);
     }
+    page.off('filechooser', countPicker);
+    assert.equal(pickerCount, 2);
     await escapeTo(page, dialog, batch);
     console.log(`${name}: Batch accessible picker and focus passed`);
 
