@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createReadStream, readFileSync } from 'node:fs';
+import { createReadStream } from 'node:fs';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
+import { memoryTelemetry } from './memory-telemetry.mjs';
 
 const memoryEnabled = process.argv.includes('--memory');
 const sessions = process.argv.includes('--sessions');
@@ -30,60 +31,6 @@ let browser;
 const url = server.resolvedUrls.local[0];
 const button = (scope, name) => scope.getByRole('button', { name, exact: true });
 const seconds = start => ((performance.now() - start) / 1000).toFixed(2);
-
-// Sample only an isolated cgroup v2 root, as used in the constrained runs.
-// The kernel peak includes file caches and all earlier phases of this run.
-function memoryTelemetry(runMode) {
-  const disabled = { phase() {}, stop() {} };
-  if (!memoryEnabled) return disabled;
-  const read = (name, pattern) => {
-    try {
-      const value = readFileSync('/sys/fs/cgroup/memory.' + name, 'utf8');
-      return Number(pattern ? value.match(pattern)?.[1] : value);
-    } catch { return NaN; }
-  };
-  const kills = () => read('events', /^oom_kill (\d+)$/m);
-  let label, timer, startKills, peakAnon;
-  try {
-    if (process.platform !== 'linux' || !/^0::\/$/m.test(readFileSync('/proc/self/cgroup', 'utf8'))) {
-      throw new Error('incompatible cgroup');
-    }
-    startKills = kills();
-    if (!Number.isFinite(startKills)) throw new Error('inaccessible counters');
-  } catch {
-    console.log(runMode, 'memory unavailable (requires an isolated Linux cgroup v2)');
-    return disabled;
-  }
-
-  function sample() {
-    const bytes = read('stat', /^anon (\d+)$/m);
-    peakAnon = Math.max(peakAnon, bytes);
-  }
-  function stop() {
-    if (!timer) return;
-    clearInterval(timer);
-    timer = undefined;
-    sample();
-    const total = read('peak');
-    const endKills = kills();
-    if ([peakAnon, total, startKills, endKills].every(Number.isFinite)) {
-      console.log(runMode, 'memory', label, 'sampled_anon_bytes=' + peakAnon,
-        'cgroup_peak_bytes=' + total, 'oom_kill_delta=' + (endKills - startKills));
-    } else console.log(runMode, 'memory', label, 'unavailable');
-    startKills = endKills;
-  }
-  return {
-    phase(next) {
-      stop();
-      label = next;
-      peakAnon = 0;
-      sample();
-      timer = setInterval(sample, 25);
-      timer.unref();
-    },
-    stop,
-  };
-}
 
 async function restrictToLocal(context) {
   const blocked = [];
@@ -279,7 +226,7 @@ async function verify(runMode) {
     viewport: { width: 1366, height: 850 }, locale: 'en-US', acceptDownloads: true, serviceWorkers: 'block',
   });
   const errors = [];
-  const memory = memoryTelemetry(runMode);
+  const memory = memoryTelemetry(runMode, memoryEnabled);
   try {
     const blocked = await restrictToLocal(context);
     if (concurrent) await context.addInitScript(() => {

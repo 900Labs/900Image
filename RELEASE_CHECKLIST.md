@@ -16,6 +16,8 @@ npm run test:layers -- chromium firefox webkit
 npm run test:psd -- chromium firefox webkit
 npm run test:large-image -- --size=smoke --sessions
 npm run test:large-image -- --size=smoke --concurrent
+npm run test:chooser -- --check-reads
+npm run test:chooser -- --check-reads --existing
 npm run test:adjustments -- chromium firefox webkit
 npm run test:history -- chromium firefox webkit
 npm run test:accessibility -- chromium firefox webkit
@@ -35,6 +37,8 @@ Repeat the [real-project comparisons and installed RC2 upgrade](docs/release/pro
 Check a version 3 project with translucent clipping and a separate raster mask. Verify Save, Load, undo, recovery, export and safe rejection in the published RC2 editor. Repeat with Lighter Color and Darker Color alone, including hidden layers. Expect version 3. Remove all clips and switch back to Normal. Confirm the editor chooses version 1 or 2 according to the adjustment settings.
 
 For changes to PSD loading, filtering, rendering or memory limits, use the [full-size reliability checks](docs/release/large-image-and-psd.md) to compare the worker and fallback, verify recovery and check layered exports. Repeat 16 MP JPEG recovery in both modes at 1536 MiB. Repeat with `--sessions` to alternate between two large recovery copies four times in the same page, then check Undo and Redo. Run `--concurrent` separately to verify that both projects survive when their timers are due together. Use a fresh container per attempt. Run with and without `--memory` and record the browser, sampled phase peaks, total peak memory, out-of-memory kills and every failure alongside the passes.
+
+For recovery or project download changes, run the [three-project comparison](docs/release/large-image-and-psd.md#three-masked-recovery-projects-on-14-december-2026) with and without the index. Check temporary and disk-backed profiles. Record failed attempts and count any kernel memory kill as a failure even if every download matched.
 
 For RC2, also run the [upgrade from the published RC1 source](docs/release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade) in a browser tab and an installed window. Check that offline recovery and reopening preserve the original adjustment pixels before opting into version 2.
 

@@ -12,6 +12,8 @@ npm run build
 npx playwright install chromium firefox webkit
 npm run test:large-image -- --size=smoke --sessions
 npm run test:large-image -- --size=smoke --concurrent
+npm run test:chooser -- --check-reads
+npm run test:chooser -- --check-reads --existing
 npm run test:psd -- chromium firefox webkit
 ```
 
@@ -21,12 +23,16 @@ CI checks the 512 × 512 worker threshold in Chromium. Chromium, Firefox, WebKit
 npm run test:large-image -- --size=full
 npm run test:large-image -- --size=full --sessions
 npm run test:large-image -- --size=full --concurrent
+npm run test:chooser -- --full --memory
+npm run test:chooser -- --full --memory --existing
 npm run test:psd -- --large chromium firefox webkit
 ```
 
 Use `--browser=chrome` for the installed Chrome raster test. The PSD script also accepts `chrome` or `msedge` when installed. To measure worker and fallback separately, add `--mode=worker` or `--mode=fallback` to the raster command. Compare the two printed `filtered_sha256` values from the same browser and input. The default comparison checks this automatically.
 
-For phase measurements, add `--memory` to a single-mode JPEG run in a dedicated Linux container with cgroup v2. Start a fresh container for each run. Prepare dependencies and the build first, disable external networking, and set the memory and memory-plus-swap limits equal. Record the final kernel peak and out-of-memory counters even if the script fails. Without the required counters the script reports memory as unavailable and still tests the image.
+The chooser test uses Chromium. Add `--chrome` for installed Chrome, `--existing` for an earlier version 1 database without the index, or `--persistent` for a disposable disk-backed profile. The default profile is temporary. Omit `--memory` for a repeat without instrumentation. Use `--check-reads` to check only the project reads alongside the file comparisons.
+
+For phase measurements, add `--memory` to the chooser test or a single-mode JPEG run in a dedicated Linux container with cgroup v2. Start a fresh container for each run. Prepare dependencies and the build first, disable external networking, and set the memory and memory-plus-swap limits equal. Record the final kernel peak and out-of-memory counters even if the script fails. A rise in the kernel kill counter fails a sampled run even if the downloads match. Without the required counters the script reports memory as unavailable and still tests the image.
 
 ## What the tests establish
 
@@ -35,6 +41,47 @@ For phase measurements, add `--memory` to a single-mode JPEG run in a dedicated 
 - **Two tabs due together.** With `--concurrent`, one tab holds the original JPEG and another holds the sharpened image. The test starts with an empty store, advances the shared clock, resumes normal timing and waits for two committed records. It rejects a hidden tab or page exit before both commits. After reloading, both restored PNGs must match their verified references, in either order. This test runs separately from `--sessions`.
 - **Two tabs editing one copy.** The separate `npm run test:recovery -- chromium` test opens a shared 7 × 7 checkpoint twice. One tab inverts the image and the other converts it to grayscale. Where Web Locks are available, the test holds the autosave lock, checks that both tabs are waiting and verifies that the stored record stays untouched until release. It checks both stored pixels and edits whichever tab received the new key. The other copy must keep its pixel and timestamp.
 - **PSD import.** A 4000 × 3990 version of the same small reference artwork contains six raster layers, nested groups, a hidden ancestor, Multiply blending, negative offsets and four mask cases. The test checks layer order, effective opacity, visibility, mask alpha and selected composite colors. It compares all decoded pixels after project reload, rejection of a too-deep PSD and Undo of an unsaved rename. Verification runs in a separate tab after the editor closes and hashes the PNG in strips.
+
+## Three masked recovery projects on 14 December 2026
+
+**First listing.** For three unrelated 4000 × 4000 projects, median peak anonymous memory while opening the chooser fell from 850 to 524 MiB (38%) in a new profile. An existing database without the index measured 806 MiB. The editor keeps database version 1 so earlier builds can still open it. Existing databases receive no migration.
+
+Each project has different layer and mask pixels. The script closes the fixture tab, uses **Load** in a separate tab, advances the clock by 31 seconds, waits for the checkpoint to commit and closes the writer. A single reader tab lists all three copies before each Restore and downloads each restored project. SHA-256 covers the entire JSON, including both PNGs and layer settings, excluding only the final save timestamp. CI uses 768 × 768 projects.
+
+The test counts embedded PNG characters returned to JavaScript through IndexedDB. Before each selection the previous build and existing databases read all three projects (213,294,560 characters). The new index returned only metadata. Each Restore read one selected project. The counts exclude browser-internal reads.
+
+### Comparison at 2048 MiB
+
+We compared `8575cd35` (worker `6992986d1c0e`) against worker `452452060eeb` in temporary Chromium contexts. For each configuration, three sampled runs and one uninstrumented run passed. All 36 downloads matched with no kernel kills. Each run used a fresh Linux ARM64 Playwright 1.62.0 container with two CPUs, 256 MiB shared memory, no external network and no swap.
+
+| Median peak anonymous memory (MiB) | Previous | Existing database | New index |
+| --- | ---: | ---: | ---: |
+| First chooser | 850 | 806 | 524 |
+| First Restore | 1,101 | 1,005 | 944 |
+| First Save and verification | 1,568 | 1,072 | 989 |
+| Second chooser | 1,356 | 1,331 | 928 |
+| Second Restore | 1,248 | 1,286 | 1,192 |
+| Second Save and verification | 1,439 | 1,404 | 1,411 |
+| Third chooser | 1,134 | 1,129 | 801 |
+| Third Restore | 1,610 | 1,296 | 1,200 |
+| Third Save and verification | 1,457 | 1,273 | 1,312 |
+
+Samples cover the whole container at phase boundaries and every 25 ms. They can miss brief peaks. The first chooser includes navigation and startup. Save includes creating and hashing the download. The new build assembles large PNGs in 256 KiB pieces. Both storage and download changes were present, so the comparison cannot isolate their individual effects. The cumulative kernel peak, including file caches, reached the cap in four previous, two existing-database and one indexed run.
+
+### Pressure at 1536 MiB
+
+Each cell counts successful runs out of three, two sampled and one uninstrumented. All 18 attempts reached the limit. A run requires three matching downloads and zero kernel kills.
+
+| Chromium profile | Previous | Existing database | New index |
+| --- | ---: | ---: | ---: |
+| Temporary | 0/3 | 1/3 | 1/3 |
+| Disk-backed | 2/3 | 3/3 | 3/3 |
+
+All three temporary indexed runs produced matching files, but two recorded a kill. The disk-backed results leave no proven headroom. Earlier exploratory runs that kept the generator tab open also failed during Save. Those runs are excluded from the matched comparison above.
+
+Installed Chrome on macOS passed both full-size read checks. The 16 MP two-copy tests also passed four sessions with Undo and Redo and two concurrent-save runs at 1536 MiB in Linux Chromium. The 15.96 MP PSD passed in Chromium at 2048 MiB, Firefox at 2560 MiB and twice in WebKit at 2560 MiB.
+
+**Separate WebKit recovery check.** Passing the 1152 × 1152 masked JSON as a Playwright buffer exhausted memory during Load at 1536 MiB on both builds. Both passed at 2560 MiB. Selecting the same JSON from disk passed once on the previous build and twice on the new build at 1536 MiB without a kernel kill. Both new runs still reached the cap. The test now uses a file and retains the original byte comparisons.
 
 ## Measurements on 12 December 2026
 

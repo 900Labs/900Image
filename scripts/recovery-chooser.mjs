@@ -1,0 +1,217 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { chromium } from 'playwright';
+import { preview } from 'vite';
+import { memoryTelemetry } from './memory-telemetry.mjs';
+
+const args = new Set(process.argv.slice(2));
+for (const flag of args) {
+  assert(['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent'].includes(flag), 'Unexpected flag ' + flag);
+}
+const existing = args.has('--existing');
+const size = args.has('--full') ? 4000 : 768;
+const sampled = args.has('--memory');
+const trace = sampled || args.has('--check-reads');
+const mode = existing ? 'existing' : 'indexed';
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+const memory = memoryTelemetry(mode, sampled);
+
+// Include the full layer, mask, dimensions, and editability flags in the
+// comparison. Only the final save timestamp changes across downloads.
+async function projectHash(path) {
+  const hash = createHash('sha256');
+  let tail = '';
+  for await (const chunk of createReadStream(path, { encoding: 'utf8' })) {
+    const text = tail + chunk;
+    hash.update(text.slice(0, -48));
+    tail = text.slice(-48);
+  }
+  assert.match(tail, /,"savedAt":\d+}$/);
+  return hash.update(tail.replace(/,"savedAt":\d+}$/, '}')).digest('hex');
+}
+
+// Build each fixture in its own tab. The editor sees a normal Load and a
+// periodic save. No test code inserts a project or an index entry into storage.
+async function generate(page, number) {
+  const download = page.waitForEvent('download');
+  const chars = await page.evaluate(({ size, number }) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const pixels = ctx.createImageData(size, size);
+    let seed = 41 + number;
+    function png(mask) {
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        seed ^= seed << 13;
+        seed ^= seed >>> 17;
+        seed ^= seed << 5;
+        pixels.data[i] = mask ? 255 : seed & 255;
+        pixels.data[i + 1] = mask ? 255 : (seed >>> 8) & 255;
+        pixels.data[i + 2] = mask ? 255 : number * 53;
+        pixels.data[i + 3] = mask && seed < 0 ? 0 : 255;
+      }
+      ctx.putImageData(pixels, 0, 0);
+      return canvas.toDataURL();
+    }
+    const layer = {
+      id: 'layer-' + number, name: 'Texture ' + number, dataUrl: png(false),
+      width: size, height: size, x: 0, y: 0, opacity: 1, visible: true, blendMode: 'normal',
+      maskDataUrl: png(true), maskEnabled: true, isAdjustment: false, adjustmentValues: null,
+    };
+    const file = new Blob([JSON.stringify({
+      version: 1, canvasWidth: size, canvasHeight: size,
+      activeLayerId: layer.id, layers: [layer], savedAt: 1,
+    })], { type: 'application/json' });
+    if (file.size > 80 * 1024 * 1024) throw Error('Fixture exceeds the project limit');
+    const link = document.createElement('a');
+    link.download = 'texture-' + number + '.json';
+    link.href = URL.createObjectURL(file);
+    link.click();
+    return layer.dataUrl.length + layer.maskDataUrl.length;
+  }, { size, number });
+  assert(chars >= 1024 * 1024);
+  return { path: await (await download).path(), chars };
+}
+
+async function waitForSave(page, count) {
+  const end = Date.now() + 60000;
+  for (;;) {
+    const total = await page.evaluate(() => new Promise((resolve, reject) => {
+      const open = indexedDB.open('900image', 1);
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const request = db.transaction('projects').objectStore('projects').count();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+        db.close();
+      };
+    }));
+    if (total === count) return;
+    assert(total < count && Date.now() < end, 'Unexpected checkpoint count ' + total);
+    await new Promise(resolve => setTimeout(resolve, 125));
+  }
+}
+
+// Observe values already requested by the editor without causing extra reads.
+// Count embedded PNG characters rather than estimating browser heap usage.
+function observeReads() {
+  window.reads = [];
+  for (const [type, field] of [[IDBRequest, 'result'], [IDBCursorWithValue, 'value']]) {
+    const descriptor = Object.getOwnPropertyDescriptor(type.prototype, field);
+    Object.defineProperty(type.prototype, field, {
+      ...descriptor,
+      get() {
+        const value = descriptor.get.call(this);
+        for (const project of Array.isArray(value) ? value : [value]) {
+          if (!project?.layers) continue;
+          window.reads.push(project.layers.reduce((n, layer) => n + layer.dataUrl.length + (layer.maskDataUrl?.length ?? 0), 0));
+        }
+        return value;
+      },
+    });
+  }
+}
+
+async function checkReads(page, phase, expected) {
+  if (!trace) return;
+  const reads = await page.evaluate(() => window.reads.splice(0));
+  console.log(phase, 'projects_read=' + reads.length, 'png_chars=' + reads.reduce((a, b) => a + b, 0));
+  assert.deepEqual(reads.sort(), [...expected].sort(), phase);
+}
+
+async function run(context, url) {
+  const errors = [];
+  context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
+  context.setDefaultTimeout(90000);
+  await context.route('**/*', route => {
+    const request = new URL(route.request().url());
+    if (request.origin !== new URL(url).origin) {
+      errors.push('Unexpected external request');
+      return route.abort();
+    }
+    if (request.pathname === '/fixture') return route.fulfill({ contentType: 'text/html', body: '<!doctype html>' });
+    return route.continue();
+  });
+  const start = Date.now();
+  await context.clock.install({ time: new Date(start) });
+  await context.clock.pauseAt(new Date(start + 2000));
+  const projects = [];
+  for (let number = 1; number <= 3; number++) {
+    memory.phase('fixture-' + number);
+    const generator = await context.newPage();
+    await generator.goto(new URL('/fixture', url).href);
+    if (existing && number === 1) {
+      await generator.evaluate(() => new Promise((resolve, reject) => {
+        const open = indexedDB.open('900image', 1);
+        open.onupgradeneeded = () => open.result.createObjectStore('projects');
+        open.onsuccess = () => { open.result.close(); resolve(); };
+        open.onerror = () => reject(open.error);
+      }));
+    }
+    const { path, chars } = await generate(generator, number);
+    const hash = await projectHash(path);
+    await generator.close();
+    memory.phase('write-' + number);
+    const writer = await context.newPage();
+    await writer.goto(url);
+    if (number > 1) await button(writer, 'Start fresh').click();
+    const [chooser] = await Promise.all([writer.waitForEvent('filechooser'), button(writer, 'Load').click()]);
+    await chooser.setFiles(path);
+    await writer.getByText('Texture ' + number, { exact: true }).waitFor();
+    await context.clock.fastForward(31000);
+    await waitForSave(writer, number);
+    await writer.close();
+    projects.unshift({ number, chars, hash });
+  }
+  console.log(mode, size, 'embedded_png_chars=' + projects.reduce((n, p) => n + p.chars, 0));
+  assert.equal(new Set(projects.map(p => p.hash)).size, 3);
+
+  const reader = await context.newPage();
+  if (trace) await reader.addInitScript(observeReads);
+  const dialog = reader.getByRole('dialog', { name: 'Recover Previous Session?' });
+  const picker = dialog.locator('#autosave-entry');
+  for (const [index, project] of projects.entries()) {
+    const label = 'chooser-' + (index + 1);
+    memory.phase(label);
+    if (index === 0) await reader.goto(url);
+    else await button(reader, 'Recover projects').click();
+    await picker.waitFor();
+    assert.equal(await picker.locator('option').count(), 3);
+    await picker.selectOption({ index });
+    await checkReads(reader, label, existing ? projects.map(p => p.chars) : []);
+
+    memory.phase('restore-' + (index + 1));
+    await button(dialog, 'Restore').click();
+    await dialog.waitFor({ state: 'hidden' });
+    await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();
+    await checkReads(reader, 'restore-' + (index + 1), [project.chars]);
+
+    memory.phase('verify-' + (index + 1));
+    const [download] = await Promise.all([reader.waitForEvent('download'), button(reader, 'Save').click()]);
+    assert.equal(await projectHash(await download.path()), project.hash, 'Restored project and mask must match');
+    await download.delete();
+  }
+  assert.deepEqual(errors, []);
+  console.log(mode, size, 'three distinct masked projects recovered');
+}
+
+const server = await preview({ preview: { host: '127.0.0.1', port: 0 }, logLevel: 'error' });
+const launch = args.has('--chrome') ? { channel: 'chrome' } : {};
+const options = { locale: 'en-US', serviceWorkers: 'block' };
+let browser, context;
+try {
+  if (args.has('--persistent')) {
+    context = await chromium.launchPersistentContext('', { ...launch, ...options });
+  } else {
+    browser = await chromium.launch(launch);
+    context = await browser.newContext(options);
+  }
+  await run(context, server.resolvedUrls.local[0]);
+} finally {
+  memory.stop();
+  await context?.close();
+  await browser?.close();
+  await server.close();
+}

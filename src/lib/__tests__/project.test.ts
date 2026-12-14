@@ -157,16 +157,75 @@ describe('partial project cleanup', () => {
   });
 });
 
-describe('project download size', () => {
-  it('downloads at the load limit and rejects one byte over with a localized diagnostic', () => {
-    const project = validateProjectFile(validProject());
+describe('project downloads', () => {
+  function captureDownload() {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-    const createObjectURL = vi.fn(() => 'blob:project');
+    const createObjectURL = vi.fn((_blob: Blob) => 'blob:project');
     const revokeObjectURL = vi.fn();
     vi.stubGlobal('URL', class extends URL {
       static createObjectURL = createObjectURL;
       static revokeObjectURL = revokeObjectURL;
     });
+    return { click, createObjectURL, revokeObjectURL };
+  }
+
+  it.each([1, 2, 3])('writes identical version %i JSON without stringifying the large layer or mask', async version => {
+    const project = validateProjectFile(validProject());
+    project.version = version;
+    const layer = project.layers[0];
+    layer.name = 'Färg "夜" 🎨\n\\';
+    layer.dataUrl += 'A+/B'.repeat(70000) + 'AA==';
+    layer.maskDataUrl = pngDataUrl(10, 10) + 'M'.repeat(300000);
+    layer.maskEnabled = true;
+    project.layers.push({
+      ...layer, id: 'layer-2', dataUrl: pngDataUrl(10, 10), maskDataUrl: null, maskEnabled: false,
+      isAdjustment: true, adjustmentValues: { ...neutralAdjustments, brightness: 12 },
+      adjustmentVersion: version === 1 ? undefined : 2, clipped: version === 3 ? true : undefined,
+    });
+    const expected = JSON.stringify(project);
+    const { createObjectURL } = captureDownload();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    downloadProject(project);
+    const copiedImage = stringify.mock.calls.some(([value]) => value === project || value === project.layers ||
+      value === layer || value === layer.dataUrl || value === layer.maskDataUrl);
+    stringify.mockRestore();
+    expect(copiedImage).toBe(false);
+    const blob = createObjectURL.mock.calls[0][0];
+    expect(blob.type).toBe('application/json');
+    expect(blob.size).toBe(new TextEncoder().encode(expected).byteLength);
+    expect(await blob.text()).toBe(expected);
+  });
+
+  it('rejects oversized image and mask data before constructing a Blob', () => {
+    const project = validateProjectFile(validProject());
+    const half = 'A'.repeat(LIMITS.maxProjectFileBytes / 2);
+    project.layers[0].dataUrl = half;
+    project.layers[0].maskDataUrl = half + 'A';
+    const blob = vi.fn();
+    vi.stubGlobal('Blob', blob);
+    expect(() => downloadProject(project)).toThrow('Project file is too large.');
+    expect(blob).not.toHaveBeenCalled();
+  });
+
+  it('releases the project URL if a download cannot start', () => {
+    const { click, revokeObjectURL } = captureDownload();
+    click.mockImplementation(() => { throw new Error('Download failed'); });
+    expect(() => downloadProject(validateProjectFile(validProject()))).toThrow('Download failed');
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:project');
+  });
+
+  it('escapes noncanonical image strings even past the first chunk', async () => {
+    const project = validateProjectFile(validProject());
+    project.layers[0].dataUrl += 'A'.repeat(300000) + '"\n\\';
+    const { createObjectURL } = captureDownload();
+    downloadProject(project);
+    expect(await createObjectURL.mock.calls[0][0].text()).toBe(JSON.stringify(project));
+  });
+
+  it.each([false, true])('enforces the exact byte limit with a localized error (large mask: %s)', largeMask => {
+    const project = validateProjectFile(validProject());
+    if (largeMask) project.layers[0].maskDataUrl = pngDataUrl(10, 10) + 'M'.repeat(300000);
+    const { click, createObjectURL, revokeObjectURL } = captureDownload();
     const size = vi.spyOn(Blob.prototype, 'size', 'get').mockReturnValue(LIMITS.maxProjectFileBytes);
 
     downloadProject(project);

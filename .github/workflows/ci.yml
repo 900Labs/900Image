@@ -64,6 +64,11 @@ jobs:
         run: |
           npm run test:large-image -- --size=smoke --sessions
           npm run test:large-image -- --size=smoke --concurrent
+      - name: Recover three masked projects with and without a metadata index
+        if: matrix.browser == 'chromium'
+        run: |
+          npm run test:chooser -- --check-reads
+          npm run test:chooser -- --check-reads --existing
       - run: npm run test:adjustments -- ${{ matrix.browser }}
       - run: npm run test:history -- ${{ matrix.browser }}
       - run: npm run test:accessibility -- ${{ matrix.browser }}

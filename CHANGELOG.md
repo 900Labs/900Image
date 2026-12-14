@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
 
 ### Fixed
+- List large recovery copies using their date, dimensions and layer count in new browser profiles. Read older copies one at a time without migrating stored projects.
+- Build large project downloads in smaller pieces to reduce memory use. The project format and 80 MiB limit stay the same.
 - Reduce duplicate Undo data when switching between large projects. Each step keeps its own layer settings and remains subject to the same history limits.
 - Keep Undo and Redo available for another attempt if reading pixels or rebuilding a canvas fails.
 - Coordinate periodic saves across tabs when the browser supports Web Locks. Hiding or closing a tab still triggers an immediate save attempt.

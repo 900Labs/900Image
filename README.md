@@ -74,7 +74,7 @@ The editor periodically saves [recovery copies](docs/user-guide.md#recover-a-pro
 
 ## Performance and limits
 
-The editor uses Canvas 2D and loads the PSD parser on demand. In the development build measured on 12 December 2026, the editor script was about 132 kB and the optional PSD parser was about 84 kB, both gzipped.
+The editor uses Canvas 2D and loads the PSD parser on demand. In the development build measured on 14 December 2026, the editor script was about 133 kB and the optional PSD parser was about 84 kB, both gzipped.
 
 | Resource | Limit |
 | --- | --- |
@@ -84,7 +84,7 @@ The editor uses Canvas 2D and loads the PSD parser on demand. In the development
 | Batch | 50 files and 256 MiB of retained output |
 | Undo history | Up to 50 steps within 256 MiB |
 
-Large projects need extra memory while opening, editing and saving. The development build reuses identical layer and mask pixels when you switch between recovery copies. It also avoids making a second full-size canvas when exporting a single plain layer at its original size. Save a project file before closing an image. See the [large-image tests](docs/release/large-image-and-psd.md) for measurements and remaining limits.
+Large projects need extra memory while opening, editing and saving. In a new browser profile, the development build can list large recovery copies without reading their image data. Existing profiles read one copy at a time. Save a project file before closing an image. The [three-project tests](docs/release/large-image-and-psd.md#three-masked-recovery-projects-on-14-december-2026) still found failures under memory pressure.
 
 ## Development
 
