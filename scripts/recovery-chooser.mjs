@@ -7,10 +7,12 @@ import { memoryTelemetry } from './memory-telemetry.mjs';
 
 const args = new Set(process.argv.slice(2));
 for (const flag of args) {
-  assert(['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent'].includes(flag), 'Unexpected flag ' + flag);
+  assert(['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent', '--history'].includes(flag), 'Unexpected flag ' + flag);
 }
 const existing = args.has('--existing');
-const size = args.has('--full') ? 4000 : 768;
+const history = args.has('--history');
+// A 2048-square mask reaches the 16 MiB history threshold.
+const size = args.has('--full') ? 4000 : history ? 2048 : 768;
 const sampled = args.has('--memory');
 const trace = sampled || args.has('--check-reads');
 const mode = existing ? 'existing' : 'indexed';
@@ -41,15 +43,19 @@ async function generate(page, number) {
     const ctx = canvas.getContext('2d');
     const pixels = ctx.createImageData(size, size);
     let seed = 41 + number;
+    // Keep the 4000-square benchmark identical across builds. Exercise both
+    // common mask colors and partial coverage in the smaller history check.
+    const graded = size === 2048;
+    const maskRgb = graded && number === 2 ? 0 : 255;
     function png(mask) {
       for (let i = 0; i < pixels.data.length; i += 4) {
         seed ^= seed << 13;
         seed ^= seed >>> 17;
         seed ^= seed << 5;
-        pixels.data[i] = mask ? 255 : seed & 255;
-        pixels.data[i + 1] = mask ? 255 : (seed >>> 8) & 255;
-        pixels.data[i + 2] = mask ? 255 : number * 53;
-        pixels.data[i + 3] = mask && seed < 0 ? 0 : 255;
+        pixels.data[i] = mask ? maskRgb : seed & 255;
+        pixels.data[i + 1] = mask ? maskRgb : (seed >>> 8) & 255;
+        pixels.data[i + 2] = mask ? maskRgb : number * 53;
+        pixels.data[i + 3] = mask && graded ? seed & 255 : mask && seed < 0 ? 0 : 255;
       }
       ctx.putImageData(pixels, 0, 0);
       return canvas.toDataURL();
@@ -121,6 +127,18 @@ async function checkReads(page, phase, expected) {
   assert.deepEqual(reads.sort(), [...expected].sort(), phase);
 }
 
+async function verifySave(reader, project, label) {
+  // Separate the editor's Save from waiting for the completed file and hashing it.
+  memory.phase('save-' + label);
+  const start = performance.now();
+  const [download] = await Promise.all([reader.waitForEvent('download'), button(reader, 'Save').click()]);
+  const elapsed = Math.round(performance.now() - start);
+  memory.phase('verify-' + label);
+  if (sampled) console.log(mode, 'save-' + label, 'download_event_ms=' + elapsed);
+  assert.equal(await projectHash(await download.path()), project.hash, 'Project and mask must match after ' + label);
+  await download.delete();
+}
+
 async function run(context, url) {
   const errors = [];
   context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
@@ -188,10 +206,16 @@ async function run(context, url) {
     await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();
     await checkReads(reader, 'restore-' + (index + 1), [project.chars]);
 
-    memory.phase('verify-' + (index + 1));
-    const [download] = await Promise.all([reader.waitForEvent('download'), button(reader, 'Save').click()]);
-    assert.equal(await projectHash(await download.path()), project.hash, 'Restored project and mask must match');
-    await download.delete();
+    await verifySave(reader, project, index + 1);
+  }
+  if (history) {
+    for (const [action, project] of [['Undo', projects[1]], ['Redo', projects[2]]]) {
+      memory.phase(action);
+      await button(reader, action).click();
+      await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();
+      await verifySave(reader, project, action);
+    }
+    console.log(mode, size, 'masked Undo and Redo matched both projects');
   }
   assert.deepEqual(errors, []);
   console.log(mode, size, 'three distinct masked projects recovered');

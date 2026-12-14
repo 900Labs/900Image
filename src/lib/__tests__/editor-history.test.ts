@@ -332,11 +332,56 @@ describe('large project replacement history', () => {
   beforeEach(resetEditor);
   afterEach(() => vi.restoreAllMocks());
 
+  function emulateStripCopies() {
+    // The shared canvas mock stores exact rectangles only. History writes compact
+    // masks in strips, so give these tests a pixel-backed 2D context instead.
+    const originalGetContext = HTMLCanvasElement.prototype.getContext;
+    const prepared = new WeakSet<CanvasRenderingContext2D>();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+      this: HTMLCanvasElement, type: string, options?: unknown,
+    ) {
+      const ctx = originalGetContext.call(this, type, options) as CanvasRenderingContext2D | null;
+      if (type !== '2d' || !ctx || prepared.has(ctx)) return ctx;
+      prepared.add(ctx);
+      let width = 0;
+      let height = 0;
+      let pixels = new Uint8ClampedArray();
+      const ensureSize = () => {
+        if (width !== this.width || height !== this.height) {
+          width = this.width;
+          height = this.height;
+          pixels = new Uint8ClampedArray(width * height * 4);
+        }
+      };
+      ctx.getImageData = (x, y, w, h) => {
+        ensureSize();
+        const image = new ImageData(w, h);
+        const colorSpace = (options as { colorSpace?: PredefinedColorSpace } | undefined)?.colorSpace ?? 'srgb';
+        Object.defineProperty(image, 'colorSpace', { value: colorSpace });
+        for (let row = 0; row < h; row++) {
+          const offset = ((y + row) * width + x) * 4;
+          image.data.set(pixels.subarray(offset, offset + w * 4), row * w * 4);
+        }
+        return image;
+      };
+      ctx.putImageData = ((image: ImageData, x: number, y: number,
+        dirtyX: number = 0, dirtyY: number = 0, dirtyWidth: number = image.width, dirtyHeight: number = image.height) => {
+        ensureSize();
+        for (let row = dirtyY; row < dirtyY + dirtyHeight; row++) {
+          const source = (row * image.width + dirtyX) * 4;
+          const target = ((y + row) * width + x + dirtyX) * 4;
+          pixels.set(image.data.subarray(source, source + dirtyWidth * 4), target);
+        }
+      }) as typeof ctx.putImageData;
+      return ctx;
+    } as typeof HTMLCanvasElement.prototype.getContext);
+  }
+
   function fixture(
     name: string,
     {
       id = 'shared-layer', width = size, height = size, opacity = 1,
-      firstPixel = 1, lastPixel = 1, maskPixel, colorSpace = 'srgb',
+      firstPixel = 1, lastPixel = 1, maskPixel, maskFirstPixel = 0, colorSpace = 'srgb',
     }: {
       id?: string;
       width?: number;
@@ -345,6 +390,7 @@ describe('large project replacement history', () => {
       firstPixel?: number;
       lastPixel?: number;
       maskPixel?: number;
+      maskFirstPixel?: number;
       colorSpace?: PredefinedColorSpace;
     } = {},
   ) {
@@ -369,7 +415,7 @@ describe('large project replacement history', () => {
     return {
       document: { layers: [layer], width, height, activeLayerId: id },
       reads: trackReads(layer.ctx, firstPixel, lastPixel),
-      maskReads: layer.maskCtx ? trackReads(layer.maskCtx, 0, maskPixel!) : [],
+      maskReads: layer.maskCtx ? trackReads(layer.maskCtx, maskFirstPixel, maskPixel!) : [],
     };
   }
 
@@ -393,6 +439,7 @@ describe('large project replacement history', () => {
   }
 
   it('reuses exact A/B/A/B pixel and mask planes while keeping each replacement undoable', async () => {
+    emulateStripCopies();
     countSmallFixturesAsLarge();
     const a = fixture('A', { opacity: 0.1, lastPixel: 1, maskPixel: 10 });
     const b = fixture('B', { opacity: 0.2, lastPixel: 2, maskPixel: 20 });
@@ -420,7 +467,8 @@ describe('large project replacement history', () => {
     expect(historyBytes).toBe(4 * 2 * largePlaneBytes);
 
     expect(b.reads.at(-1)).toBe(size);
-    expect(b.maskReads.at(-1)).toBe(size);
+    expect(b.maskReads.at(-1)! * size * 4).toBeLessThanOrEqual(512 * 1_024);
+    expect(b.maskReads.at(-1)).toBeLessThan(size);
     for (const heights of [aAgain.reads, aAgain.maskReads, bAgain.reads, bAgain.maskReads]) {
       expect(heights.length).toBeGreaterThan(1);
       expect(heights.reduce((sum, h) => sum + h, 0)).toBe(size);
@@ -480,6 +528,19 @@ describe('large project replacement history', () => {
     expect(otherShape.reads).toEqual([size / 2]);
     expect(savedOutsideLookback.data === savedA.data).toBe(false);
     expect(aOutsideLookback.reads).toHaveLength(2);
+  });
+
+  it('falls back to a complete RGBA read when a large mask is not reconstructible', async () => {
+    countSmallFixturesAsLarge();
+    const colored = fixture('colored', { maskPixel: 20, maskFirstPixel: 1 });
+    loadFixtures([colored, fixture('next')]);
+    await editor.restoreAutosave(project);
+    await editor.restoreAutosave(project);
+    expect(colored.maskReads).toEqual([Math.floor((512 * 1_024) / (size * 4)), size]);
+    const mask = getHistory().history[1].layers[0].maskData!;
+    expect('alpha' in mask).toBe(false);
+    expect(mask.data[0]).toBe(1);
+    expect(mask.data.at(-1)).toBe(20);
   });
 
   it('uses the real byte threshold to choose strip reads', async () => {
@@ -569,5 +630,177 @@ describe('large project replacement history', () => {
     expect(editor.activeLayerId).toBe(direction === 'redo' ? incoming.document.activeLayerId : outgoingId);
     expect(editor.width).toBe(direction === 'redo' ? 10 : 8);
     expect(editor.isDirty).toBe(true);
+  });
+});
+
+describe('compressed mask history integration', () => {
+  beforeEach(resetEditor);
+  afterEach(() => vi.restoreAllMocks());
+
+  it('stores exactly one byte per pixel only for reconstructible large masks', () => {
+    editor.newCanvas(4, 1);
+    editor.addBlankLayer();
+    editor.addLayerMask();
+    const estimatePixelBytes = limits.estimatePixelBytes;
+    let planeBytes = 16 * 1024 * 1024;
+    vi.spyOn(limits, 'estimatePixelBytes').mockImplementation((width, height) =>
+      width === 4 && height === 1 ? planeBytes : estimatePixelBytes(width, height),
+    );
+    const internal = editor as unknown as {
+      captureSnapshot(reuse?: boolean): { layers: { maskData: ImageData | { alpha: Uint8Array; rgb: 0 | 255; colorSpace: PredefinedColorSpace } }[] };
+    };
+    const mask = editor.activeLayer!.maskCtx!;
+    const capture = (pixels: number[], colorSpace: PredefinedColorSpace = 'srgb') => {
+      const image = new ImageData(4, 1);
+      image.data.set(pixels);
+      Object.defineProperty(image, 'colorSpace', { value: colorSpace });
+      vi.spyOn(mask, 'getImageData').mockReturnValueOnce(image);
+      return internal.captureSnapshot().layers[0].maskData;
+    };
+    const white = [0, 0, 0, 0, 255, 255, 255, 1, 255, 255, 255, 127, 255, 255, 255, 255];
+    const compressed = capture(white, 'display-p3');
+    expect('alpha' in compressed).toBe(true);
+    if (!('alpha' in compressed)) throw new Error('mask was not compressed');
+    expect(compressed.alpha.byteLength).toBe(4);
+    expect(Array.from(compressed.alpha)).toEqual([0, 1, 127, 255]);
+    expect(compressed.colorSpace).toBe('display-p3');
+    expect(compressed.rgb).toBe(255);
+    const black = [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 127, 0, 0, 0, 255];
+    const compactBlack = capture(black);
+    expect('alpha' in compactBlack).toBe(true);
+    if (!('alpha' in compactBlack)) throw new Error('black mask was not compressed');
+    expect(compactBlack.alpha.byteLength).toBe(4);
+    expect(Array.from(compactBlack.alpha)).toEqual([0, 1, 127, 255]);
+    expect(compactBlack.rgb).toBe(0);
+    const mixed = [...white];
+    mixed.splice(4, 3, 0, 0, 0);
+    expect('alpha' in capture(mixed)).toBe(false);
+
+    planeBytes--;
+    expect('alpha' in capture(white)).toBe(false);
+    planeBytes++;
+    for (const index of [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14]) {
+      const colored = [...white];
+      colored[index] = colored[index] === 0 ? 1 : 254;
+      const snapshot = capture(colored);
+      expect('alpha' in snapshot).toBe(false);
+      if ('alpha' in snapshot) throw new Error('colored mask was compressed');
+      expect(Array.from(snapshot.data)).toEqual(colored);
+    }
+  });
+
+  it('reuses compressed masks only when every pixel and the color space match', () => {
+    editor.newCanvas(4, 1);
+    editor.addBlankLayer();
+    editor.addLayerMask();
+    const estimatePixelBytes = limits.estimatePixelBytes;
+    vi.spyOn(limits, 'estimatePixelBytes').mockImplementation((width, height) =>
+      width === 4 && height === 1 ? 16 * 1024 * 1024 : estimatePixelBytes(width, height),
+    );
+    type Snapshot = { layers: { maskData: ImageData | { alpha: Uint8Array } }[] };
+    const internal = editor as unknown as { history: Snapshot[]; captureSnapshot(reuse?: boolean): Snapshot };
+    internal.history = [];
+    const ctx = editor.activeLayer!.maskCtx!;
+    const pixels = [0, 0, 0, 0, 255, 255, 255, 1, 255, 255, 255, 127, 255, 255, 255, 255];
+    const read = vi.spyOn(ctx, 'getImageData');
+    function capture(bytes: number[], colorSpace: PredefinedColorSpace = 'srgb') {
+      read.mockImplementation((_x, _y, width, height) => {
+        const image = new ImageData(width, height);
+        image.data.set(bytes);
+        Object.defineProperty(image, 'colorSpace', { value: colorSpace });
+        return image;
+      });
+      const snapshot = internal.captureSnapshot(true);
+      internal.history.push(snapshot);
+      return snapshot.layers[0].maskData;
+    }
+    const original = capture(pixels);
+    expect('alpha' in original).toBe(true);
+    expect(capture(pixels)).toBe(original);
+    const black = [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 127, 0, 0, 0, 255];
+    const blackSnapshot = capture(black);
+    expect('alpha' in blackSnapshot).toBe(true);
+    expect(blackSnapshot).not.toBe(original);
+    expect(capture(black)).toBe(blackSnapshot);
+    const changedFirst = [...pixels];
+    changedFirst.splice(0, 4, 255, 255, 255, 1);
+    expect(capture(changedFirst)).not.toBe(original);
+    const changedLast = [...pixels];
+    changedLast[15] = 254;
+    expect(capture(changedLast)).not.toBe(original);
+    expect(capture(pixels, 'display-p3')).not.toBe(original);
+  });
+
+  it('keeps the active mask in RGBA and restores it when a touch gesture is cancelled', () => {
+    editor.newCanvas(4, 1);
+    editor.addBlankLayer();
+    editor.addLayerMask();
+    const estimatePixelBytes = limits.estimatePixelBytes;
+    vi.spyOn(limits, 'estimatePixelBytes').mockImplementation((width, height) =>
+      width === 4 && height === 1 ? 16 * 1024 * 1024 : estimatePixelBytes(width, height),
+    );
+    const ctx = editor.activeLayer!.maskCtx!;
+    const before = new ImageData(4, 1);
+    before.data.set([0, 0, 0, 0, 255, 255, 255, 1, 255, 255, 255, 127, 255, 255, 255, 255]);
+    ctx.putImageData(before, 0, 0);
+    const token = editor.beginGestureHistory();
+    expect(token).not.toBeNull();
+    const internal = editor as unknown as {
+      gestureHistory: { snapshot: { layers: { maskData: ImageData | { alpha: Uint8Array } }[] } };
+    };
+    const saved = internal.gestureHistory.snapshot.layers[0].maskData;
+    expect('alpha' in saved).toBe(false);
+    const changed = new ImageData(4, 1);
+    changed.data.fill(42);
+    ctx.putImageData(changed, 0, 0);
+    const put = vi.spyOn(ctx, 'putImageData');
+    editor.endGestureHistory(token!, false);
+    expect(put).toHaveBeenCalledWith(saved, 0, 0);
+    expect(Array.from(ctx.getImageData(0, 0, 4, 1).data)).toEqual(Array.from(before.data));
+    expect(editor.isGestureHistoryActive(token!)).toBe(false);
+  });
+
+  it('charges the full logical size and restores mask pixels through undo and redo', () => {
+    editor.newCanvas(4, 1);
+    editor.addBlankLayer();
+    editor.addLayerMask();
+    const id = editor.activeLayerId!;
+    const logicalPlaneBytes = 16 * 1024 * 1024;
+    const estimatePixelBytes = limits.estimatePixelBytes;
+    vi.spyOn(limits, 'estimatePixelBytes').mockImplementation((width, height) =>
+      width === 4 && height === 1 ? logicalPlaneBytes : estimatePixelBytes(width, height),
+    );
+    const internal = editor as unknown as {
+      historyBytes: number;
+      redoBytes: number;
+      history: unknown[];
+      redoStack: unknown[];
+    };
+    internal.history = [];
+    internal.redoStack = [];
+    internal.historyBytes = 0;
+    internal.redoBytes = 0;
+
+    const before = [0, 0, 0, 0, 255, 255, 255, 1, 255, 255, 255, 127, 255, 255, 255, 255];
+    const after = [254, 255, 255, 255, 255, 255, 255, 200, 0, 0, 0, 0, 255, 255, 255, 1];
+    const writeMask = (pixels: number[]) => {
+      const image = new ImageData(4, 1);
+      image.data.set(pixels);
+      editor.activeLayer!.maskCtx!.putImageData(image, 0, 0);
+    };
+    const maskPixels = () => Array.from(editor.activeLayer!.maskCtx!.getImageData(0, 0, 4, 1).data);
+
+    writeMask(before);
+    editor.setLayerOpacity(id, 0.5);
+    writeMask(after);
+    expect(internal.historyBytes).toBe(2 * logicalPlaneBytes);
+    editor.undo();
+    expect(maskPixels()).toEqual(before);
+    expect(editor.activeLayer?.opacity).toBe(1);
+    expect(internal.redoBytes).toBe(2 * logicalPlaneBytes);
+    editor.redo();
+    expect(maskPixels()).toEqual(after);
+    expect(editor.activeLayer?.opacity).toBe(0.5);
+    expect(internal.historyBytes).toBe(2 * logicalPlaneBytes);
   });
 });

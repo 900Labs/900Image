@@ -173,6 +173,53 @@ async function verifyLargeProject(page, context) {
   assert.equal(updated.layers[0].dataUrl, replacement.layers[0].dataUrl);
 }
 
+// Mask brush strokes can change a restored document without touching its paint.
+async function verifyRestoredMaskEdit(context, open) {
+  const page = await open();
+  await make(page, 600);
+  await button(page, 'Add layer mask').click();
+  const original = JSON.parse(await download(page)).layers[0];
+  await context.clock.fastForward(31000);
+  await waitForRecords(page, entries => entries.length === 1 && entries[0].width === 600);
+  await page.reload();
+  await button(page, 'Restore').click();
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+
+  const saveMask = async () => {
+    const saved = JSON.parse(await download(page));
+    assert.equal(saved.activeLayerId, original.id);
+    assert.equal(saved.layers.length, 1);
+    const layer = saved.layers[0];
+    assert(layer.maskEnabled && layer.maskDataUrl);
+    assert(layer.dataUrl === original.dataUrl, 'Mask editing must preserve the layer PNG');
+    return layer.maskDataUrl;
+  };
+  assert(await saveMask() === original.maskDataUrl, 'Restore must preserve the original mask');
+  await button(page, 'Paint mask').click();
+  await button(page, 'Hide').click();
+  await page.locator('main canvas').first().click();
+  const edited = await saveMask();
+  const maskAlpha = src => page.evaluate(async url => {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 600;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    const alpha = p => ctx.getImageData(p, p, 1, 1).data[3];
+    return [alpha(300), alpha(0)];
+  }, src);
+  assert.deepEqual(await maskAlpha(original.maskDataUrl), [255, 255]);
+  const [center, corner] = await maskAlpha(edited);
+  assert(center < 255 && corner === 255, 'Hide must reduce mask alpha only in the painted area');
+  await button(page, 'Undo').click();
+  assert(await saveMask() === original.maskDataUrl, 'Undo must save the original mask');
+  await button(page, 'Redo').click();
+  assert(await saveMask() === edited, 'Redo must save the painted mask');
+  await page.close();
+}
+
 // Inspect each small record separately; do not materialize every stored project
 // at once, since other recovery tests exercise large images.
 async function storedPixels(page) {
@@ -417,7 +464,7 @@ const server = await preview({ preview: { host: '127.0.0.1', port: 0 }, logLevel
 try {
   for (const name of names) {
     // Each scenario starts with an empty disposable profile.
-    for (const scenario of [verifyRecovery, verifySharedCopyFork]) {
+    for (const scenario of [verifyRecovery, verifySharedCopyFork, verifyRestoredMaskEdit]) {
       const context = await engines[name].launchPersistentContext('', {
         channel: ['chrome', 'msedge'].includes(name) ? name : undefined, locale: 'en-US', acceptDownloads: true,
       });
@@ -427,7 +474,7 @@ try {
         await context.close();
       }
     }
-    console.log(name, 'independent autosaves, idle tabs, selective restore/discard, replacement guards, post-save recovery, large masked project, legacy overwrite and shared-copy fork passed');
+    console.log(name, 'independent autosaves, idle tabs, selective restore/discard, replacement guards, post-save recovery, large masked project, legacy overwrite, shared-copy fork and restored mask edits passed');
   }
 } finally {
   await server.close();
