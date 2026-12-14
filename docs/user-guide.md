@@ -84,6 +84,8 @@ The dot beside **Save** marks unsaved changes. Finish or reset an active edit fi
 
 The editor checks for changes about every 30 seconds and tries again when the page becomes hidden. Each open project with layers gets its own recovery copy in this browser profile on this site. A second tab can edit independently. If two tabs edit the same recovered copy, the editor saves each version separately. When both tabs are due to save at once, one may wait briefly for the other to finish.
 
+If you used this site before the update, the list may take longer to appear because the browser reads older copies one at a time. Keep the same browser profile and site data. Clearing them can delete your recovery copies.
+
 1. Reopen the editor or choose **Recover projects** in the toolbar.
 2. Select a copy by date, dimensions and layer count, then choose **Restore**. Use **Save** to download a portable backup.
 3. Choose **Start fresh** to leave all copies in place. To free space, select an unwanted copy, choose **Discard** and confirm. Only that copy is removed.

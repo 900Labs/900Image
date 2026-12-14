@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright';
 import { preview } from 'vite';
@@ -117,18 +118,59 @@ async function verifyLargeProject(page, context) {
     assert(saved.layers[0].dataUrl === dataUrl, step + ' changed the layer PNG');
     assert(saved.layers[0].maskDataUrl === maskDataUrl, step + ' changed the mask PNG');
   };
-  await pick(page, 'Load', {
-    name: 'texture.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
-  });
-  await check('Load');
+  // Use the real file picker path. Passing the entire JSON as a Playwright
+  // buffer can exhaust memory in WebKit before the editor reads the file.
+  const directory = await mkdtemp(join(tmpdir(), '900image-recovery-'));
+  try {
+    const file = join(directory, 'texture.json');
+    await writeFile(file, JSON.stringify(project));
+    await pick(page, 'Load', file);
+    await check('Load');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
   await context.clock.fastForward(31000);
-  await waitForRecords(page, entries => entries.some(entry => entry.width === size));
+  const copies = await waitForRecords(page, entries => entries.some(entry => entry.width === size));
   await page.reload();
   await page.locator('#autosave-entry').waitFor();
   assert.match(await page.locator('#autosave-details').innerText(), /1152/);
   await button(page, 'Restore').click();
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   await check('Restore');
+
+  // An older editor can overwrite the selected key without the listing metadata.
+  await button(page, 'Recover projects').click();
+  const chooser = page.locator('#autosave-entry');
+  const key = await chooser.inputValue();
+  assert.match(await page.locator('#autosave-details').innerText(), /1152/);
+  const replacement = await smallProject(page);
+  replacement.savedAt = copies.find(entry => entry.width === size).savedAt + 1;
+  await page.evaluate(async ({ key, replacement }) => {
+    const request = operation => new Promise((resolve, reject) => {
+      operation.onsuccess = () => resolve(operation.result);
+      operation.onerror = () => reject(operation.error);
+    });
+    const db = await request(indexedDB.open('900image', 1));
+    try {
+      const index = db.transaction('projects').objectStore('projects').index('recoveryListing');
+      if (!(await request(index.getAllKeys())).includes(key)) throw new Error('Expected an indexed recovery copy');
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('projects', 'readwrite');
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error);
+        tx.objectStore('projects').put(replacement, key);
+      });
+    } finally { db.close(); }
+  }, { key, replacement });
+  await button(page, 'Restore').click();
+  await page.locator('#autosave-details').filter({ hasText: '7 × 7' }).waitFor();
+  assert.equal(await chooser.inputValue(), key);
+  assert.match(await dimensions(page), /1152/, 'A stale selection must leave the current project intact');
+  await button(page, 'Restore').click();
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  const updated = JSON.parse(await download(page));
+  assert.equal(updated.activeLayerId, replacement.activeLayerId);
+  assert.equal(updated.layers[0].dataUrl, replacement.layers[0].dataUrl);
 }
 
 // Inspect each small record separately; do not materialize every stored project
@@ -174,9 +216,8 @@ async function waitForPixels(page, predicate) {
   assert.fail('Timed out waiting for recovery pixels');
 }
 
-async function verifySharedCopyFork(context, open) {
-  const seed = await open();
-  const dataUrl = await seed.evaluate(() => {
+async function smallProject(page) {
+  const dataUrl = await page.evaluate(() => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 7;
     const ctx = canvas.getContext('2d');
@@ -184,9 +225,14 @@ async function verifySharedCopyFork(context, open) {
     ctx.fillRect(0, 0, 7, 7);
     return canvas.toDataURL();
   });
-  const project = { version: 1, canvasWidth: 7, canvasHeight: 7, savedAt: 1, activeLayerId: 'seed',
+  return { version: 1, canvasWidth: 7, canvasHeight: 7, savedAt: 1, activeLayerId: 'seed',
     layers: [{ id: 'seed', name: 'Shared paint', x: 0, y: 0, width: 7, height: 7,
       visible: true, opacity: 1, blendMode: 'normal', dataUrl, maskDataUrl: null, maskEnabled: false }] };
+}
+
+async function verifySharedCopyFork(context, open) {
+  const seed = await open();
+  const project = await smallProject(seed);
   await pick(seed, 'Load', { name: 'shared.json', mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify(project)) });
   await seed.getByText('Shared paint', { exact: true }).waitFor();
@@ -381,7 +427,7 @@ try {
         await context.close();
       }
     }
-    console.log(name, 'independent autosaves, idle tabs, selective restore/discard, replacement guards, post-save recovery, large masked project and shared-copy fork passed');
+    console.log(name, 'independent autosaves, idle tabs, selective restore/discard, replacement guards, post-save recovery, large masked project, legacy overwrite and shared-copy fork passed');
   }
 } finally {
   await server.close();

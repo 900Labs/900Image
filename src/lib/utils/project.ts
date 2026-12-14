@@ -186,17 +186,66 @@ export async function importProject(project: ProjectFile): Promise<{
   };
 }
 
+// Keep the embedded PNGs out of a second, project-sized JSON string. Build
+// the two object levels in property order and let JSON escape all metadata.
+function projectBlob(project: ProjectFile): Blob {
+  const chunkSize = 256 * 1024;
+  const type = 'application/json';
+  if (project.layers.every(layer => layer.dataUrl.length < chunkSize && (layer.maskDataUrl?.length ?? 0) < chunkSize)) {
+    return new Blob([JSON.stringify(project)], { type });
+  }
+
+  const parts: BlobPart[] = [];
+  function appendObject(object: ProjectFile | ProjectLayerData) {
+    parts.push('{');
+    let separator = '';
+    for (const [key, value] of Object.entries(object)) {
+      if (value === undefined) continue;
+      parts.push(separator, JSON.stringify(key), ':');
+      separator = ',';
+      if (key === 'layers' && Array.isArray(value)) {
+        parts.push('[');
+        value.forEach((layer, index) => {
+          if (index) parts.push(',');
+          appendObject(layer);
+        });
+        parts.push(']');
+      } else if ((key === 'dataUrl' || key === 'maskDataUrl') && typeof value === 'string' &&
+          value.length >= chunkSize && value.startsWith(PROJECT_DATA_URL_PREFIX) && !/[^A-Za-z0-9+/=;:,]/.test(value)) {
+        // The base64 alphabet needs no JSON escapes. Bound UTF-8 conversion
+        // to one chunk at a time, including on browsers that copy strings.
+        parts.push('"');
+        for (let at = 0; at < value.length; at += chunkSize) {
+          parts.push(new Blob([value.slice(at, at + chunkSize)]));
+        }
+        parts.push('"');
+      } else {
+        parts.push(JSON.stringify(value));
+      }
+    }
+    parts.push('}');
+  }
+  appendObject(project);
+  return new Blob(parts, { type });
+}
+
 export function downloadProject(project: ProjectFile): void {
-  const blob = new Blob([JSON.stringify(project)], { type: 'application/json' });
+  // Each embedded character needs at least one byte, even before JSON overhead.
+  const chars = project.layers.reduce((n, layer) => n + layer.dataUrl.length + (layer.maskDataUrl?.length ?? 0), 0);
+  if (chars > LIMITS.maxProjectFileBytes) throw new UserFacingError('Project file is too large.');
+  const blob = projectBlob(project);
   if (blob.size > LIMITS.maxProjectFileBytes) {
     throw new UserFacingError('Project file is too large.');
   }
   const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `900image-project-${Date.now()}.json`;
-  a.click();
-  URL.revokeObjectURL(url);
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `900image-project-${Date.now()}.json`;
+    a.click();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 export async function loadProjectFile(file: File): Promise<ProjectFile> {

@@ -1,4 +1,4 @@
-import { IDBDatabase, IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
+import { IDBDatabase, IDBFactory, IDBIndex, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectFile } from '../utils/project';
 import { bytesToDataUrl, RASTER_FIXTURES } from './binary-fixtures';
@@ -16,6 +16,14 @@ function project(savedAt: number, name = 'Layer 1'): ProjectFile {
       x: 0, y: 0, opacity: 1, visible: true, blendMode: 'normal',
     }],
   };
+}
+
+function maskedProject(savedAt: number): ProjectFile {
+  const file = project(savedAt, `Layer ${savedAt}`);
+  // Base64 whitespace reaches the combined listing threshold with a small, valid PNG.
+  const padded = png.padEnd(512 * 1024);
+  Object.assign(file.layers[0], { dataUrl: padded, maskDataUrl: padded, maskEnabled: true });
+  return file;
 }
 
 function openExistingDatabase(): Promise<IDBDatabase> {
@@ -108,6 +116,89 @@ describe('IndexedDB recovery', () => {
     await expect(storage.loadAutosave('autosave:first', 100)).resolves.toMatchObject(first);
     await expect(storage.loadAutosave('autosave:second', 200)).resolves.toMatchObject(second);
     await expect(storage.loadAutosave()).resolves.toBeNull();
+  });
+
+  it('lists three large masked projects using only keys and reads just the selected project on Restore', async () => {
+    const files = [maskedProject(100), maskedProject(300), maskedProject(200)];
+    for (const file of files) {
+      expect(await storage.saveAutosave(file, 'autosave:' + file.savedAt)).toBe(true);
+      expect(file).not.toHaveProperty('recoveryListing');
+    }
+
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const reads = [
+      get, vi.spyOn(IDBObjectStore.prototype, 'getAll'), vi.spyOn(IDBObjectStore.prototype, 'openCursor'),
+      vi.spyOn(IDBIndex.prototype, 'get'), vi.spyOn(IDBIndex.prototype, 'getAll'), vi.spyOn(IDBIndex.prototype, 'openCursor'),
+    ];
+    await expect(storage.listAutosaves()).resolves.toEqual([300, 200, 100].map(savedAt => ({
+      key: 'autosave:' + savedAt, savedAt, canvasWidth: 2, canvasHeight: 2, layerCount: 1,
+    })));
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
+
+    const restored = await storage.loadAutosave('autosave:200', 200);
+    expect(get.mock.calls).toEqual([['autosave:200']]);
+    expect(restored).toMatchObject(files[2]);
+    expect(restored).not.toHaveProperty('recoveryListing');
+  });
+
+  it('keeps existing version 1 stores without an index readable and unchanged', async () => {
+    const db = await openExistingDatabase();
+    db.close();
+    const key = 'autosave:old';
+    const file = maskedProject(100);
+    expect(await storage.saveAutosave(file, key)).toBe(true);
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    await expect(storage.listAutosaves()).resolves.toEqual([
+      { key, savedAt: 100, canvasWidth: 2, canvasHeight: 2, layerCount: 1 },
+    ]);
+    expect(get.mock.calls).toEqual([[key]]);
+    expect(await readRaw(key)).toEqual(file);
+  });
+
+  it('observes an older tab replacing an indexed record and guards against stale changes', async () => {
+    const key = 'autosave:updated';
+    await storage.saveAutosave(maskedProject(100), key);
+    expect(await readRaw(key)).toHaveProperty('recoveryListing');
+    const newer = project(200);
+    await writeRaw([[key, newer], ['autosave', project(50)]]);
+    expect((await storage.listAutosaves()).map(entry => [entry.key, entry.savedAt])).toEqual([[key, 200], ['autosave', 50]]);
+    expect(await storage.loadAutosave(key, 100)).toBeNull();
+    expect(await storage.writeAutosave(project(300), key, 100)).toBe('stale');
+    expect(await storage.clearAutosave(key, 100)).toBe(false);
+    expect(await readRaw(key)).toEqual(newer);
+    expect(await storage.writeAutosave(maskedProject(300), key, 200)).toBe('written');
+    expect(await storage.clearAutosave(key, 300)).toBe(true);
+    expect((await storage.listAutosaves()).map(entry => entry.key)).toEqual(['autosave']);
+  });
+
+  it('validates records with invalid listing data and checks actual project content on Restore', async () => {
+    await storage.listAutosaves();
+    const file = project(100);
+    const corrupt = { ...file, version: 99 };
+    await writeRaw([
+      ['autosave:valid', { ...file, recoveryListing: [1, 999, 0, 2, 1] }],
+      ['autosave:invalid', { ...corrupt, recoveryListing: [2] }],
+      ['manual-project', { ...file, recoveryListing: [1, 100, 2, 2, 1] }],
+    ]);
+    await expect(storage.listAutosaves()).resolves.toEqual([
+      { key: 'autosave:valid', savedAt: 100, canvasWidth: 2, canvasHeight: 2, layerCount: 1 },
+    ]);
+    await writeRaw([['autosave:broken', { ...corrupt, recoveryListing: [1, 100, 2, 2, 1] }]]);
+    expect(await storage.loadAutosave('autosave:broken', 100)).toBeNull();
+    expect(await readRaw('autosave:broken')).toMatchObject(corrupt);
+  });
+
+  it('only indexes validated session writes and ignores caller-supplied listing data', async () => {
+    const file = { ...maskedProject(100), recoveryListing: [1, 999, 3, 3, 3] };
+    await storage.saveAutosave(file, 'autosave:good');
+    await storage.saveAutosave(file, 'autosave');
+    await storage.saveAutosave({ ...file, version: 99 }, 'autosave:bad');
+    expect(await readRaw('autosave:good')).toHaveProperty('recoveryListing', [1, 100, 2, 2, 1]);
+    expect(await readRaw('autosave')).not.toHaveProperty('recoveryListing');
+    expect(await readRaw('autosave:bad')).not.toHaveProperty('recoveryListing');
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    expect((await storage.listAutosaves()).map(entry => entry.key)).toEqual(['autosave', 'autosave:good']);
+    expect(get.mock.calls).toEqual([['autosave'], ['autosave:bad']]);
   });
 
   it('keeps the legacy record and skips unrelated or corrupt records without deleting them', async () => {

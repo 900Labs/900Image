@@ -41,6 +41,7 @@
     "test:psd": "node scripts/psd-compatibility.mjs",
     "test:project": "node scripts/project-compatibility.mjs",
     "test:large-image": "node scripts/large-image.mjs",
+    "test:chooser": "node scripts/recovery-chooser.mjs",
     "test:adjustments": "node scripts/adjustment-smoke.mjs",
     "test:history": "node scripts/desktop-history.mjs",
     "test:accessibility": "node scripts/desktop-accessibility.mjs",

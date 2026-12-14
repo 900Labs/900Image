@@ -1,3 +1,4 @@
+import { validateCanvasSize, validateLayerCount } from './limits';
 import { validateProjectFile, type ProjectFile } from './project';
 
 const DB_NAME = '900image';
@@ -6,6 +7,8 @@ const STORE_NAME = 'projects';
 const LEGACY_KEY = 'autosave';
 const SESSION_PREFIX = 'autosave:';
 const LARGE_CHECKPOINT_CHARS = 1024 * 1024;
+const LISTING_INDEX = 'recoveryListing';
+const LISTING_VERSION = 1;
 
 export interface AutosaveEntry {
   key: string;
@@ -30,7 +33,11 @@ function openDB(): Promise<IDBDatabase> {
     let blocked = false;
     request.onupgradeneeded = () => {
       const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        // Keep version 1 so existing installations and older tabs can still open it.
+        const store = db.createObjectStore(STORE_NAME);
+        store.createIndex(LISTING_INDEX, LISTING_INDEX);
+      }
     };
     request.onblocked = () => {
       blocked = true;
@@ -81,34 +88,69 @@ function savedAtOf(record: unknown): number | undefined {
   if (typeof record.savedAt === 'number' && Number.isFinite(record.savedAt)) return record.savedAt;
 }
 
+function projectEntry(key: string, raw: unknown): AutosaveEntry | undefined {
+  const savedAt = savedAtOf(raw);
+  if (savedAt === undefined) return;
+  try {
+    const { canvasWidth, canvasHeight, layers } = validateProjectFile(raw);
+    return { key, savedAt, canvasWidth, canvasHeight, layerCount: layers.length };
+  } catch {
+    // Keep invalid records in storage without offering them for recovery.
+    return;
+  }
+}
+
+function indexedEntry(key: IDBValidKey, fields: IDBValidKey): AutosaveEntry | undefined {
+  if (!isAutosaveKey(key) || key === LEGACY_KEY || !Array.isArray(fields) || fields.length !== 5) return;
+  const [version, savedAt, canvasWidth, canvasHeight, layerCount] = fields;
+  if (version !== LISTING_VERSION || typeof savedAt !== 'number' || !Number.isFinite(savedAt) ||
+      typeof canvasWidth !== 'number' || typeof canvasHeight !== 'number' || typeof layerCount !== 'number') return;
+  try {
+    validateCanvasSize(canvasWidth, canvasHeight);
+    validateLayerCount(layerCount);
+    return { key, savedAt, canvasWidth, canvasHeight, layerCount };
+  } catch {
+    return;
+  }
+}
+
+function listUnindexed(store: IDBObjectStore, entries: Map<string, AutosaveEntry>): void {
+  // A key cursor avoids prefetching full project values. Only one fallback
+  // read is outstanding, even on version 1 databases created without the index.
+  const request = store.openKeyCursor(IDBKeyRange.bound(LEGACY_KEY, 'autosave;', false, true));
+  request.onsuccess = () => {
+    const cursor = request.result;
+    if (!cursor) return;
+    const key = cursor.key;
+    if (!isAutosaveKey(key) || entries.has(key)) {
+      cursor.continue();
+      return;
+    }
+    const read = store.get(key);
+    read.onsuccess = () => {
+      const entry = projectEntry(key, read.result);
+      if (entry) entries.set(key, entry);
+      cursor.continue();
+    };
+  };
+}
+
 export async function listAutosaves(): Promise<AutosaveEntry[]> {
-  const entries: AutosaveEntry[] = [];
+  const entries = new Map<string, AutosaveEntry>();
   await transact('readonly', (store) => {
-    // The exclusive upper bound is the next character after the session-key colon.
-    const request = store.openCursor(IDBKeyRange.bound(LEGACY_KEY, 'autosave;', false, true));
+    if (!store.indexNames.contains(LISTING_INDEX)) return listUnindexed(store, entries);
+    // Both cursors see one snapshot. An older tab replacing a project without
+    // listing metadata automatically removes its index entry in the same write.
+    const request = store.index(LISTING_INDEX).openKeyCursor();
     request.onsuccess = () => {
       const cursor = request.result;
-      if (!cursor) return;
-      if (isAutosaveKey(cursor.key)) {
-        const raw: unknown = cursor.value;
-        const savedAt = savedAtOf(raw);
-        if (savedAt !== undefined) {
-          try {
-            // Validate one record at a time without decoding its layer images or retaining their data.
-            const project = validateProjectFile(raw);
-            entries.push({
-              key: cursor.key, savedAt, canvasWidth: project.canvasWidth,
-              canvasHeight: project.canvasHeight, layerCount: project.layers.length,
-            });
-          } catch {
-            // Retain corrupt records for a later recovery attempt.
-          }
-        }
-      }
+      if (!cursor) return listUnindexed(store, entries);
+      const entry = indexedEntry(cursor.primaryKey, cursor.key);
+      if (entry) entries.set(entry.key, entry);
       cursor.continue();
     };
   });
-  return entries.sort((a, b) => b.savedAt - a.savedAt || a.key.localeCompare(b.key));
+  return [...entries.values()].sort((a, b) => b.savedAt - a.savedAt || a.key.localeCompare(b.key));
 }
 
 export async function loadAutosave(key = LEGACY_KEY, expectedSavedAt?: number): Promise<ProjectFile | null> {
@@ -134,12 +176,23 @@ export async function saveAutosave(project: ProjectFile, key: string, expectedSa
 export async function writeAutosave(project: ProjectFile, key: string, expectedSavedAt?: number): Promise<AutosaveWriteResult> {
   if (!Number.isFinite(project.savedAt) || (expectedSavedAt !== undefined && !Number.isFinite(expectedSavedAt))) return 'failed';
   return changeAutosave(key, expectedSavedAt, (store) => {
-    store.put(project, key);
     const chars = project.layers.reduce((n, layer) => n + layer.dataUrl.length + (layer.maskDataUrl?.length ?? 0), 0);
+    const large = chars >= LARGE_CHECKPOINT_CHARS;
+    // Only the storage layer supplies the listing. Restore still validates
+    // the selected project and its timestamp against the actual record.
+    const record: ProjectFile & { recoveryListing?: number[] } = { ...project };
+    delete record.recoveryListing;
+    if (large && key !== LEGACY_KEY && store.indexNames.contains(LISTING_INDEX)) {
+      const entry = projectEntry(key, record);
+      if (entry) {
+        record.recoveryListing = [LISTING_VERSION, entry.savedAt, entry.canvasWidth, entry.canvasHeight, entry.layerCount];
+      }
+    }
+    store.put(record, key);
     // In a temporary Chromium profile a large value can become unreadable if the
     // writer closes immediately after commit. Queue a read before commit so a
     // failed read aborts the write. Avoid materializing another JS project.
-    if (chars >= LARGE_CHECKPOINT_CHARS) store.get(key);
+    if (large) store.get(key);
   });
 }
 
