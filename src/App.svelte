@@ -28,6 +28,7 @@
   import { toast } from './lib/stores/toast.svelte';
   import { i18n } from './lib/utils/i18n.svelte';
   import { readToolShortcuts, saveToolShortcuts, shortcutKey } from './lib/utils/shortcuts';
+  import { PeriodicAutosave } from './lib/utils/periodic-autosave';
   import { RecoverySession } from './lib/utils/recovery';
   import { clearAutosave, listAutosaves, loadAutosave, type AutosaveEntry } from './lib/utils/storage';
   import { getErrorMessage } from './lib/utils/limits';
@@ -294,17 +295,24 @@
 
   onMount(() => {
     void checkRecovery();
-    const timer = setInterval(checkpoint, 30000);
+    const autosave = new PeriodicAutosave(checkpoint);
+    const timer = setInterval(() => {
+      if (!entries && editor.layers.length) void autosave.periodic();
+    }, 30000);
+    function saveOnExit() {
+      void autosave.immediate();
+    }
     function saveWhenHidden() {
-      if (document.visibilityState === 'hidden') void checkpoint();
+      if (document.visibilityState === 'hidden') saveOnExit();
     }
     document.addEventListener('visibilitychange', saveWhenHidden);
-    window.addEventListener('pagehide', checkpoint);
+    window.addEventListener('pagehide', saveOnExit);
     return () => {
       checkId++;
       clearInterval(timer);
+      autosave.dispose();
       document.removeEventListener('visibilitychange', saveWhenHidden);
-      window.removeEventListener('pagehide', checkpoint);
+      window.removeEventListener('pagehide', saveOnExit);
     };
   });
 </script>

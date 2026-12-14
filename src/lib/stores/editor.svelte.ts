@@ -25,7 +25,7 @@ import {
 interface LayerSnapshot {
   id: string;
   name: string;
-  data: ImageData;
+  readonly data: ImageData;
   x: number;
   y: number;
   width: number;
@@ -35,7 +35,7 @@ interface LayerSnapshot {
   blendMode: Layer['blendMode'];
   clipped?: boolean;
   clippingPassThrough?: boolean;
-  maskData: ImageData | null;
+  readonly maskData: ImageData | null;
   maskEnabled: boolean;
   isAdjustment: boolean;
   adjustmentVersion: AdjustmentVersion;
@@ -52,6 +52,55 @@ interface HistorySnapshot {
 
 interface LayerWithOriginal extends Layer {
   _originalImageData?: ImageData | null;
+}
+
+const PROJECT_HISTORY_MIN_PLANE_BYTES = 16 * 1024 * 1024;
+const PROJECT_HISTORY_STRIP_BYTES = 512 * 1024;
+const PROJECT_HISTORY_LOOKBACK = 4;
+
+function matchesHistoryStrip(plane: ImageData, byteOffset: number, strip: Uint32Array): boolean {
+  const saved = new Uint32Array(plane.data.buffer, plane.data.byteOffset + byteOffset, strip.length);
+  for (let i = 0; i < strip.length; i++) {
+    if (saved[i] !== strip[i]) return false;
+  }
+  return true;
+}
+
+function captureHistoryPlane(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  recentLayers: readonly LayerSnapshot[],
+  kind: 'data' | 'maskData',
+): ImageData {
+  if (recentLayers.length === 0) return ctx.getImageData(0, 0, width, height);
+
+  const candidates = new Set<ImageData>();
+  for (const layer of recentLayers) {
+    const plane = layer[kind];
+    if (plane?.width === width && plane.height === height && plane.data instanceof Uint8ClampedArray) {
+      candidates.add(plane);
+    }
+  }
+
+  const rowBytes = estimatePixelBytes(width, 1);
+  const stripRows = Math.max(1, Math.floor(PROJECT_HISTORY_STRIP_BYTES / rowBytes));
+  // Read each strip once and drop mismatches before reading the next strip.
+  for (let y = 0; y < height && candidates.size > 0; y += stripRows) {
+    const strip = ctx.getImageData(0, y, width, Math.min(stripRows, height - y));
+    const { data } = strip;
+    const words = data instanceof Uint8ClampedArray
+      ? new Uint32Array(data.buffer, data.byteOffset, data.length / Uint32Array.BYTES_PER_ELEMENT)
+      : null;
+    for (const candidate of candidates) {
+      if (!words || candidate.colorSpace !== strip.colorSpace || !matchesHistoryStrip(candidate, y * rowBytes, words)) {
+        candidates.delete(candidate);
+      }
+    }
+  }
+
+  // Snapshots only read these private planes, and putImageData copies them to live canvases.
+  return candidates.values().next().value ?? ctx.getImageData(0, 0, width, height);
 }
 
 class EditorStore {
@@ -110,7 +159,6 @@ class EditorStore {
   private finalizingPreviews = false;
   private gestureHistory = $state.raw<{ token: symbol; snapshot: HistorySnapshot; layer: Layer; layers: Layer[]; wasDirty: boolean; lastVersion: number } | null>(null);
   private history: HistorySnapshot[] = [];
-  private historyIndex = -1;
   private historyBytes = 0;
   private redoStack: HistorySnapshot[] = [];
   private redoBytes = 0;
@@ -227,7 +275,6 @@ class EditorStore {
     }
     while (this.historyBytes + this.redoBytes + bytes > LIMITS.maxHistoryBytes && this.history.length > 0) {
       this.historyBytes -= this.estimateSnapshotBytes(this.history.shift()!);
-      this.historyIndex = Math.max(-1, this.historyIndex - 1);
     }
     while (this.historyBytes + this.redoBytes + bytes > LIMITS.maxHistoryBytes && this.redoStack.length > 0) {
       this.redoBytes -= this.estimateSnapshotBytes(this.redoStack.shift()!);
@@ -1408,7 +1455,7 @@ class EditorStore {
     const result = await importProject(project);
     try {
       this.assertUnchanged(version);
-      this.pushHistory(false);
+      this.pushHistory(false, 'projectReplacement');
     } catch (error) {
       releaseLayerCanvases(result.layers);
       throw error;
@@ -1452,51 +1499,52 @@ class EditorStore {
     ctx.strokeRect(cx - 0.5, cy - 0.5, cw + 1, ch + 1);
   }
 
-  private pushHistory(changed = true): void {
+  private pushHistory(changed = true, kind: 'edit' | 'projectReplacement' = 'edit'): void {
     if (!this.finalizingPreviews) this.finishPendingPreviews();
     if (changed) this.markDocumentChanged();
     if (this.gestureHistory) this.endGestureHistory(this.gestureHistory.token, true);
     if (!this.prepareHistoryCapture()) return;
-    this.appendHistorySnapshot(this.captureSnapshot());
+    this.appendHistorySnapshot(this.captureSnapshot(kind === 'projectReplacement'));
   }
 
   private appendHistorySnapshot(snapshot: HistorySnapshot): void {
-    if (this.historyIndex < this.history.length - 1) {
-      this.historyBytes -= this.history
-        .slice(this.historyIndex + 1)
-        .reduce((sum, item) => sum + this.estimateSnapshotBytes(item), 0);
-      this.history = this.history.slice(0, this.historyIndex + 1);
-    }
     this.clearRedo();
     this.history.push(snapshot);
     this.historyBytes += this.estimateSnapshotBytes(snapshot);
-    this.historyIndex = this.history.length - 1;
     this.trimHistory();
     this.updateHistoryFlags();
   }
 
-  private captureSnapshot(): HistorySnapshot {
+  private captureSnapshot(reuseProjectPlanes = false): HistorySnapshot {
+    const recent = reuseProjectPlanes ? this.history.slice(-PROJECT_HISTORY_LOOKBACK).reverse() : [];
     return {
       documentId: this.documentId,
-      layers: this.layers.map((l) => ({
-        id: l.id,
-        name: l.name,
-        data: l.ctx.getImageData(0, 0, l.width, l.height),
-        x: l.x,
-        y: l.y,
-        width: l.width,
-        height: l.height,
-        opacity: l.opacity,
-        visible: l.visible,
-        blendMode: l.blendMode,
-        clipped: l.clipped,
-        clippingPassThrough: l.clippingPassThrough,
-        maskData: l.maskCtx ? l.maskCtx.getImageData(0, 0, l.width, l.height) : null,
-        maskEnabled: l.maskEnabled,
-        isAdjustment: l.isAdjustment,
-        adjustmentVersion: l.adjustmentVersion,
-        adjustmentValues: l.adjustmentValues ? { ...l.adjustmentValues } : null,
-      })),
+      layers: this.layers.map((l) => {
+        const candidates = recent.length > 0 && estimatePixelBytes(l.width, l.height) >= PROJECT_HISTORY_MIN_PLANE_BYTES
+          ? recent.flatMap((snapshot) => snapshot.layers.filter((layer) =>
+            layer.id === l.id && layer.width === l.width && layer.height === l.height,
+          ))
+          : [];
+        return {
+          id: l.id,
+          name: l.name,
+          data: captureHistoryPlane(l.ctx, l.width, l.height, candidates, 'data'),
+          x: l.x,
+          y: l.y,
+          width: l.width,
+          height: l.height,
+          opacity: l.opacity,
+          visible: l.visible,
+          blendMode: l.blendMode,
+          clipped: l.clipped,
+          clippingPassThrough: l.clippingPassThrough,
+          maskData: l.maskCtx ? captureHistoryPlane(l.maskCtx, l.width, l.height, candidates, 'maskData') : null,
+          maskEnabled: l.maskEnabled,
+          isAdjustment: l.isAdjustment,
+          adjustmentVersion: l.adjustmentVersion,
+          adjustmentValues: l.adjustmentValues ? { ...l.adjustmentValues } : null,
+        };
+      }),
       activeLayerId: this.activeLayerId,
       canvasWidth: this.width,
       canvasHeight: this.height,
@@ -1506,71 +1554,75 @@ class EditorStore {
   undo(): void {
     if (this.shapePreviewActive) return;
     if (this.gestureHistory) this.endGestureHistory(this.gestureHistory.token, true);
-    if (this.historyIndex < 0) return;
+    const previous = this.history.at(-1);
+    if (!previous) return;
     if (!this.prepareHistoryCapture()) return;
     const current = this.captureSnapshot();
+    this.restoreSnapshot(previous);
+    this.history.pop();
+    this.historyBytes -= this.estimateSnapshotBytes(previous);
     this.redoStack.push(current);
     this.redoBytes += this.estimateSnapshotBytes(current);
     this.trimRedo();
     this.markDocumentChanged();
-    this.restoreHistory(this.historyIndex);
-    this.historyIndex--;
     this.updateHistoryFlags();
   }
 
   redo(): void {
     if (this.shapePreviewActive) return;
     if (this.gestureHistory) this.endGestureHistory(this.gestureHistory.token, true);
-    const next = this.redoStack.pop();
+    const next = this.redoStack.at(-1);
     if (!next) return;
     if (!this.prepareHistoryCapture()) return;
-    this.redoBytes -= this.estimateSnapshotBytes(next);
 
     const beforeRedo = this.captureSnapshot();
-    this.historyIndex++;
-    this.history = this.history.slice(0, this.historyIndex);
-    this.historyBytes = this.history.reduce((sum, snapshot) => sum + this.estimateSnapshotBytes(snapshot), 0);
+    this.restoreSnapshot(next);
+    this.redoStack.pop();
+    this.redoBytes -= this.estimateSnapshotBytes(next);
     this.history.push(beforeRedo);
     this.historyBytes += this.estimateSnapshotBytes(beforeRedo);
     this.markDocumentChanged();
-    this.restoreSnapshot(next);
     this.trimHistory();
     this.updateHistoryFlags();
   }
 
-  private restoreHistory(index: number): void {
-    const snap = this.history[index];
-    if (!snap) return;
-    this.restoreSnapshot(snap);
-  }
-
   private restoreSnapshot(snap: HistorySnapshot): void {
+    const restored: Layer[] = [];
+    try {
+      for (const s of snap.layers) {
+        const layer = createLayer(s.width, s.height, s.name, s.x, s.y);
+        restored.push(layer);
+        layer.id = s.id;
+        layer.ctx.putImageData(s.data, 0, 0);
+        layer.opacity = s.opacity;
+        layer.visible = s.visible;
+        layer.blendMode = s.blendMode;
+        layer.clipped = s.clipped;
+        layer.clippingPassThrough = s.clippingPassThrough;
+        if (s.maskData) {
+          const mask = document.createElement('canvas');
+          layer.mask = mask;
+          mask.width = s.width;
+          mask.height = s.height;
+          layer.maskCtx = mask.getContext('2d');
+          layer.maskCtx!.putImageData(s.maskData, 0, 0);
+          layer.maskEnabled = s.maskEnabled;
+        }
+        layer.adjustmentVersion = s.adjustmentVersion;
+        if (s.isAdjustment) {
+          layer.isAdjustment = true;
+          layer.adjustmentValues = s.adjustmentValues ? { ...s.adjustmentValues } : null;
+        }
+        updateThumbnail(layer);
+      }
+    } catch (error) {
+      releaseLayerCanvases(restored);
+      throw error;
+    }
     if (this.documentId !== snap.documentId) {
       this.documentId = snap.documentId;
       this.documentVersion++;
     }
-    const restored = snap.layers.map((s) => {
-      const layer = createLayer(s.width, s.height, s.name, s.x, s.y);
-      layer.id = s.id;
-      layer.ctx.putImageData(s.data, 0, 0);
-      layer.opacity = s.opacity;
-      layer.visible = s.visible;
-      layer.blendMode = s.blendMode;
-      layer.clipped = s.clipped;
-      layer.clippingPassThrough = s.clippingPassThrough;
-      if (s.maskData) {
-        addMask(layer);
-        layer.maskCtx?.putImageData(s.maskData, 0, 0);
-        layer.maskEnabled = s.maskEnabled;
-      }
-      layer.adjustmentVersion = s.adjustmentVersion;
-      if (s.isAdjustment) {
-        layer.isAdjustment = true;
-        layer.adjustmentValues = s.adjustmentValues ? { ...s.adjustmentValues } : null;
-      }
-      updateThumbnail(layer);
-      return layer;
-    });
     this.replaceAllLayers(restored);
     this.activeLayerId = snap.activeLayerId;
     if (!this.isPaintingMask) this.maskPaintLayerId = null;
@@ -1583,11 +1635,12 @@ class EditorStore {
   }
 
   private updateHistoryFlags(): void {
-    this.canUndo = !this.shapePreviewActive && this.historyIndex >= 0;
+    this.canUndo = !this.shapePreviewActive && this.history.length > 0;
     this.canRedo = !this.shapePreviewActive && this.redoStack.length > 0;
   }
 
   private estimateSnapshotBytes(snapshot: HistorySnapshot): number {
+    // Count each entry at its full logical size to keep history depth consistent.
     return snapshot.layers.reduce((sum, layer) => {
       const layerBytes = estimatePixelBytes(layer.width, layer.height);
       return sum + layerBytes + (layer.maskData ? layerBytes : 0);
@@ -1605,7 +1658,6 @@ class EditorStore {
     if (this.estimateCurrentSnapshotBytes() <= LIMITS.maxHistoryBytes) return true;
 
     this.history = [];
-    this.historyIndex = -1;
     this.historyBytes = 0;
     this.clearRedo();
     this.updateHistoryFlags();
@@ -1703,16 +1755,12 @@ class EditorStore {
     while (this.history.length > LIMITS.maxHistorySteps) {
       const removed = this.history.shift()!;
       this.historyBytes -= this.estimateSnapshotBytes(removed);
-      this.historyIndex--;
     }
 
     while (this.history.length > 0 && this.historyBytes > LIMITS.maxHistoryBytes) {
       const removed = this.history.shift()!;
       this.historyBytes -= this.estimateSnapshotBytes(removed);
-      this.historyIndex--;
     }
-
-    if (this.historyIndex < -1) this.historyIndex = -1;
   }
 
   private trimRedo(): void {

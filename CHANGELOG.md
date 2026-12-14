@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
 
 ### Fixed
+- Reduce duplicate Undo data when switching between large projects. Each step keeps its own layer settings and remains subject to the same history limits.
+- Keep Undo and Redo available for another attempt if reading pixels or rebuilding a canvas fails.
+- Coordinate periodic saves across tabs when the browser supports Web Locks. Hiding or closing a tab still triggers an immediate save attempt.
+- Check large recovery writes before committing them. This protects new copies when a Chromium tab closes immediately after saving.
 - Retry a failed autosave on the same recovery copy. If two tabs edit the same checkpoint, keep both versions.
 - Avoid an extra full-size canvas when exporting a single visible, unmasked raster layer that fills the document at full opacity with Normal blending. Keep resized exports on the original rendering path.
 - Reduce peak memory when opening or recovering large projects. Release temporary layer and mask canvases if loading fails or an edit makes the incoming project stale.

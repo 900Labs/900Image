@@ -212,7 +212,39 @@ async function verifySharedCopyFork(context, open) {
     await first.waitForFunction(() => document.querySelector('button[title="Invert"]')?.disabled === false);
     await button(second, 'Grayscale').click();
     await second.waitForFunction(() => document.querySelector('button[title="Grayscale"]')?.disabled === false);
-    await context.clock.fastForward(31000);
+    const hasLocks = await first.evaluate(() => Boolean(navigator.locks));
+    if (hasLocks) {
+      // Hold the same origin-wide lock so both periodic requests must wait.
+      await first.evaluate(async () => {
+        let acquired;
+        const ready = new Promise(resolve => { acquired = resolve; });
+        window.recoveryTestLock = navigator.locks.request('900image:periodic-autosave', async () => {
+          acquired();
+          await new Promise(resolve => { window.releaseRecoveryTestLock = resolve; });
+        });
+        await ready;
+      });
+      try {
+        await context.clock.fastForward(31000);
+        const end = Date.now() + 10000;
+        let pending = 0;
+        while (Date.now() < end) {
+          pending = await first.evaluate(async () =>
+            (await navigator.locks.query()).pending.filter(lock => lock.name === '900image:periodic-autosave').length);
+          if (pending === 2) break;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.equal(pending, 2, 'Both periodic saves must wait for the lock');
+        assert.deepEqual(await storedPixels(first), [initial], 'No recovery record may change while the lock is held');
+      } finally {
+        await first.evaluate(async () => {
+          window.releaseRecoveryTestLock();
+          await window.recoveryTestLock;
+        });
+      }
+    } else {
+      await context.clock.fastForward(31000);
+    }
     const copies = await waitForPixels(first, entries => entries.length === 2);
     const inverted = copies.find(entry => entry.pixel.join(',') === '0,255,255,255');
     const gray = copies.find(entry => entry.pixel.join(',') === '76,76,76,255');

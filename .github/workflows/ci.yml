@@ -59,9 +59,11 @@ jobs:
           PROJECT_INPUT: release-fixtures/layered-12x10.psd
           PROJECT_EXPECTED: '{"layers":[{},{"hasMask":true,"maskEnabled":true},{"visible":false}]}'
         run: npm run test:project -- --browser=${{ matrix.browser }} --width=12 --height=10 --layers=3
-      - name: Compare worker and fallback pixels after undo and project reload
+      - name: Compare worker and fallback pixels after recovery and concurrent autosaves
         if: matrix.browser == 'chromium'
-        run: npm run test:large-image -- --size=smoke --sessions
+        run: |
+          npm run test:large-image -- --size=smoke --sessions
+          npm run test:large-image -- --size=smoke --concurrent
       - run: npm run test:adjustments -- ${{ matrix.browser }}
       - run: npm run test:history -- ${{ matrix.browser }}
       - run: npm run test:accessibility -- ${{ matrix.browser }}
