@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
 
 ### Fixed
+- Use less Undo memory for large black or white masks. Keep soft edges and partial transparency exact when switching projects, undoing or redoing.
 - Release temporary images sooner when loading or restoring large projects with plain RGBA layers and masks. Keep the existing loader for PNGs with embedded color profiles.
 - Avoid scanning every recovery copy several times when you click **Recover projects** repeatedly. The next scan still picks up changes from other tabs.
 - Use less Undo memory for opaque layers when switching between large projects. Preserve partially transparent pixels and the same Undo limits.

@@ -22,11 +22,16 @@ import {
   validateLayerCount,
 } from '../utils/limits';
 
+interface MaskAlphaStrip {
+  readonly packed: boolean;
+  readonly bytes: Uint8Array;
+}
+
 interface AlphaHistoryMask {
   readonly width: number;
   readonly height: number;
   readonly colorSpace: ImageData['colorSpace'];
-  readonly alpha: Uint8Array;
+  readonly alpha: readonly MaskAlphaStrip[];
   readonly rgb: 0 | 255;
 }
 
@@ -95,9 +100,10 @@ function matchesHistoryStrip(
   words: Uint32Array,
 ): boolean {
   if ('alpha' in plane) {
+    const strip = plane.alpha[stripIndex];
     for (let i = 0; i < words.length; i++) {
       const byte = i * 4;
-      const alpha = plane.alpha[pixelOffset + i];
+      const alpha = maskOpacity(strip, i);
       if (data[byte + 3] !== alpha || !matchesMaskRgb(data, byte, alpha === 0 ? 0 : plane.rgb)) return false;
     }
     return true;
@@ -253,12 +259,12 @@ function compactHistoryMask(
   const { colorSpace } = first;
   // Editor masks usually use white. Raster masks imported from PSD use black.
   let rgb: 0 | 255 | undefined;
-  let alpha: Uint8Array | undefined;
+  const alpha: MaskAlphaStrip[] = [];
   for (let y = 0; y < height; y += stripRows) {
     const strip = y === 0 ? first : ctx.getImageData(0, y, width, Math.min(stripRows, height - y));
     const { data } = strip;
     if (!(data instanceof Uint8ClampedArray) || strip.colorSpace !== colorSpace) return undefined;
-    const offset = y * width;
+    let packed = true;
     for (let byte = 0; byte < data.length; byte += 4) {
       const opacity = data[byte + 3];
       if (opacity && rgb === undefined) {
@@ -267,15 +273,24 @@ function compactHistoryMask(
         rgb = red;
       }
       if (!matchesMaskRgb(data, byte, opacity && rgb ? 255 : 0)) return undefined;
-      if (alpha) alpha[offset + byte / 4] = opacity;
+      if (opacity !== 0 && opacity !== 255) packed = false;
     }
-    // Reject incompatible colors in the first strip before allocating a full plane.
-    if (!alpha) {
-      alpha = new Uint8Array(width * height);
-      for (let i = 0; i < data.length / 4; i++) alpha[i] = data[i * 4 + 3];
+
+    // Only the strips containing a soft edge need a full byte per pixel.
+    const pixels = data.length / 4;
+    const bytes = new Uint8Array(packed ? Math.ceil(pixels / 8) : pixels);
+    if (packed) {
+      for (let i = 0; i < pixels; i++) bytes[i >> 3] |= (data[i * 4 + 3] & 1) << (i & 7);
+    } else {
+      for (let i = 0; i < pixels; i++) bytes[i] = data[i * 4 + 3];
     }
+    alpha.push({ packed, bytes });
   }
-  return alpha && { width, height, colorSpace, alpha, rgb: rgb ?? 0 };
+  return { width, height, colorSpace, alpha, rgb: rgb ?? 0 };
+}
+
+function maskOpacity({ packed, bytes }: MaskAlphaStrip, i: number): number {
+  return packed ? ((bytes[i >> 3] >> (i & 7)) & 1) * 255 : bytes[i];
 }
 
 function putHistoryPlane(ctx: CanvasRenderingContext2D, plane: HistoryMask | HistoryPaint): void {
@@ -290,11 +305,11 @@ function putHistoryPlane(ctx: CanvasRenderingContext2D, plane: HistoryMask | His
   const { data } = strip;
   for (let y = 0, index = 0; y < height; y += stripRows, index++) {
     const rows = Math.min(stripRows, height - y);
-    const offset = y * width;
     const length = width * rows;
     if ('alpha' in plane) {
+      const saved = plane.alpha[index];
       for (let i = 0; i < length; i++) {
-        const opacity = plane.alpha[offset + i];
+        const opacity = maskOpacity(saved, i);
         const rgb = opacity ? plane.rgb : 0;
         const byte = i * 4;
         data[byte] = data[byte + 1] = data[byte + 2] = rgb;

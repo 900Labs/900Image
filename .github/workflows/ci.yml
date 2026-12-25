@@ -70,6 +70,7 @@ jobs:
           node --test scripts/memory-telemetry.test.mjs
           npm run test:chooser -- --check-reads --history --profile-save --profile-switch --expect-bitmaps --paint
           npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat --profile-switch --expect-bitmaps --paint
+          npm run test:chooser -- --check-reads --history --binary-mask --paint
       - run: npm run test:adjustments -- ${{ matrix.browser }}
       - run: npm run test:history -- ${{ matrix.browser }}
       - run: npm run test:accessibility -- ${{ matrix.browser }}

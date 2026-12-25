@@ -8,7 +8,8 @@ import { memoryTelemetry, reportSaveProfile } from './memory-telemetry.mjs';
 
 const args = new Set(process.argv.slice(2));
 const flags = ['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent',
-  '--history', '--profile-save', '--profile-switch', '--expect-bitmaps', '--paint', '--heap', '--repeat', '--late-alpha'];
+  '--history', '--profile-save', '--profile-switch', '--expect-bitmaps', '--paint', '--heap', '--repeat', '--late-alpha',
+  '--binary-mask'];
 for (const flag of args) assert(flags.includes(flag), 'Unexpected flag ' + flag);
 const existing = args.has('--existing');
 const history = args.has('--history');
@@ -21,11 +22,13 @@ const expectBitmaps = args.has('--expect-bitmaps');
 const paint = args.has('--paint');
 const heap = args.has('--heap');
 const lateAlpha = args.has('--late-alpha');
+const binaryMask = args.has('--binary-mask');
 const repeat = args.has('--repeat');
 assert(!heap || !(sampled || profileSave || profileSwitch), 'Forced collection must run separately from memory and timing measurements');
 assert(!expectBitmaps || profileSwitch, 'Use --expect-bitmaps with --profile-switch');
 assert(!profileSwitch || !sampled, 'Run the switch profile separately from container memory measurements');
 assert(!repeat || existing, 'Use --repeat with --existing');
+assert(!binaryMask || (history && !args.has('--full')), 'Use --binary-mask with --history and without --full');
 const trace = sampled || args.has('--check-reads') || repeat;
 const mode = existing ? 'existing' : 'indexed';
 const button = (page, name) => page.getByRole('button', { name, exact: true });
@@ -49,16 +52,16 @@ async function projectHash(path) {
 // periodic save. No test code inserts a project or an index entry into storage.
 async function generate(page, number) {
   const download = page.waitForEvent('download');
-  const chars = await page.evaluate(({ size, number, lateAlpha }) => {
+  const chars = await page.evaluate(({ size, number, lateAlpha, binaryMask }) => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext('2d');
     const pixels = ctx.createImageData(size, size);
     let seed = 41 + number;
-    // Keep the 4000-square benchmark identical across builds. Exercise both
-    // common mask colors and partial coverage in the smaller history check.
-    const graded = size === 2048;
-    const maskRgb = graded && number === 2 ? 0 : 255;
+    // Keep the 4000-square benchmark identical across builds and use both
+    // common mask colors for the 2048-square history checks.
+    const graded = size === 2048 && !binaryMask;
+    const maskRgb = size === 2048 && number === 2 ? 0 : 255;
     function png(mask) {
       for (let i = 0; i < pixels.data.length; i += 4) {
         seed ^= seed << 13;
@@ -71,6 +74,9 @@ async function generate(page, number) {
       }
       // Exercise a mostly opaque photo that needs alpha only in its last strip.
       if (!mask && lateAlpha) pixels.data.set([200, 67, 37, 128], pixels.data.length - 4);
+      // The first two binary masks use only alpha 0/255. The third must also
+      // preserve the sole graded pixel after the last history strip is read.
+      if (mask && binaryMask && number === 3) pixels.data[pixels.data.length - 1] = 128;
       ctx.putImageData(pixels, 0, 0);
       return canvas.toDataURL();
     }
@@ -89,7 +95,7 @@ async function generate(page, number) {
     link.href = URL.createObjectURL(file);
     link.click();
     return layer.dataUrl.length + layer.maskDataUrl.length;
-  }, { size, number, lateAlpha });
+  }, { size, number, lateAlpha, binaryMask });
   assert(chars >= 1024 * 1024);
   return { path: await (await download).path(), chars };
 }
@@ -346,15 +352,20 @@ async function run(context, url) {
     }
   }
   if (history) {
-    for (const [action, project] of [['Undo', projects[1]], ['Redo', projects[2]]]) {
-      memory.phase(action);
+    const steps = [['Undo', projects[1]]];
+    if (binaryMask) steps.push(['Undo', projects[0]], ['Redo', projects[1]]);
+    steps.push(['Redo', projects[2]]);
+    for (const [index, [action, project]] of steps.entries()) {
+      const label = binaryMask ? action + '-' + (index + 1) : action;
+      memory.phase(label);
       await button(reader, action).click();
       await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();
-      if (paint) await paintReader(reader, action, mode, size);
-      await verifySave(reader, project, action);
-      await inspectReader(session, action);
+      if (paint) await paintReader(reader, label, mode, size);
+      await verifySave(reader, project, label);
+      await inspectReader(session, label);
     }
-    console.log(mode, size, 'masked Undo and Redo matched both projects');
+    console.log(mode, size, binaryMask ? 'binary and last-pixel masks matched across Undo and Redo' :
+      'masked Undo and Redo matched both projects');
   }
   await session?.detach();
   assert.deepEqual(errors, []);
