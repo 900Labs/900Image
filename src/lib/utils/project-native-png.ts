@@ -9,8 +9,36 @@ export async function drawNativeProjectPng(ctx: CanvasRenderingContext2D, dataUr
     throw new UserFacingError('Project images must be embedded PNG data.');
   }
 
+  const png = projectPngBlob(dataUrl);
+  const blob = png?.blob;
+  if (blob && png.plainRgba && typeof createImageBitmap === 'function') {
+    // Drop the decoded surface before the next mask, layer or Undo capture.
+    // Some browsers can load a PNG via Image even if bitmap decoding fails.
+    let bitmap: ImageBitmap | undefined;
+    try {
+      bitmap = await createImageBitmap(blob);
+    } catch {
+      // Fall through to the existing native image loader.
+    }
+    if (bitmap) {
+      try {
+        ctx.drawImage(bitmap, 0, 0);
+      } finally {
+        bitmap.close();
+      }
+      return;
+    }
+  }
+
   const image = new Image();
-  const objectUrl = createProjectPngUrl(dataUrl);
+  let objectUrl: string | undefined;
+  if (blob) {
+    try {
+      objectUrl = URL.createObjectURL(blob);
+    } catch {
+      // Keep the original data URL usable if the browser refuses a Blob URL.
+    }
+  }
   try {
     await new Promise<void>((resolve, reject) => {
       image.onload = () => resolve();
@@ -27,13 +55,26 @@ export async function drawNativeProjectPng(ctx: CanvasRenderingContext2D, dataUr
   }
 }
 
-function createProjectPngUrl(dataUrl: string): string | undefined {
+// The bitmap and Image loaders can convert embedded color profiles differently.
+// Only opt in for noninterlaced 8-bit RGBA with IDAT immediately after IHDR.
+// The project validator checks the dimensions and the decoder checks the data.
+function plainRgbaHeader(bytes: Uint8Array): boolean {
+  if (bytes.length < 41) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return view.getUint32(0) === 0x89504e47 && view.getUint32(4) === 0x0d0a1a0a &&
+    view.getUint32(8) === 13 && view.getUint32(12) === 0x49484452 && // IHDR
+    view.getUint16(24) === 0x0806 && view.getUint16(26) === 0 && bytes[28] === 0 &&
+    view.getUint32(37) === 0x49444154; // IDAT
+}
+
+function projectPngBlob(dataUrl: string): { blob: Blob; plainRgba: boolean } | undefined {
   if (dataUrl.length < BLOB_URL_THRESHOLD || typeof URL.createObjectURL !== 'function' ||
       typeof URL.revokeObjectURL !== 'function') return;
   try {
     const parts: Blob[] = [];
     let tail = '';
     let padded = false;
+    let plainRgba = false;
     for (let at = PROJECT_DATA_URL_PREFIX.length; at < dataUrl.length; at += BASE64_CHUNK_CHARS) {
       const end = Math.min(at + BASE64_CHUNK_CHARS, dataUrl.length);
       const chunk = tail + dataUrl.slice(at, end).replace(/[\t\n\f\r ]/g, '');
@@ -46,9 +87,11 @@ function createProjectPngUrl(dataUrl: string): string | undefined {
       if (padded && tail) return;
       // Snapshot each decoded chunk before continuing to avoid allocating a
       // whole PNG byte buffer plus a copy of it for the Blob.
-      parts.push(new Blob([decodeBase64(encoded)]));
+      const bytes = decodeBase64(encoded);
+      if (parts.length === 0) plainRgba = plainRgbaHeader(bytes);
+      parts.push(new Blob([bytes]));
     }
-    return URL.createObjectURL(new Blob(parts, { type: 'image/png' }));
+    return { blob: new Blob(parts, { type: 'image/png' }), plainRgba };
   } catch {
     // Let the browser handle legacy data-URL forms it can decode natively.
     return undefined;

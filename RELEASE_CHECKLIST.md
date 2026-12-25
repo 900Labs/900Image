@@ -17,8 +17,8 @@ npm run test:psd -- chromium firefox webkit
 npm run test:large-image -- --size=smoke --sessions
 npm run test:large-image -- --size=smoke --concurrent
 node --test scripts/memory-telemetry.test.mjs
-npm run test:chooser -- --check-reads --history --profile-save
-npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat
+npm run test:chooser -- --check-reads --history --profile-save --profile-switch --expect-bitmaps --paint
+npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat --profile-switch --expect-bitmaps --paint
 npm run test:adjustments -- chromium firefox webkit
 npm run test:history -- chromium firefox webkit
 npm run test:accessibility -- chromium firefox webkit
@@ -43,7 +43,9 @@ For recovery or project download changes, run the [three-project comparison](doc
 
 Check [recovery lists and project switches](docs/release/large-image-and-psd.md#recovery-lists-and-project-switches-on-25-december-2026) with `npm run test:chooser -- --full --history --heap` with and without `--existing`. Keep forced collection separate from peak measurements. With `--existing --repeat`, five immediate clicks should read each of the three older copies once. Restore should read only the chosen copy.
 
-Run `npm run test:chooser -- --full --history --memory` separately. Verify all five project downloads after three restores, Undo and Redo. Paint a restored mask, save it and check that Undo and Redo preserve the layer pixels and restore the expected mask.
+Use `npm run test:chooser -- --full --profile-switch --check-reads --expect-bitmaps` with and without `--existing` for the [third Restore](docs/release/large-image-and-psd.md#peak-memory-during-the-third-restore). Check both bitmap closes on eligible Chromium fixtures. Compare translucent paint and mask colors with the original loader for plain and color-profiled PNGs.
+
+Run `npm run test:chooser -- --full --history --memory` separately. Repeat with `--paint` to check queued viewport draws. Verify all five project downloads after three restores, Undo and Redo. Paint a restored mask, save it and check that Undo and Redo preserve the layer pixels and restore the expected mask.
 
 To investigate a Save peak, repeat `npm run test:chooser -- --full --memory --profile-save` with and without `--existing`. Record missing or dropped samples and keep those results separate from the [ordinary Save measurements](docs/release/large-image-and-psd.md#save-memory-on-25-december-2026). For a PSD export timeout, keep the fixture and stage from the first failure and repeat `npm run test:psd -- --single-session chromium` to check the continuous sequence.
 

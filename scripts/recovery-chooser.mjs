@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
+import { paintReader, switchProbe } from './recovery-switch-profile.mjs';
 import { memoryTelemetry, reportSaveProfile } from './memory-telemetry.mjs';
 
 const args = new Set(process.argv.slice(2));
 const flags = ['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent',
-  '--history', '--profile-save', '--heap', '--repeat', '--late-alpha'];
+  '--history', '--profile-save', '--profile-switch', '--expect-bitmaps', '--paint', '--heap', '--repeat', '--late-alpha'];
 for (const flag of args) assert(flags.includes(flag), 'Unexpected flag ' + flag);
 const existing = args.has('--existing');
 const history = args.has('--history');
@@ -15,10 +16,15 @@ const history = args.has('--history');
 const size = args.has('--full') ? 4000 : history ? 2048 : 768;
 const sampled = args.has('--memory');
 const profileSave = args.has('--profile-save');
+const profileSwitch = args.has('--profile-switch');
+const expectBitmaps = args.has('--expect-bitmaps');
+const paint = args.has('--paint');
 const heap = args.has('--heap');
 const lateAlpha = args.has('--late-alpha');
 const repeat = args.has('--repeat');
-assert(!heap || !(sampled || profileSave), 'Forced collection must run separately from memory and timing measurements');
+assert(!heap || !(sampled || profileSave || profileSwitch), 'Forced collection must run separately from memory and timing measurements');
+assert(!expectBitmaps || profileSwitch, 'Use --expect-bitmaps with --profile-switch');
+assert(!profileSwitch || !sampled, 'Run the switch profile separately from container memory measurements');
 assert(!repeat || existing, 'Use --repeat with --existing');
 const trace = sampled || args.has('--check-reads') || repeat;
 const mode = existing ? 'existing' : 'indexed';
@@ -64,7 +70,7 @@ async function generate(page, number) {
         pixels.data[i + 3] = mask && graded ? seed & 255 : mask && seed < 0 ? 0 : 255;
       }
       // Exercise a mostly opaque photo that needs alpha only in its last strip.
-      if (!mask && lateAlpha) pixels.data.set([255, 0, 255, 127], pixels.data.length - 4);
+      if (!mask && lateAlpha) pixels.data.set([200, 67, 37, 128], pixels.data.length - 4);
       ctx.putImageData(pixels, 0, 0);
       return canvas.toDataURL();
     }
@@ -296,6 +302,7 @@ async function run(context, url) {
   const reader = await context.newPage();
   if (trace) await reader.addInitScript(observeReads);
   const session = heap ? await context.newCDPSession(reader) : undefined;
+  let switchProfile;
   const dialog = reader.getByRole('dialog', { name: 'Recover Previous Session?' });
   const picker = dialog.locator('#autosave-entry');
   for (const [index, project] of projects.entries()) {
@@ -313,22 +320,37 @@ async function run(context, url) {
     await picker.selectOption({ index });
     await checkReads(reader, label, existing ? projects.map(p => p.chars) : []);
     await inspectReader(session, label);
+    if (switchProfile) {
+      await switchProfile.snapshot('third-list-ready');
+      await switchProfile.watchRestore();
+    }
 
     memory.phase('restore-' + (index + 1));
     await button(dialog, 'Restore').click();
     await dialog.waitFor({ state: 'hidden' });
     await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();
     await checkReads(reader, 'restore-' + (index + 1), [project.chars]);
+    if (paint) await paintReader(reader, 'restore-' + (index + 1), mode, size);
     await inspectReader(session, 'restore-' + (index + 1));
+    if (switchProfile) {
+      await switchProfile.snapshot('third-restore-ready');
+      await switchProfile.reportRestore(expectBitmaps);
+      switchProfile = undefined;
+    }
 
     await verifySave(reader, project, index + 1);
     await inspectReader(session, 'download-' + (index + 1));
+    if (profileSwitch && index === 1) {
+      switchProfile = await switchProbe(reader, mode, size);
+      await switchProfile.snapshot('second-save-verified');
+    }
   }
   if (history) {
     for (const [action, project] of [['Undo', projects[1]], ['Redo', projects[2]]]) {
       memory.phase(action);
       await button(reader, action).click();
       await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();
+      if (paint) await paintReader(reader, action, mode, size);
       await verifySave(reader, project, action);
       await inspectReader(session, action);
     }
