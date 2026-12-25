@@ -95,7 +95,9 @@ Each row covers three temporary profiles at 2048 MiB. The columns show median sa
 
 All 36 files matched with zero kernel kills. The development build reached the limit more often, and both median third Restore peaks were higher. These small samples demonstrate no overall peak reduction. The next check should isolate allocations that survive the second download and overlap the next Restore.
 
-At 1536 MiB we tested the development build with both databases in three configurations each. All 18 files matched, and every run reached the limit. The sampled temporary and disk-backed profiles passed. Without instrumentation, the indexed run passed but the older database recorded **one kernel kill**. That run failed the memory check. The counter alone cannot identify which process the kernel stopped.
+At 1536 MiB we tested the development build with both databases in three configurations each. All 18 files matched, and every run reached the limit. The sampled temporary and disk-backed profiles passed. Without instrumentation, the indexed run passed but the older database recorded **one kernel kill**. That run failed the memory check. The counter alone cannot identify which process the kernel stopped. On main, the corresponding uninstrumented older-database run and a sampled indexed run both passed. Two control runs cannot establish the failure rate.
+
+Three separate 2048 MiB history runs verified all 15 downloads after Restore, Undo and Redo with no kills. They covered both databases and a second older-database case with repeated clicks and late transparency. At 1536 MiB, four JPEG switching runs and two simultaneous checkpoint runs passed in the filter worker and fallback modes. The separate 4000 × 3990 WebKit PSD check passed at 2560 MiB.
 
 Installed Chrome 159 also preserved the shipped RC2 project through an interrupted upgrade, offline restart, Restore and manual reload. Chromium and WebKit passed the desktop recovery and history checks. An earlier experimental build timed out once waiting for the shared project to appear. Three repeats per engine passed, and the cause remains unconfirmed.
 

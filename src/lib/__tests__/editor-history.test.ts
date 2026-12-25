@@ -359,6 +359,10 @@ describe('large project replacement history', () => {
         const image = new ImageData(w, h);
         const colorSpace = (options as { colorSpace?: PredefinedColorSpace } | undefined)?.colorSpace ?? 'srgb';
         Object.defineProperty(image, 'colorSpace', { value: colorSpace });
+        if (x === 0 && w === width) {
+          image.data.set(pixels.subarray(y * width * 4, (y + h) * width * 4));
+          return image;
+        }
         for (let row = 0; row < h; row++) {
           const offset = ((y + row) * width + x) * 4;
           image.data.set(pixels.subarray(offset, offset + w * 4), row * w * 4);
@@ -368,6 +372,11 @@ describe('large project replacement history', () => {
       ctx.putImageData = ((image: ImageData, x: number, y: number,
         dirtyX: number = 0, dirtyY: number = 0, dirtyWidth: number = image.width, dirtyHeight: number = image.height) => {
         ensureSize();
+        if (x === 0 && dirtyX === 0 && image.width === width && dirtyWidth === width) {
+          const start = dirtyY * width * 4;
+          pixels.set(image.data.subarray(start, start + dirtyHeight * width * 4), (y + dirtyY) * width * 4);
+          return;
+        }
         for (let row = dirtyY; row < dirtyY + dirtyHeight; row++) {
           const source = (row * image.width + dirtyX) * 4;
           const target = ((y + row) * width + x + dirtyX) * 4;
@@ -457,7 +466,8 @@ describe('large project replacement history', () => {
     };
   }
 
-  it('reuses exact A/B/A/B pixel and mask planes while keeping each replacement undoable', async () => {
+  // Five replacements and eight history steps can exceed five seconds under hosted coverage.
+  it('reuses exact A/B/A/B pixel and mask planes while keeping each replacement undoable', { timeout: 15_000 }, async () => {
     emulateStripCopies();
     countSmallFixturesAsLarge();
     const a = fixture('A', { opacity: 0.1, lastPixel: 1, maskPixel: 10 });
