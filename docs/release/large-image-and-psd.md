@@ -138,6 +138,16 @@ At **2048 MiB** we ran three sessions per build and fixture. All 60 downloads ma
 
 Across these comparisons the updated build matched 50 files in ten sessions with no kills. The previous build matched 48 files in nine complete sessions and one interrupted session. The session counts are small and individual results overlap. The original fixture favors constant-channel storage. Keep the higher varying RGB readings open for investigation, including the Save after Undo. These measurements do not establish a safe device limit.
 
+### A normal browser click still reproduced the crash
+
+We ran five additional sessions at 1536 MiB on `4fe1a3f2`. These used the original projects and the same production bundle as the comparison above. **All five reached the cap.** The session with a normal Playwright click on the older database crashed during Undo after three matching downloads. The kernel recorded one kill. Save three reached 1,466 MiB, verification reached 1,403 MiB and the incomplete Undo reached 1,517 MiB. To reproduce that click, omit both `--direct` and `--repeat`.
+
+```bash
+npm run test:chooser -- --full --memory --existing --paint --history --late-alpha
+```
+
+The other four sessions matched all 20 downloads with no kills. They used five immediate clicks, a single immediate click without sampling, a disk-backed profile and an indexed database. The failure shows why a successful download or a set of passing immediate-click checks cannot establish that Undo will finish.
+
 ## Single-click recovery and Save memory
 
 **25 December 2026.** The updated build reuses one buffer per large PNG during Load and Restore, and one 256 KiB buffer per large project download on browsers with `TextEncoder.encodeInto`. Each Blob takes a copy before the next chunk overwrites the buffer. The decoder reserves 192 KiB plus three bytes for an unpadded final chunk with carried characters. These sizes describe temporary conversion buffers only. Project strings, Blobs, canvases, database reads and Undo history can all consume additional memory.
