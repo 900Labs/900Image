@@ -72,6 +72,8 @@ function projectPngBlob(dataUrl: string): { blob: Blob; plainRgba: boolean } | u
       typeof URL.revokeObjectURL !== 'function') return;
   try {
     const parts: Blob[] = [];
+    // A final unpadded chunk can include three characters carried from the previous one.
+    const scratch = new Uint8Array((BASE64_CHUNK_CHARS / 4 + 1) * 3);
     let tail = '';
     let padded = false;
     let plainRgba = false;
@@ -85,9 +87,9 @@ function projectPngBlob(dataUrl: string): { blob: Blob; plainRgba: boolean } | u
       if (!encoded) continue;
       padded = encoded.includes('=');
       if (padded && tail) return;
-      // Snapshot each decoded chunk before continuing to avoid allocating a
-      // whole PNG byte buffer plus a copy of it for the Blob.
-      const bytes = decodeBase64(encoded);
+      // Blob snapshots the bytes, so the next chunk can reuse the same buffer.
+      const bytes = decodeBase64(encoded, scratch);
+      if (!bytes) return;
       if (parts.length === 0) plainRgba = plainRgbaHeader(bytes);
       parts.push(new Blob([bytes]));
     }
@@ -98,10 +100,12 @@ function projectPngBlob(dataUrl: string): { blob: Blob; plainRgba: boolean } | u
   }
 }
 
-function decodeBase64(encoded: string): Uint8Array<ArrayBuffer> {
-  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(encoded);
+function decodeBase64(encoded: string, scratch: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> | undefined {
+  if (typeof scratch.setFromBase64 === 'function') {
+    const { read, written } = scratch.setFromBase64(encoded);
+    return read === encoded.length ? scratch.subarray(0, written) : undefined;
+  }
   const binary = atob(encoded);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
+  for (let i = 0; i < binary.length; i++) scratch[i] = binary.charCodeAt(i);
+  return scratch.subarray(0, binary.length);
 }

@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Use less Undo memory for large black or white masks. Keep soft edges and partial transparency exact when switching projects, undoing or redoing.
 - Release temporary images sooner when loading or restoring large projects with plain RGBA layers and masks. Keep the existing loader for PNGs with embedded color profiles.
+- Reuse temporary buffers when decoding large project images and assembling project downloads. Preserve the existing file format and browser fallbacks.
 - Avoid scanning every recovery copy several times when you click **Recover projects** repeatedly. The next scan still picks up changes from other tabs.
 - Use less Undo memory for opaque layers when switching between large projects. Preserve partially transparent pixels and the same Undo limits.
 - Reduce the memory Undo holds while saving large masked projects. Preserve the exact mask pixels, including partial transparency, and keep the same Undo limits.

@@ -196,6 +196,33 @@ describe('project downloads', () => {
     expect(await blob.text()).toBe(expected);
   });
 
+  it('reuses one byte buffer for the paint and mask, including their short last chunks', async () => {
+    const project = validateProjectFile(validProject());
+    const layer = project.layers[0];
+    const size = 256 * 1024;
+    const prefix = layer.dataUrl;
+    layer.dataUrl = prefix + 'A'.repeat(size);
+    layer.maskDataUrl = prefix + 'B'.repeat(size + 4);
+    const { createObjectURL } = captureDownload();
+    const encode = vi.spyOn(TextEncoder.prototype, 'encodeInto');
+    downloadProject(project);
+    const calls = encode.mock.calls;
+    encode.mockRestore();
+    expect(calls.map(([slice]) => slice.length)).toEqual([size, prefix.length, size, prefix.length + 4]);
+    expect(new Set(calls.map(([, buffer]) => buffer)).size).toBe(1);
+    expect(await createObjectURL.mock.calls[0][0].text()).toBe(JSON.stringify(project));
+  });
+
+  it.each(['missing', 'incomplete'])('keeps the original slice when encodeInto is %s', async mode => {
+    const project = validateProjectFile(validProject());
+    project.layers[0].dataUrl += 'A'.repeat(300000);
+    const { createObjectURL } = captureDownload();
+    if (mode === 'missing') vi.stubGlobal('TextEncoder', class {});
+    else vi.spyOn(TextEncoder.prototype, 'encodeInto').mockReturnValueOnce({ read: 1, written: 1 });
+    downloadProject(project);
+    expect(await createObjectURL.mock.calls[0][0].text()).toBe(JSON.stringify(project));
+  });
+
   it('rejects oversized image and mask data before constructing a Blob', () => {
     const project = validateProjectFile(validProject());
     const half = 'A'.repeat(LIMITS.maxProjectFileBytes / 2);

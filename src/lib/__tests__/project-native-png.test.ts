@@ -48,6 +48,27 @@ function nativeBitmap() {
   return { bitmap, close, decode };
 }
 
+function observeSetFromBase64() {
+  const native = Uint8Array.prototype.setFromBase64;
+  const decode = vi.fn(function (this: Uint8Array, encoded: string) {
+    if (native) return native.call(this, encoded);
+    const binary = atob(encoded);
+    const complete = binary.length <= this.length;
+    const written = complete ? binary.length : this.length - this.length % 3;
+    for (let i = 0; i < written; i++) this[i] = binary.charCodeAt(i);
+    return { read: complete ? encoded.length : written / 3 * 4, written };
+  });
+  vi.stubGlobal('Uint8Array', class extends Uint8Array { setFromBase64 = decode; });
+  return decode;
+}
+
+function observeAtob() {
+  class ByteArray extends Uint8Array {}
+  Object.defineProperty(ByteArray.prototype, 'setFromBase64', { value: undefined });
+  vi.stubGlobal('Uint8Array', ByteArray);
+  return vi.spyOn(globalThis, 'atob');
+}
+
 beforeEach(() => {
   vi.stubGlobal('createImageBitmap', undefined);
 });
@@ -190,8 +211,7 @@ describe('native project PNG drawing', () => {
 
   it('decodes legacy whitespace and missing padding in bounded chunks and releases a successful load', async () => {
     const { ctx, request, create, revoke, draw, detach } = nativeImage();
-    vi.stubGlobal('Uint8Array', Object.assign(class extends Uint8Array {}, { fromBase64: undefined }));
-    const decode = vi.spyOn(globalThis, 'atob');
+    const decode = observeAtob();
     const spaced = `${PROJECT_DATA_URL_PREFIX}${repeated.slice(0, 262_143)}\n\t${repeated.slice(262_143)}eA`;
     await drawNativeProjectPng(ctx, spaced);
 
@@ -205,6 +225,46 @@ describe('native project PNG drawing', () => {
     expect(revoke).toHaveBeenCalledWith('blob:project-png');
     expect(detach).toHaveBeenCalledWith('src');
     expect(draw.mock.invocationCallOrder[0]).toBeLessThan(revoke.mock.invocationCallOrder[0]);
+  });
+
+  it.each([
+    ['setFromBase64', observeSetFromBase64],
+    ['atob', observeAtob],
+  ] as const)('preserves both Blob chunks when %s decodes a full final chunk with three carried characters', async (method, observe) => {
+    const { ctx, create, request } = nativeImage();
+    const decode = observe();
+    const chunkChars = 256 * 1024;
+    const groups = chunkChars / 4;
+    const final = 'eHl6'.repeat(groups) + 'eHk';
+    // Whitespace in the penultimate chunk leaves three characters to carry
+    // into the final raw chunk, which decodes to 192 KiB plus two bytes.
+    const penultimate = 'YWJj'.padEnd(chunkChars - 3) + final.slice(0, 3);
+    const url = PROJECT_DATA_URL_PREFIX + ' '.repeat(4 * 1024 * 1024) + penultimate + final.slice(3);
+
+    await drawNativeProjectPng(ctx, url);
+
+    expect(decode).toHaveBeenCalledTimes(2);
+    expect(decode.mock.calls.map(([encoded]) => encoded.length)).toEqual([4, chunkChars + 3]);
+    if (method === 'setFromBase64') expect(decode.mock.contexts[1]).toBe(decode.mock.contexts[0]);
+    expect(request).toHaveBeenCalledExactlyOnceWith('blob:project-png');
+    expect(create).toHaveBeenCalledOnce();
+    const [blob] = create.mock.calls[0];
+    expect(blob.size).toBe(3 + 192 * 1024 + 2);
+    expect(await blob.text()).toBe('abc' + 'xyz'.repeat(groups) + 'xy');
+  });
+
+  it('uses the original data URL when setFromBase64 reports an incomplete read', async () => {
+    const { ctx, request, create, revoke, draw } = nativeImage();
+    const decode = observeSetFromBase64();
+    decode.mockReturnValueOnce({ read: 4, written: 3 });
+
+    await drawNativeProjectPng(ctx, largePlainPng);
+
+    expect(decode).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledExactlyOnceWith(largePlainPng);
+    expect(draw).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
+    expect(revoke).not.toHaveBeenCalled();
   });
 
   it('revokes the Blob URL when native decoding fails and preserves the existing error', async () => {

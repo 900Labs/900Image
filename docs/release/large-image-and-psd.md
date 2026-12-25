@@ -16,6 +16,7 @@ node --test scripts/memory-telemetry.test.mjs
 npm run test:chooser -- --check-reads --history --profile-save --profile-switch --expect-bitmaps --paint
 npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat --profile-switch --expect-bitmaps --paint
 npm run test:chooser -- --check-reads --history --binary-mask --paint
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint
 npm run test:psd -- chromium firefox webkit
 ```
 
@@ -38,17 +39,18 @@ npm run test:chooser -- --full --history --heap --existing
 npm run test:chooser -- --full --history --memory --existing --late-alpha --repeat
 npm run test:chooser -- --full --history --memory --existing --late-alpha --repeat --paint
 npm run test:chooser -- --full --history --memory --existing --late-alpha --repeat --paint --persistent
+npm run test:chooser -- --full --history --memory --existing --late-alpha --direct --paint
 npm run test:psd -- --single-session chromium
 npm run test:psd -- --large chromium firefox webkit
 ```
 
 Use `--browser=chrome` for the installed Chrome raster test. The PSD script also accepts `chrome` or `msedge` when installed. To measure worker and fallback separately, add `--mode=worker` or `--mode=fallback` to the raster command. Compare the two printed `filtered_sha256` values from the same browser and input. The default comparison checks this automatically.
 
-The chooser test uses Chromium. Add `--chrome` for installed Chrome, `--existing` for an earlier version 1 database without the index, or `--persistent` for a disposable disk-backed profile. The default profile is temporary. Omit `--memory`, `--heap`, `--profile-save`, `--profile-switch`, `--expect-bitmaps`, `--paint`, `--repeat` and `--check-reads` for a run without instrumentation. Both `--memory` and `--check-reads` check which projects the editor reads.
+The chooser test uses Chromium. Add `--chrome` for installed Chrome, `--existing` for an earlier version 1 database without the index, or `--persistent` for a disposable disk-backed profile. The default profile is temporary. Omit `--memory`, `--heap`, `--profile-save`, `--profile-switch`, `--expect-bitmaps`, `--paint`, `--repeat`, `--direct` and `--check-reads` for a run without instrumentation. Both `--memory` and `--check-reads` check which projects the editor reads.
 
-Use `--history` for two additional Save checks after Undo and Redo. The two graded-mask CI checks use 2048 × 2048 projects to reach the 16 MiB history threshold and check black and white masks with partial transparency. On the existing database, `--repeat` clicks **Recover projects** five times in the same task each time the list reopens. It checks read counts automatically. The `--late-alpha` flag makes the last paint pixel in each project translucent with midrange color values. Use `--full --history` to repeat the five downloads with 4000 × 4000 projects.
+Use `--history` for two additional Save checks after Undo and Redo. The graded-mask CI checks use 2048 × 2048 projects to reach the 16 MiB history threshold and check black and white masks with partial transparency. On the existing database, `--repeat` clicks **Recover projects** five times in the same task each time the list reopens. Use `--direct` in place of `--repeat` for one immediate in-page click. Both options check read counts. Omitting both uses a normal Playwright click, which waits for the button to be ready. The `--late-alpha` flag makes the last paint pixel in each project translucent with midrange color values. Use `--full --history` to repeat the five downloads with 4000 × 4000 projects.
 
-Use `--history --binary-mask` for the third CI case. It uses 2048 × 2048 white and black masks with fully hidden and fully visible pixels. The third generated mask also has one pixel at half opacity at the very end. The test restores in reverse creation order, then uses Undo twice and Redo twice. All seven downloads must match the corresponding original project except for the save timestamp. Keep this case separate from `--full` and the two bitmap checks. A mask with only two alpha values can compress below the bitmap threshold.
+Use `--history --binary-mask` for the binary mask check. It uses 2048 × 2048 white and black masks with fully hidden and fully visible pixels. The third generated mask also has one pixel at half opacity at the very end. The test restores in reverse creation order, then uses Undo twice and Redo twice. All seven downloads must match the corresponding original project except for the save timestamp. Keep this case separate from `--full` and the two bitmap checks. A mask with only two alpha values can compress below the bitmap threshold.
 
 Use `--heap` separately. The test records the reader’s JavaScript heap and backing storage before and after forcing garbage collection in Chromium. Collection changes later memory and timing, so the script rejects combining this option with `--memory`, `--profile-save` or `--profile-switch`.
 
@@ -73,6 +75,43 @@ For phase measurements, add `--memory` to the chooser test or a single-mode JPEG
 - **PSD import.** A 4000 × 3990 version of the same small reference artwork contains six raster layers, nested groups, a hidden ancestor, Multiply blending, negative offsets and four mask cases. The test checks layer order, effective opacity, visibility, mask alpha and selected composite colors. It compares all decoded pixels after project reload, rejection of a too-deep PSD and Undo of an unsaved rename. Verification runs in a separate tab after the editor closes and hashes the PNG in strips.
 
 For small PSD fixtures, the advanced cases start in a fresh browser profile. Use `--single-session` to repeat the original continuous sequence. Both modes check that the Export button is ready before the 20-second download wait begins. On failure, record the browser, fixture, stage, click, download and dialog status. Keep the first failure even if a repeat passes.
+
+## Single-click recovery and Save memory
+
+**25 December 2026.** The updated build reuses one buffer per large PNG during Load and Restore, and one 256 KiB buffer per large project download on browsers with `TextEncoder.encodeInto`. Each Blob takes a copy before the next chunk overwrites the buffer. The decoder reserves 192 KiB plus three bytes for an unpadded final chunk with carried characters. These sizes describe temporary conversion buffers only. Project strings, Blobs, canvases, database reads and Undo history can all consume additional memory.
+
+### One immediate request at 1536 MiB
+
+We used the [isolated Chromium setup](#matched-whole-container-checks) with three 4000 × 4000 masked projects. The reader opened an older database without the listing index. The test finished downloading, hashing and deleting each test file before reopening the list. `--direct` dispatches a single click inside the page for each reopening. A Playwright click also waits for actionability. These paths can differ in timing. Each listing still read three records and each Restore read only the chosen record.
+
+```bash
+npm run test:chooser -- --full --memory --existing --paint --history --direct --late-alpha
+```
+
+The previous draft (`26a90b4f`, worker `4cf4fef720e6`) also failed in two disposable single-click replays made by shortening the five-click loop. One crashed during Restore three and the other crashed on Undo after all three downloads matched. A successful Restore alone would miss the second failure.
+
+With the same single-click script, **both builds finished two of three sessions**. All six sessions hit the 1536 MiB limit. The previous draft failed once during Restore three after two matching downloads. The updated build (worker `8bbcbc550d73`) completed Restore three every time but failed once on Undo after three matching downloads. Each failure recorded one kernel kill. Each completed session matched all five downloads through Redo. The median sampled switch peak rose from 1,375 to 1,467 MiB. The failed Restore is a partial measurement. The test does not establish improved reliability at this limit.
+
+Five additional sessions on the updated build matched all 25 downloads with zero kills. One used five immediate clicks, one used normal Playwright clicks, one removed memory sampling, one used a disk-backed profile and one used an indexed database. Each reached the cap.
+
+In a separate diagnostic we skipped only Save two and accepted the unsaved-project confirmation. Both completed trials hit the cap, matched all four remaining downloads and recorded no kills. An earlier diagnostic timed out because the confirmation was unanswered. The extra confirmation changes timing. This comparison cannot isolate the cause of the crash.
+
+### Ordinary clicks at 2048 MiB
+
+The same two builds each ran `npm run test:chooser -- --full --memory --existing` three times in fresh temporary profiles without history navigation or queued draws. All 18 downloads matched with no kills. Values are medians in MiB. The [switch](#matched-runs-at-2048-mib) starts with verification of download two and ends after Restore three. The kernel peak includes the full session and file caches.
+
+| Build | Save 2 | List 3 | Restore 3 | Switch | Save 3 | Kernel peak |
+|---|---:|---:|---:|---:|---:|---:|
+| Previous | 1,228 | 972 | 1,395 | 1,395 | 1,080 | 1,650 |
+| Reused buffers | 987 | 1,197 | 1,252 | 1,252 | 1,087 | 1,593 |
+
+The second Save and switch peaks fell in this sample. The list peak rose. Third Save readings were 1,080, 1,076 and 1,281 MiB before and 1,087, 1,222 and 869 MiB after. The [earlier 1,284 MiB median](#matched-memory-peaks) varied even on the unchanged previous build. These runs show no consistent reduction on the third Save. A 25 ms sampler can miss short spikes.
+
+### Checks on individual changes
+
+At 1536 MiB the decoder-only prototype reached Undo in three immediate-click trials and crashed there twice. Two Save-only trials and two combined prototype trials matched all five downloads with no kills. These exploratory runs preceded the final compatibility guard. The editor keeps the original string slice if the encoder is unavailable or reads only part of the text. An incomplete PNG decode falls back to the original data URL.
+
+In desktop Chromium, the normal decoder and the `atob` fallback both matched the native image loader for paint and masks with varying transparency. The check covered plain sRGB, Display P3, rejected bitmap decoding and unavailable bitmap support. All 16 downloaded PNGs and their decoded pixels matched. The unrestricted bitmap control changed both Display P3 planes. CI exercises one immediate click at 2048 × 2048 without the container cap.
 
 ## Undo memory for large masks
 

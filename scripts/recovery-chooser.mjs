@@ -8,8 +8,8 @@ import { memoryTelemetry, reportSaveProfile } from './memory-telemetry.mjs';
 
 const args = new Set(process.argv.slice(2));
 const flags = ['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent',
-  '--history', '--profile-save', '--profile-switch', '--expect-bitmaps', '--paint', '--heap', '--repeat', '--late-alpha',
-  '--binary-mask'];
+  '--history', '--profile-save', '--profile-switch', '--expect-bitmaps', '--paint', '--heap', '--direct', '--repeat',
+  '--late-alpha', '--binary-mask'];
 for (const flag of args) assert(flags.includes(flag), 'Unexpected flag ' + flag);
 const existing = args.has('--existing');
 const history = args.has('--history');
@@ -23,13 +23,15 @@ const paint = args.has('--paint');
 const heap = args.has('--heap');
 const lateAlpha = args.has('--late-alpha');
 const binaryMask = args.has('--binary-mask');
+const direct = args.has('--direct');
 const repeat = args.has('--repeat');
 assert(!heap || !(sampled || profileSave || profileSwitch), 'Forced collection must run separately from memory and timing measurements');
 assert(!expectBitmaps || profileSwitch, 'Use --expect-bitmaps with --profile-switch');
 assert(!profileSwitch || !sampled, 'Run the switch profile separately from container memory measurements');
+assert(!(direct && repeat), 'Use either --direct or --repeat');
 assert(!repeat || existing, 'Use --repeat with --existing');
 assert(!binaryMask || (history && !args.has('--full')), 'Use --binary-mask with --history and without --full');
-const trace = sampled || args.has('--check-reads') || repeat;
+const trace = sampled || args.has('--check-reads') || direct || repeat;
 const mode = existing ? 'existing' : 'indexed';
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const memory = memoryTelemetry(mode, sampled);
@@ -315,11 +317,11 @@ async function run(context, url) {
     const label = 'chooser-' + (index + 1);
     memory.phase(label);
     if (index === 0) await reader.goto(url);
-    else if (repeat) {
-      // Trigger a burst before the first database request can finish.
-      await button(reader, 'Recover projects').evaluate(button => {
-        for (let i = 0; i < 5; i++) button.click();
-      });
+    else if (direct || repeat) {
+      // Dispatch all immediate clicks in the same browser task.
+      await button(reader, 'Recover projects').evaluate((button, count) => {
+        for (let i = 0; i < count; i++) button.click();
+      }, repeat ? 5 : 1);
     } else await button(reader, 'Recover projects').click();
     await picker.waitFor();
     assert.equal(await picker.locator('option').count(), 3);

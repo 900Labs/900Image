@@ -196,6 +196,17 @@ function projectBlob(project: ProjectFile): Blob {
   }
 
   const parts: BlobPart[] = [];
+  const encoder = typeof TextEncoder === 'function' ? new TextEncoder() : undefined;
+  const buffer = typeof encoder?.encodeInto === 'function' ? new Uint8Array(chunkSize) : undefined;
+
+  function pngChunk(slice: string): Blob {
+    if (encoder && buffer) {
+      const { read, written } = encoder.encodeInto(slice, buffer);
+      if (read === slice.length) return new Blob([buffer.subarray(0, written)]);
+    }
+    return new Blob([slice]);
+  }
+
   function appendObject(object: ProjectFile | ProjectLayerData) {
     parts.push('{');
     let separator = '';
@@ -212,11 +223,11 @@ function projectBlob(project: ProjectFile): Blob {
         parts.push(']');
       } else if ((key === 'dataUrl' || key === 'maskDataUrl') && typeof value === 'string' &&
           value.length >= chunkSize && value.startsWith(PROJECT_DATA_URL_PREFIX) && !/[^A-Za-z0-9+/=;:,]/.test(value)) {
-        // The base64 alphabet needs no JSON escapes. Bound UTF-8 conversion
-        // to one chunk at a time, including on browsers that copy strings.
+        // The checked ASCII text needs one byte per character and no JSON escapes.
+        // Each Blob snapshots its bytes before the next slice reuses the buffer.
         parts.push('"');
         for (let at = 0; at < value.length; at += chunkSize) {
-          parts.push(new Blob([value.slice(at, at + chunkSize)]));
+          parts.push(pngChunk(value.slice(at, at + chunkSize)));
         }
         parts.push('"');
       } else {
