@@ -9,6 +9,8 @@ const psdMimeType = 'image/vnd.adobe.photoshop';
 // Scale each point of the same reference artwork into a rectangular block.
 // The large case exercises 15.96 MP while keeping all mask boundaries integral.
 const large = process.argv.includes('--large');
+const singleSession = process.argv.includes('--single-session');
+assert(!large || !singleSession, '--single-session applies only to the full sequence of small PSD fixtures');
 const sx = large ? 200 : 1;
 const sy = large ? 285 : 1;
 const dimensions = { width: 20 * sx, height: 14 * sy };
@@ -478,41 +480,66 @@ async function assertProject(page, project) {
 }
 
 async function verify(name, serverUrl, layered, excessiveDepth) {
-  const context = await engines[name].launchPersistentContext('', {
+  const launch = () => engines[name].launchPersistentContext('', {
     channel: ['chrome', 'msedge'].includes(name) ? name : undefined,
     viewport: { width: 1366, height: 850 }, locale: 'en-US', acceptDownloads: true, serviceWorkers: 'block',
   });
+  let context = await launch();
   try {
-    const page = context.pages()[0] ?? await context.newPage();
-    page.setDefaultTimeout(large ? 90000 : 20000);
     const errors = [];
     const confirmations = [];
-    page.on('pageerror', error => errors.push(error.message));
-    page.on('dialog', async dialog => {
-      confirmations.push(dialog.type());
-      await dialog.accept();
-    });
+    const openEditor = async () => {
+      const editorPage = context.pages()[0] ?? await context.newPage();
+      editorPage.setDefaultTimeout(large ? 90000 : 20000);
+      editorPage.on('pageerror', error => errors.push(error.message));
+      editorPage.on('dialog', async dialog => {
+        confirmations.push(dialog.type());
+        await dialog.accept();
+      });
+      await editorPage.goto(serverUrl);
+      return editorPage;
+    };
+    let page = await openEditor();
     const button = (label, area = page) => area.getByRole('button', { name: label, exact: true });
     const top = label => button(label, page.locator('header'));
-    const dialog = page.getByRole('dialog');
+    const newDialog = () => page.getByRole('dialog', { name: 'New Canvas', exact: true });
     const pick = async (label, file) => {
       const [chooser] = await Promise.all([page.waitForEvent('filechooser'), top(label).click()]);
       await chooser.setFiles(file);
     };
-    const download = async trigger => {
-      const [file] = await Promise.all([page.waitForEvent('download'), trigger.click()]);
-      return readFile(await file.path());
+    const save = async () => {
+      const [file] = await Promise.all([page.waitForEvent('download'), top('Save').click()]);
+      return JSON.parse(await readFile(await file.path(), 'utf8'));
     };
-    const save = async () => JSON.parse((await download(top('Save'))).toString('utf8'));
-    const exportPng = async () => {
-      await top('Export').click();
-      const bytes = await download(button('Export', dialog));
-      assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-      await dialog.waitFor({ state: 'hidden' });
-      return 'data:image/png;base64,' + bytes.toString('base64');
+    const exportPng = async label => {
+      const exportDialog = page.getByRole('dialog', { name: 'Export Image', exact: true });
+      const submit = button('Export', exportDialog);
+      let stage = 'opening the export dialog';
+      let clickCompleted = false;
+      let downloadStarted = false;
+      let dialogClosed = false;
+      try {
+        await top('Export').click();
+        stage = 'waiting for the export button to be actionable';
+        // Establish actionability before the download event timeout begins.
+        await submit.click({ trial: true });
+        stage = 'submitting the export';
+        const [file] = await Promise.all([
+          page.waitForEvent('download').then(file => { downloadStarted = true; return file; }),
+          submit.click().then(() => { clickCompleted = true; }),
+          exportDialog.waitFor({ state: 'hidden' }).then(() => { dialogClosed = true; }),
+        ]);
+        stage = 'reading the downloaded PNG';
+        const bytes = await readFile(await file.path());
+        assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+        return 'data:image/png;base64,' + bytes.toString('base64');
+      } catch (error) {
+        throw new Error(`${name}: ${label} PNG failed while ${stage} ` +
+          `(click completed: ${clickCompleted}, download started: ${downloadStarted}, dialog closed: ${dialogClosed})`,
+        { cause: error });
+      }
     };
 
-    await page.goto(serverUrl);
     if (!large) {
       // Some engines round translucent channels during canvas export. Compare
       // the merged image with the same pixels from an ordinary editable layer.
@@ -522,7 +549,7 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
       });
       await pick('Open', { name: 'control.psd', mimeType: psdMimeType, buffer: control });
       await page.getByText('Translucent control', { exact: true }).waitFor();
-      const expected = await decodePng(page, await exportPng());
+      const expected = await decodePng(page, await exportPng('translucent control'));
       const controlProject = await save();
       assert.notEqual(controlProject.version, 3, 'A project without clipping must not use version 3');
       const merged = writePsdBuffer({
@@ -534,7 +561,7 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
       await page.getByText('Background', { exact: true }).waitFor();
       const background = await save();
       assert.deepEqual(background.layers.map(layer => layer.name), ['Background']);
-      const rendered = await decodePng(page, await exportPng());
+      const rendered = await decodePng(page, await exportPng('merged fallback'));
       assert.deepEqual([rendered.width, rendered.height], [3, 2]);
       assert.deepEqual(rendered, expected);
       for (let i = 0; i < rendered.pixels.length; i += 4) {
@@ -563,7 +590,7 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
             assert.equal(pixelAt(mask, x, y)[3], alpha, `Original clipped mask alpha at ${x},${y}`);
           }
         }
-        const first = await decodePng(page, await exportPng());
+        const first = await decodePng(page, await exportPng(`${name} import`));
         assert.deepEqual([first.width, first.height], [12, 10]);
         for (const [x, y, rgba, label, tolerance = 0] of samples) {
           const actual = pixelAt(first, x, y);
@@ -576,7 +603,7 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         const cycles = name === 'translucent-clipping' ? 3 : 1;
         for (let cycle = 1; cycle <= cycles; cycle++) {
           await top('New').click();
-          await button('Create', dialog).click();
+          await button('Create', newDialog()).click();
           await page.getByText(layerNames[0], { exact: true }).waitFor({ state: 'hidden' });
           await pick('Load', { name: `${name}.json`, mimeType: 'application/json',
             buffer: Buffer.from(JSON.stringify(project)) });
@@ -600,17 +627,17 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
             }
           }
         }
-        assert.deepEqual(await decodePng(page, await exportPng()), first, `${name}: composite survives ${cycles} reloads`);
+        assert.deepEqual(await decodePng(page, await exportPng(`${name} reload`)), first, `${name}: composite survives ${cycles} reloads`);
         if (name === 'vector') {
           await page.getByText('Vector clipped', { exact: true }).click();
           const toggle = button('Clip to layer below');
           assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
           await toggle.press('Space');
           assert.equal((await save()).version, 1, 'Releasing the last clip restores legacy file compatibility');
-          assert.deepEqual(pixelAt(await decodePng(page, await exportPng()), 1, 4), [240, 200, 0, 255]);
+          assert.deepEqual(pixelAt(await decodePng(page, await exportPng('vector clipping released')), 1, 4), [240, 200, 0, 255]);
           await top('Undo').click();
           assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
-          assert.deepEqual(await decodePng(page, await exportPng()), first, 'Undo restores clipping');
+          assert.deepEqual(await decodePng(page, await exportPng('vector clipping undone')), first, 'Undo restores clipping');
         }
       };
       const blue = [20, 40, 100, 255];
@@ -639,6 +666,14 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         'Translucent multiply base', 'Half opacity clipped',
       ], [[5, 5, [100, 0, 0, 128], 'multiply preserves base alpha', 3]],
       [], ['Half opacity clipped']);
+
+      // Start advanced fixtures without earlier autosaves or download history.
+      // Keep the original long sequence available for diagnosing timeouts.
+      if (!singleSession) {
+        await context.close();
+        context = await launch();
+        page = await openEditor();
+      }
       const checkAdvanced = async (fixtureName, buffer, layerNames, version, samples, checkState, checkPixels = () => {}) => {
         await pick('Open', { name: `${fixtureName}.psd`, mimeType: psdMimeType, buffer });
         await page.getByText(layerNames[0], { exact: true }).waitFor();
@@ -646,7 +681,7 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         assert.equal(original.version, version, `${fixtureName}: project version`);
         assert.deepEqual(original.layers.map(layer => layer.name), layerNames);
         await checkState(original);
-        const exported = await decodePng(page, await exportPng());
+        const exported = await decodePng(page, await exportPng(`${fixtureName} import`));
         for (const [x, y, expected, label, tolerance = 0] of samples) {
           const actual = pixelAt(exported, x, y);
           assert(actual.every((value, i) => Math.abs(value - expected[i]) <= tolerance),
@@ -654,7 +689,7 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         }
         await checkPixels(exported, original);
         await top('New').click();
-        await button('Create', dialog).click();
+        await button('Create', newDialog()).click();
         await page.getByText(layerNames[0], { exact: true }).waitFor({ state: 'hidden' });
         await pick('Load', { name: `${fixtureName}.json`, mimeType: 'application/json',
           buffer: Buffer.from(JSON.stringify(original)) });
@@ -674,7 +709,7 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
           }
         }
         await checkState(reloaded);
-        assert.deepEqual(await decodePng(page, await exportPng()), exported, `${fixtureName}: reload composite`);
+        assert.deepEqual(await decodePng(page, await exportPng(`${fixtureName} reload`)), exported, `${fixtureName}: reload composite`);
       };
       await checkAdvanced('group-masks', groupMasksFixture(), [
         'Group background', 'Outer mask/Inner mask/Masked child', 'Outer mask/Inner mask/Default child',
@@ -975,7 +1010,7 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
       // PNG decoder. Firefox can round straight RGB at each canvas boundary.
       await pick('Open', { name: 'screen-control.psd', mimeType: psdMimeType, buffer: screenGroupSnapshotFixture(true) });
       await page.getByText('Screen control', { exact: true }).waitFor();
-      const untouched = pixelAt(await decodePng(page, await exportPng()), 10, 2);
+      const untouched = pixelAt(await decodePng(page, await exportPng('screen control')), 10, 2);
       assert.equal(untouched[3], 128);
       await checkAdvanced('screen-group-snapshot', screenGroupSnapshotFixture(), [
         'Screen backdrop', 'Screen group/Nested normal/Red half', 'Screen group/Blue paint', 'Screen group / Composite',
@@ -1042,17 +1077,17 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
     const originalLayer = page.getByText('Outer/Inner/Masked tint', { exact: true });
     await originalLayer.waitFor();
     const original = await save();
-    const firstExport = await exportPng();
+    const firstExport = await exportPng('nested import');
 
     await top('New').click();
-    await button('Create', dialog).click();
+    await button('Create', newDialog()).click();
     await originalLayer.waitFor({ state: 'hidden' });
     await pick('Load', {
       name: 'nested-project.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(original)),
     });
     await originalLayer.waitFor();
     const reloaded = await save();
-    const secondExport = await exportPng();
+    const secondExport = await exportPng('nested reload');
 
     // Keep an unsaved edit and its history through a rejected replacement.
     await originalLayer.dblclick();
@@ -1067,10 +1102,10 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
     assert.deepEqual(confirmations.slice(previousPrompts), ['confirm']);
     assert(await editedLayer.isVisible(), 'The edited project must survive a rejected replacement');
     assert.equal(await page.locator('aside [draggable=true]').count(), original.layers.length);
-    const preservedExport = await exportPng();
+    const preservedExport = await exportPng('nested rejected replacement');
     await top('Undo').click();
     await originalLayer.waitFor();
-    const undoneExport = await exportPng();
+    const undoneExport = await exportPng('nested undo');
     assert.deepEqual(errors, []);
 
     // Keep decoded verification buffers out of the editor's undo and export peaks.
@@ -1091,7 +1126,7 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
   }
 }
 
-const names = process.argv.slice(2).filter(arg => arg !== '--large');
+const names = process.argv.slice(2).filter(arg => arg !== '--large' && arg !== '--single-session');
 if (!names.length) names.push('chromium');
 for (const name of names) assert(Object.hasOwn(engines, name), 'Unknown browser: ' + name);
 const layered = fixture();

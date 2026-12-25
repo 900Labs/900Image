@@ -12,7 +12,8 @@ npm run build
 npx playwright install chromium firefox webkit
 npm run test:large-image -- --size=smoke --sessions
 npm run test:large-image -- --size=smoke --concurrent
-npm run test:chooser -- --check-reads --history
+node --test scripts/memory-telemetry.test.mjs
+npm run test:chooser -- --check-reads --history --profile-save
 npm run test:chooser -- --check-reads --existing
 npm run test:psd -- chromium firefox webkit
 ```
@@ -25,16 +26,23 @@ npm run test:large-image -- --size=full --sessions
 npm run test:large-image -- --size=full --concurrent
 npm run test:chooser -- --full --memory
 npm run test:chooser -- --full --memory --existing
+npm run test:chooser -- --full --memory --profile-save
+npm run test:chooser -- --full --memory --profile-save --existing
+npm run test:psd -- --single-session chromium
 npm run test:psd -- --large chromium firefox webkit
 ```
 
 Use `--browser=chrome` for the installed Chrome raster test. The PSD script also accepts `chrome` or `msedge` when installed. To measure worker and fallback separately, add `--mode=worker` or `--mode=fallback` to the raster command. Compare the two printed `filtered_sha256` values from the same browser and input. The default comparison checks this automatically.
 
-The chooser test uses Chromium. Add `--chrome` for installed Chrome, `--existing` for an earlier version 1 database without the index, or `--persistent` for a disposable disk-backed profile. The default profile is temporary. Omit `--memory` for a repeat without instrumentation. Use `--check-reads` to check only the project reads alongside the file comparisons.
+The chooser test uses Chromium. Add `--chrome` for installed Chrome, `--existing` for an earlier version 1 database without the index, or `--persistent` for a disposable disk-backed profile. The default profile is temporary. Omit `--memory`, `--profile-save` and `--check-reads` for a repeat without instrumentation. Both `--memory` and `--check-reads` check which projects the editor reads.
 
 Use `--history` for two additional Save checks after Undo and Redo. The indexed CI case uses 2048 × 2048 projects to reach the 16 MiB mask threshold and checks black and white masks with partial transparency. The existing database case uses 768 × 768 projects. Use `--full --history` to repeat the five downloads with 4000 × 4000 projects.
 
-The `save-N` phase covers the Save click through the browser download event. The separate `verify-N` phase includes waiting for the completed file and comparing its hash. The older tables combined those phases. A download event alone cannot establish that the saved file is complete.
+Normally, `save-N` starts before clicking Save and ends when Playwright has completed the click and observed the download event. The separate `verify-N` phase includes waiting for the completed file and comparing its hash. A download event alone cannot establish that the saved file is complete.
+
+Add `--profile-save` to time the layer and mask PNGs, JSON assembly and download separately. The test expects one layer followed by one mask. Chromium timestamps the calls independently of the paused page clock. Assembly includes metadata and size checks after the second PNG. The final window runs from the object URL request until Playwright reports a completed file. It includes browser and test overhead. With profiling enabled, the test waits for the file before starting `verify-N`. It hashes the downloaded JSON, excluding only the save timestamp.
+
+With both profiling and memory counters enabled, the sampler requests a reading every 5 ms during Save and download, compared with 25 ms otherwise. It excludes readings that could cross a stage boundary. Check `missed_subintervals` and `dropped_samples`. A short stage can have no usable samples. Timings still work without memory counters.
 
 For phase measurements, add `--memory` to the chooser test or a single-mode JPEG run in a dedicated Linux container with cgroup v2. Start a fresh container for each run. Prepare dependencies and the build first, disable external networking, and set the memory and memory-plus-swap limits equal. Record the final kernel peak and out-of-memory counters even if the script fails. A rise in the kernel kill counter fails a sampled run even if the downloads match. Without the required counters the script reports memory as unavailable and still tests the image.
 
@@ -45,6 +53,55 @@ For phase measurements, add `--memory` to the chooser test or a single-mode JPEG
 - **Two tabs due together.** With `--concurrent`, one tab holds the original JPEG and another holds the sharpened image. The test starts with an empty store, advances the shared clock, resumes normal timing and waits for two committed records. It rejects a hidden tab or page exit before both commits. After reloading, both restored PNGs must match their verified references, in either order. This test runs separately from `--sessions`.
 - **Two tabs editing one copy.** The separate `npm run test:recovery -- chromium` test opens a shared 7 × 7 checkpoint twice. One tab inverts the image and the other converts it to grayscale. Where Web Locks are available, the test holds the autosave lock, checks that both tabs are waiting and verifies that the stored record stays untouched until release. It checks both stored pixels and edits whichever tab received the new key. The other copy must keep its pixel and timestamp.
 - **PSD import.** A 4000 × 3990 version of the same small reference artwork contains six raster layers, nested groups, a hidden ancestor, Multiply blending, negative offsets and four mask cases. The test checks layer order, effective opacity, visibility, mask alpha and selected composite colors. It compares all decoded pixels after project reload, rejection of a too-deep PSD and Undo of an unsaved rename. Verification runs in a separate tab after the editor closes and hashes the PNG in strips.
+
+For small PSD fixtures, the advanced cases start in a fresh browser profile. Use `--single-session` to repeat the original continuous sequence. Both modes check that the Export button is ready before the 20-second download wait begins. On failure, record the browser, fixture, stage, click, download and dialog status. Keep the first failure even if a repeat passes.
+
+## Save memory on 25 December 2026
+
+**Decision.** Keep the download code from `fb33e13e` (worker `481214dc1911`). Two experiments shortened the median Save time but showed higher sampled memory peaks in the indexed case. Both reached the 2048 MiB container limit in every run. The editor, recovery database and project format are unchanged.
+
+### Three successive saves at 2048 MiB
+
+Each run restored three different 4000 × 4000 projects with masks. We ran each combination three times, one container at a time, in temporary Chromium profiles on Linux ARM64. Each Playwright 1.62.0 container had two CPUs, 256 MiB of shared memory, no swap and no external network. The existing database had no metadata index.
+
+The three Save columns show median sampled peak anonymous memory in MiB during the ordinary `save-N` window. The time column is the median across all nine clicks in that row. The last column counts runs where the cumulative kernel peak, including file caches and earlier stages, reached the cap.
+
+| Database | JSON assembly | First Save | Second Save | Third Save | Save window (ms) | At cap |
+|---|---|---:|---:|---:|---:|---:|
+| Indexed | Current | 927 | 1,261 | 1,268 | 975 | 2/3 |
+| Indexed | Direct slices | 976 | 1,426 | 1,313 | 854 | 3/3 |
+| Indexed | Batches | 983 | 1,306 | 1,320 | 754 | 3/3 |
+| Existing | Current | 1,033 | 1,305 | 1,454 | 1,069 | 1/3 |
+| Existing | Direct slices | 1,073 | 1,333 | 1,218 | 843 | 3/3 |
+| Existing | Batches | 1,080 | 1,325 | 1,227 | 748 | 3/3 |
+
+The current code wraps each 256 KiB PNG text slice in a Blob. One experiment passed the slices directly to the final JSON Blob. The other grouped up to 16 slices per intermediate Blob. All 54 files matched their inputs after excluding the save timestamp. No kernel kills occurred. The small sample and variable garbage collection limit conclusions about speed or memory.
+
+### Where the peaks occurred
+
+The table below shows a separate profiled run of the current code for each database at the same limit. Each cell is the highest sampled anonymous memory in MiB across the entire container during that window. These values include memory already in use. They cannot be added or attributed to one function.
+
+| Database | Save | Layer PNG | Mask PNG | JSON assembly | Handoff to observed completion |
+|---|---:|---:|---:|---:|---:|
+| Indexed | 1 | 926 | 878 | 938 | 1,089 |
+| Indexed | 2 | 1,256 | 1,191 | 1,262 | 1,414 |
+| Indexed | 3 | 1,263 | 1,193 | 1,266 | 1,273 |
+| Existing | 1 | 965 | 896 | 956 | 956 |
+| Existing | 2 | 1,278 | 1,187 | 1,265 | 1,414 |
+| Existing | 3 | 1,354 | 1,291 | 1,358 | 1,501 |
+
+All six files matched. All 24 windows had samples, with no dropped readings or kernel kills. Brief spikes can still fall between readings. On both second saves, memory reached 1,414 MiB after handoff. It was already above 1,250 MiB during layer encoding. In the ordinary runs the third Restore alone peaked at a median of 1,179 MiB with the index and 1,250 MiB without it. The next comparison should track which buffers survive each project switch and completed download.
+
+### Checks at 1536 MiB and full-size Undo
+
+We repeated the current build with and without the index. Each database had one temporary profile with sampling, one without instrumentation and one disk-backed profile with sampling. All 18 files matched. All six runs reached 1536 MiB with zero kernel kills. These passes leave no demonstrated headroom under this limit.
+
+| Database | Third Save in temporary profile (MiB) | Third Save in disk-backed profile (MiB) |
+|---|---:|---:|
+| Indexed | 1,267 | 1,084 |
+| Existing | 1,353 | 1,164 |
+
+A separate indexed run at 2048 MiB verified all five files after three restores, Undo and Redo. It reached the cap with zero kills. The two saves following Undo and Redo peaked at 1,022 and 1,142 MiB respectively in the ordinary Save window.
 
 ## Saving after three masked restores on 14 December 2026
 

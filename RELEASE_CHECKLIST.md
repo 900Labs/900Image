@@ -16,7 +16,8 @@ npm run test:layers -- chromium firefox webkit
 npm run test:psd -- chromium firefox webkit
 npm run test:large-image -- --size=smoke --sessions
 npm run test:large-image -- --size=smoke --concurrent
-npm run test:chooser -- --check-reads --history
+node --test scripts/memory-telemetry.test.mjs
+npm run test:chooser -- --check-reads --history --profile-save
 npm run test:chooser -- --check-reads --existing
 npm run test:adjustments -- chromium firefox webkit
 npm run test:history -- chromium firefox webkit
@@ -41,6 +42,8 @@ For changes to PSD loading, filtering, rendering or memory limits, use the [full
 For recovery or project download changes, run the [three-project comparison](docs/release/large-image-and-psd.md#three-masked-recovery-projects-on-14-december-2026) with and without the index. Check temporary and disk-backed profiles. Record failed attempts and count any kernel memory kill as a failure even if every download matched.
 
 Run `npm run test:chooser -- --full --history --memory` separately. Verify all five project downloads after three restores, Undo and Redo. Paint a restored mask, save it and check that Undo and Redo preserve the layer pixels and restore the expected mask.
+
+To investigate a Save peak, repeat `npm run test:chooser -- --full --memory --profile-save` with and without `--existing`. Record missing or dropped samples and keep those results separate from the [ordinary Save measurements](docs/release/large-image-and-psd.md#save-memory-on-25-december-2026). For a PSD export timeout, keep the fixture and stage from the first failure and repeat `npm run test:psd -- --single-session chromium` to check the continuous sequence.
 
 For RC2, also run the [upgrade from the published RC1 source](docs/release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade) in a browser tab and an installed window. Check that offline recovery and reopening preserve the original adjustment pixels before opting into version 2.
 

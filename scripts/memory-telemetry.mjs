@@ -1,9 +1,15 @@
 import { readFileSync } from 'node:fs';
 
+const sampleIntervalMs = 25;
+const profileIntervalMs = 5;
+// Cover 100 seconds at the profiling cadence while bounding storage even if
+// a download stalls. Keep counting any observations that cannot be stored.
+const profileSampleLimit = 20_000;
+
 // Sample only an isolated cgroup v2 root, as used in the constrained runs.
 // The kernel peak includes file caches and all earlier phases of this run.
 export function memoryTelemetry(runMode, memoryEnabled) {
-  const disabled = { phase() {}, stop() {} };
+  const disabled = { phase() {}, stop() {}, startProfile() {}, finishProfile() {} };
   if (!memoryEnabled) return disabled;
   const read = (name, pattern) => {
     try {
@@ -12,7 +18,7 @@ export function memoryTelemetry(runMode, memoryEnabled) {
     } catch { return NaN; }
   };
   const kills = () => read('events', /^oom_kill (\d+)$/m);
-  let label, timer, startKills, peakAnon;
+  let label, timer, startKills, peakAnon, profile;
   try {
     if (process.platform !== 'linux' || !/^0::\/$/m.test(readFileSync('/proc/self/cgroup', 'utf8'))) {
       throw new Error('incompatible cgroup');
@@ -25,8 +31,14 @@ export function memoryTelemetry(runMode, memoryEnabled) {
   }
 
   function sample() {
+    const started = profile && Date.now();
     const bytes = read('stat', /^anon (\d+)$/m);
     peakAnon = Math.max(peakAnon, bytes);
+    if (profile) {
+      if (profile.samples.length < profileSampleLimit) {
+        profile.samples.push({ started, ended: Date.now(), bytes });
+      } else profile.dropped++;
+    }
   }
   function stop() {
     if (!timer) return;
@@ -49,9 +61,33 @@ export function memoryTelemetry(runMode, memoryEnabled) {
       label = next;
       peakAnon = 0;
       sample();
-      timer = setInterval(sample, 25);
+      timer = setInterval(sample, profile ? profileIntervalMs : sampleIntervalMs);
       timer.unref();
     },
     stop,
+    startProfile() {
+      profile = { samples: [], dropped: 0 };
+    },
+    finishProfile() {
+      const completed = profile;
+      profile = undefined;
+      return completed;
+    },
   };
+}
+
+export function reportSaveProfile(runMode, label, intervals, profile) {
+  let missed = 0;
+  for (const [phase, start, end] of intervals) {
+    // Date.now() truncates to milliseconds. Exclude samples that might overlap
+    // a phase boundary, including the entire counter read in the uncertainty.
+    const samples = profile?.samples.filter(({ started, ended, bytes }) =>
+      Number.isFinite(bytes) && start <= started && started <= ended && ended + 1 <= end);
+    if (samples?.length === 0) missed++;
+    const peak = samples?.length ? Math.max(...samples.map(({ bytes }) => bytes)) : 'unavailable';
+    console.log(runMode, 'save-profile', label, phase, 'elapsed_ms=' + (end - start).toFixed(2),
+      'anon_samples=' + (samples?.length ?? 'unavailable'), 'sampled_anon_bytes=' + peak);
+  }
+  console.log(runMode, 'save-profile', label, 'missed_subintervals=' + (profile ? missed : 'unavailable'),
+    'dropped_samples=' + (profile?.dropped ?? 'unavailable'));
 }

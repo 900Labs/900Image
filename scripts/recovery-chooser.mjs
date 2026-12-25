@@ -3,17 +3,18 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
-import { memoryTelemetry } from './memory-telemetry.mjs';
+import { memoryTelemetry, reportSaveProfile } from './memory-telemetry.mjs';
 
 const args = new Set(process.argv.slice(2));
 for (const flag of args) {
-  assert(['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent', '--history'].includes(flag), 'Unexpected flag ' + flag);
+  assert(['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent', '--history', '--profile-save'].includes(flag), 'Unexpected flag ' + flag);
 }
 const existing = args.has('--existing');
 const history = args.has('--history');
 // A 2048-square mask reaches the 16 MiB history threshold.
 const size = args.has('--full') ? 4000 : history ? 2048 : 768;
 const sampled = args.has('--memory');
+const profileSave = args.has('--profile-save');
 const trace = sampled || args.has('--check-reads');
 const mode = existing ? 'existing' : 'indexed';
 const button = (page, name) => page.getByRole('button', { name, exact: true });
@@ -127,16 +128,101 @@ async function checkReads(page, phase, expected) {
   assert.deepEqual(reads.sort(), [...expected].sort(), phase);
 }
 
+const expectedEvents = ['png-1-start', 'png-1-end', 'png-2-start', 'png-2-end', 'download-start'];
+
+// The fixtures have one layer and one mask, serialized in that order. Wrap
+// only their encodes and the handoff of the project Blob in the reader tab.
+function observeSave({ size, marker }) {
+  const toDataURL = HTMLCanvasElement.prototype.toDataURL;
+  const createObjectURL = URL.createObjectURL;
+  let encodes = 0;
+  HTMLCanvasElement.prototype.toDataURL = function (...args) {
+    if (args[0] !== 'image/png' || this.width !== size || this.height !== size) return toDataURL.apply(this, args);
+    const encode = 'png-' + ++encodes;
+    console.debug(marker, encode + '-start');
+    try { return toDataURL.apply(this, args); }
+    finally { console.debug(marker, encode + '-end'); }
+  };
+  URL.createObjectURL = function (...args) {
+    if (args[0]?.type === 'application/json') console.debug(marker, 'download-start');
+    return createObjectURL.apply(this, args);
+  };
+  window.stopChooserSaveProfile = () => {
+    HTMLCanvasElement.prototype.toDataURL = toDataURL;
+    URL.createObjectURL = createObjectURL;
+    delete window.stopChooserSaveProfile;
+  };
+}
+
+async function profileProbe(reader, label) {
+  const session = await reader.context().newCDPSession(reader);
+  // Runtime.enable can replay previous console messages for the reader tab.
+  const marker = '900image-chooser-save-profile-' + label;
+  const events = [];
+  session.on('Runtime.consoleAPICalled', ({ args, timestamp }) => {
+    // CDP stamps each call in epoch milliseconds in Chromium, independently
+    // of delivery to Node or the paused Playwright clock in the page.
+    if (args[0]?.value === marker && events.length <= expectedEvents.length) {
+      events.push({ name: args[1]?.value, timestamp });
+    }
+  });
+  await session.send('Runtime.enable');
+  await reader.evaluate(observeSave, { size, marker });
+  return {
+    async intervals(started, completed) {
+      const { exceptionDetails } = await session.send('Runtime.evaluate', { expression: 'window.stopChooserSaveProfile()' });
+      assert(!exceptionDetails, 'Save profile could not restore the browser APIs');
+      assert(events.length === expectedEvents.length && events.every(({ name }, index) => name === expectedEvents[index]),
+        'Expected one layer encode, one mask encode and one project download in order');
+      // The Node completion read has millisecond resolution. Keep samples
+      // outside its uncertain final millisecond, including the stop() read.
+      const times = [started, ...events.map(({ timestamp }) => timestamp), completed + 1];
+      assert(times.every((time, index) => Number.isFinite(time) && (index === 0 || time >= times[index - 1])),
+        'Save profile timestamps must be ordered in the same clock');
+      const [, layerStart, layerEnd, maskStart, maskEnd, downloadStart] = times;
+      assert(layerStart < layerEnd && maskStart < maskEnd, 'Save profile must observe elapsed PNG encoding time');
+      return [
+        ['png-layer', layerStart, layerEnd],
+        ['png-mask', maskStart, maskEnd],
+        // Includes the metadata and size checks between encoding and handoff.
+        ['json-blob', maskEnd, downloadStart],
+        ['handoff-to-completion', downloadStart, Math.max(downloadStart, completed)],
+      ];
+    },
+    detach: () => session.detach(),
+  };
+}
+
 async function verifySave(reader, project, label) {
-  // Separate the editor's Save from waiting for the completed file and hashing it.
+  const probe = profileSave ? await profileProbe(reader, label) : undefined;
+  if (probe) memory.startProfile();
+  // Keep the ordinary save/download-event boundary for matched runs.
   memory.phase('save-' + label);
-  const start = performance.now();
-  const [download] = await Promise.all([reader.waitForEvent('download'), button(reader, 'Save').click()]);
-  const elapsed = Math.round(performance.now() - start);
-  memory.phase('verify-' + label);
-  if (sampled) console.log(mode, 'save-' + label, 'download_event_ms=' + elapsed);
-  assert.equal(await projectHash(await download.path()), project.hash, 'Project and mask must match after ' + label);
-  await download.delete();
+  try {
+    const started = probe && Date.now();
+    const start = performance.now();
+    const [download] = await Promise.all([reader.waitForEvent('download'), button(reader, 'Save').click()]);
+    const elapsed = Math.round(performance.now() - start);
+    let path;
+    if (probe) {
+      memory.phase('download-complete-' + label);
+      path = await download.path();
+      const completed = Date.now();
+      memory.stop();
+      const samples = memory.finishProfile();
+      const intervals = await probe.intervals(started, completed);
+      reportSaveProfile(mode, label, intervals, samples);
+    }
+    memory.phase('verify-' + label);
+    if (sampled) console.log(mode, 'save-' + label, 'download_event_ms=' + elapsed);
+    assert.equal(await projectHash(path ?? await download.path()), project.hash, 'Project and mask must match after ' + label);
+    await download.delete();
+  } finally {
+    if (probe) {
+      memory.finishProfile();
+      await probe.detach().catch(() => {});
+    }
+  }
 }
 
 async function run(context, url) {

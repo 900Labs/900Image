@@ -84,7 +84,7 @@ The editor uses Canvas 2D and loads the PSD parser on demand. In the development
 | Batch | 50 files and 256 MiB of retained output |
 | Undo history | Up to 50 steps within 256 MiB |
 
-Large projects need extra memory while opening, editing and saving. The development build uses less Undo memory for large black or white masks with varying transparency. In a new browser profile, it can list large recovery copies without reading their image data. Existing profiles read one copy at a time. Save a project file before closing an image. The [three-project tests](docs/release/large-image-and-psd.md#three-masked-recovery-projects-on-14-december-2026) still found failures under memory pressure.
+Large projects need extra memory while opening, editing and saving. The development build uses less Undo memory for large black or white masks with varying transparency. In a new browser profile, it can list large recovery copies without reading their image data. Existing profiles read one copy at a time. [Saving several large projects](docs/release/large-image-and-psd.md#save-memory-on-25-december-2026) can still push the browser to its memory limit. Close unused tabs and check that your download finishes before closing the editor.
 
 ## Development
 

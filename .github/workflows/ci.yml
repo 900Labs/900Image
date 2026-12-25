@@ -67,7 +67,8 @@ jobs:
       - name: Recover three masked projects with and without a metadata index
         if: matrix.browser == 'chromium'
         run: |
-          npm run test:chooser -- --check-reads --history
+          node --test scripts/memory-telemetry.test.mjs
+          npm run test:chooser -- --check-reads --history --profile-save
           npm run test:chooser -- --check-reads --existing
       - run: npm run test:adjustments -- ${{ matrix.browser }}
       - run: npm run test:history -- ${{ matrix.browser }}
