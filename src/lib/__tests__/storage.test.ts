@@ -155,6 +155,61 @@ describe('IndexedDB recovery', () => {
     expect(await readRaw(key)).toEqual(file);
   });
 
+  it('combines waiting listings into one fresh scan after an intervening replacement', async () => {
+    const key = 'autosave';
+    const older = { key, savedAt: 100, canvasWidth: 2, canvasHeight: 2, layerCount: 1 };
+    const newer = { ...older, savedAt: 200 };
+    await writeRaw([[key, project(older.savedAt)]]);
+    const otherTab = await openExistingDatabase();
+    try {
+      const queued: ReturnType<typeof storage.listAutosaves>[] = [];
+      const openKeyCursor = IDBObjectStore.prototype.openKeyCursor;
+      vi.spyOn(IDBObjectStore.prototype, 'openKeyCursor').mockImplementationOnce(function (this: IDBObjectStore, ...args) {
+        const request = openKeyCursor.apply(this, args);
+        queued.push(storage.listAutosaves(), storage.listAutosaves(), storage.listAutosaves());
+        otherTab.transaction('projects', 'readwrite').objectStore('projects').put(project(newer.savedAt), key);
+        return request;
+      });
+      const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+
+      await expect(storage.listAutosaves()).resolves.toEqual([older]);
+      const results = await Promise.all(queued);
+      expect(results).toEqual([[newer], [newer], [newer]]);
+      expect(get.mock.calls).toEqual([[key], [key]]);
+      results[0][0].savedAt = 300;
+      results[0].pop();
+      expect(results.slice(1)).toEqual([[newer], [newer]]);
+    } finally {
+      otherTab.close();
+    }
+  });
+
+  it('waits for a failed scan to abort before starting the queued listing', async () => {
+    const entry = { key: 'autosave', savedAt: 100, canvasWidth: 2, canvasHeight: 2, layerCount: 1 };
+    await writeRaw([[entry.key, project(entry.savedAt)]]);
+    let firstAborted = false;
+    const transactionStarts: boolean[] = [];
+    const transaction = IDBDatabase.prototype.transaction;
+    vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (this: IDBDatabase, ...args) {
+      transactionStarts.push(firstAborted);
+      return transaction.apply(this, args);
+    });
+    const queued: ReturnType<typeof storage.listAutosaves>[] = [];
+    const openKeyCursor = IDBObjectStore.prototype.openKeyCursor;
+    vi.spyOn(IDBObjectStore.prototype, 'openKeyCursor').mockImplementationOnce(function (this: IDBObjectStore, ...args) {
+      const request = openKeyCursor.apply(this, args);
+      const tx = this.transaction;
+      tx.addEventListener('abort', () => { firstAborted = true; });
+      queued.push(storage.listAutosaves());
+      queueMicrotask(() => tx.abort());
+      return request;
+    });
+
+    await expect(storage.listAutosaves()).rejects.toThrow('The recovery transaction was aborted.');
+    await expect(Promise.all(queued)).resolves.toEqual([[entry]]);
+    expect(transactionStarts).toEqual([false, true]);
+  });
+
   it('observes an older tab replacing an indexed record and guards against stale changes', async () => {
     const key = 'autosave:updated';
     await storage.saveAutosave(maskedProject(100), key);

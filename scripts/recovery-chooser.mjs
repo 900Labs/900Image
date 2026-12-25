@@ -6,16 +6,21 @@ import { preview } from 'vite';
 import { memoryTelemetry, reportSaveProfile } from './memory-telemetry.mjs';
 
 const args = new Set(process.argv.slice(2));
-for (const flag of args) {
-  assert(['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent', '--history', '--profile-save'].includes(flag), 'Unexpected flag ' + flag);
-}
+const flags = ['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent',
+  '--history', '--profile-save', '--heap', '--repeat', '--late-alpha'];
+for (const flag of args) assert(flags.includes(flag), 'Unexpected flag ' + flag);
 const existing = args.has('--existing');
 const history = args.has('--history');
 // A 2048-square mask reaches the 16 MiB history threshold.
 const size = args.has('--full') ? 4000 : history ? 2048 : 768;
 const sampled = args.has('--memory');
 const profileSave = args.has('--profile-save');
-const trace = sampled || args.has('--check-reads');
+const heap = args.has('--heap');
+const lateAlpha = args.has('--late-alpha');
+const repeat = args.has('--repeat');
+assert(!heap || !(sampled || profileSave), 'Forced collection must run separately from memory and timing measurements');
+assert(!repeat || existing, 'Use --repeat with --existing');
+const trace = sampled || args.has('--check-reads') || repeat;
 const mode = existing ? 'existing' : 'indexed';
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const memory = memoryTelemetry(mode, sampled);
@@ -38,7 +43,7 @@ async function projectHash(path) {
 // periodic save. No test code inserts a project or an index entry into storage.
 async function generate(page, number) {
   const download = page.waitForEvent('download');
-  const chars = await page.evaluate(({ size, number }) => {
+  const chars = await page.evaluate(({ size, number, lateAlpha }) => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext('2d');
@@ -58,6 +63,8 @@ async function generate(page, number) {
         pixels.data[i + 2] = mask ? maskRgb : number * 53;
         pixels.data[i + 3] = mask && graded ? seed & 255 : mask && seed < 0 ? 0 : 255;
       }
+      // Exercise a mostly opaque photo that needs alpha only in its last strip.
+      if (!mask && lateAlpha) pixels.data.set([255, 0, 255, 127], pixels.data.length - 4);
       ctx.putImageData(pixels, 0, 0);
       return canvas.toDataURL();
     }
@@ -76,7 +83,7 @@ async function generate(page, number) {
     link.href = URL.createObjectURL(file);
     link.click();
     return layer.dataUrl.length + layer.maskDataUrl.length;
-  }, { size, number });
+  }, { size, number, lateAlpha });
   assert(chars >= 1024 * 1024);
   return { path: await (await download).path(), chars };
 }
@@ -126,6 +133,20 @@ async function checkReads(page, phase, expected) {
   const reads = await page.evaluate(() => window.reads.splice(0));
   console.log(phase, 'projects_read=' + reads.length, 'png_chars=' + reads.reduce((a, b) => a + b, 0));
   assert.deepEqual(reads.sort(), [...expected].sort(), phase);
+}
+
+// Chromium reports ArrayBuffers and external strings separately from the JS
+// heap. This diagnostic intentionally changes collection timing in the reader.
+async function inspectReader(session, phase) {
+  if (!session) return;
+  const before = await session.send('Runtime.getHeapUsage');
+  await session.send('HeapProfiler.collectGarbage');
+  const after = await session.send('Runtime.getHeapUsage');
+  for (const { usedSize, backingStorageSize } of [before, after]) {
+    assert(Number.isFinite(usedSize) && Number.isFinite(backingStorageSize), 'Missing Chromium heap counters');
+  }
+  console.log(mode, phase, 'heap_before=' + before.usedSize, 'heap_after=' + after.usedSize,
+    'backing_before=' + before.backingStorageSize, 'backing_after=' + after.backingStorageSize);
 }
 
 const expectedEvents = ['png-1-start', 'png-1-end', 'png-2-start', 'png-2-end', 'download-start'];
@@ -274,25 +295,34 @@ async function run(context, url) {
 
   const reader = await context.newPage();
   if (trace) await reader.addInitScript(observeReads);
+  const session = heap ? await context.newCDPSession(reader) : undefined;
   const dialog = reader.getByRole('dialog', { name: 'Recover Previous Session?' });
   const picker = dialog.locator('#autosave-entry');
   for (const [index, project] of projects.entries()) {
     const label = 'chooser-' + (index + 1);
     memory.phase(label);
     if (index === 0) await reader.goto(url);
-    else await button(reader, 'Recover projects').click();
+    else if (repeat) {
+      // Trigger a burst before the first database request can finish.
+      await button(reader, 'Recover projects').evaluate(button => {
+        for (let i = 0; i < 5; i++) button.click();
+      });
+    } else await button(reader, 'Recover projects').click();
     await picker.waitFor();
     assert.equal(await picker.locator('option').count(), 3);
     await picker.selectOption({ index });
     await checkReads(reader, label, existing ? projects.map(p => p.chars) : []);
+    await inspectReader(session, label);
 
     memory.phase('restore-' + (index + 1));
     await button(dialog, 'Restore').click();
     await dialog.waitFor({ state: 'hidden' });
     await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();
     await checkReads(reader, 'restore-' + (index + 1), [project.chars]);
+    await inspectReader(session, 'restore-' + (index + 1));
 
     await verifySave(reader, project, index + 1);
+    await inspectReader(session, 'download-' + (index + 1));
   }
   if (history) {
     for (const [action, project] of [['Undo', projects[1]], ['Redo', projects[2]]]) {
@@ -300,9 +330,11 @@ async function run(context, url) {
       await button(reader, action).click();
       await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();
       await verifySave(reader, project, action);
+      await inspectReader(session, action);
     }
     console.log(mode, size, 'masked Undo and Redo matched both projects');
   }
+  await session?.detach();
   assert.deepEqual(errors, []);
   console.log(mode, size, 'three distinct masked projects recovered');
 }

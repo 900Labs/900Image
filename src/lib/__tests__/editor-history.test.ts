@@ -320,6 +320,7 @@ describe('large project replacement history', () => {
   const size = 384;
   const largeSize = 2_048;
   const largePlaneBytes = largeSize * largeSize * 4;
+  const stripRows = (width: number) => Math.floor((512 * 1_024) / (width * 4));
   const project: projects.ProjectFile = {
     version: 1,
     canvasWidth: size,
@@ -333,8 +334,8 @@ describe('large project replacement history', () => {
   afterEach(() => vi.restoreAllMocks());
 
   function emulateStripCopies() {
-    // The shared canvas mock stores exact rectangles only. History writes compact
-    // masks in strips, so give these tests a pixel-backed 2D context instead.
+    // History writes compact planes in strips. Use a pixel-backed context so a full
+    // readback checks every strip and respects the last strip's dirty rectangle.
     const originalGetContext = HTMLCanvasElement.prototype.getContext;
     const prepared = new WeakSet<CanvasRenderingContext2D>();
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
@@ -382,6 +383,7 @@ describe('large project replacement history', () => {
     {
       id = 'shared-layer', width = size, height = size, opacity = 1,
       firstPixel = 1, lastPixel = 1, maskPixel, maskFirstPixel = 0, colorSpace = 'srgb',
+      opaquePaint = false, lastPaintAlpha = 255,
     }: {
       id?: string;
       width?: number;
@@ -392,6 +394,8 @@ describe('large project replacement history', () => {
       maskPixel?: number;
       maskFirstPixel?: number;
       colorSpace?: PredefinedColorSpace;
+      opaquePaint?: boolean;
+      lastPaintAlpha?: number;
     } = {},
   ) {
     const layer = createLayer(width, height, name);
@@ -399,14 +403,25 @@ describe('large project replacement history', () => {
     layer.opacity = opacity;
     if (maskPixel !== undefined) addMask(layer);
 
-    function trackReads(ctx: CanvasRenderingContext2D, start: number, end: number) {
+    function trackReads(ctx: CanvasRenderingContext2D, start: number, end: number, opaque = false) {
       const readHeights: number[] = [];
       ctx.getImageData = (_x, y, w, h) => {
         readHeights.push(h);
         const rgba = new ImageData(w, h);
         Object.defineProperty(rgba, 'colorSpace', { value: colorSpace });
+        if (opaque) {
+          for (let i = 0; i < rgba.data.length; i += 4) {
+            rgba.data[i] = (y + Math.floor(i / (w * 4))) % 256;
+            rgba.data[i + 1] = 51;
+            rgba.data[i + 2] = 168;
+            rgba.data[i + 3] = 255;
+          }
+        }
         if (y === 0) rgba.data[0] = start;
-        if (y + h === height) rgba.data[rgba.data.length - 1] = end;
+        if (y + h === height) {
+          if (opaque) rgba.data[rgba.data.length - 2] = end;
+          rgba.data[rgba.data.length - 1] = opaque ? lastPaintAlpha : end;
+        }
         return rgba;
       };
       return readHeights;
@@ -414,7 +429,7 @@ describe('large project replacement history', () => {
 
     return {
       document: { layers: [layer], width, height, activeLayerId: id },
-      reads: trackReads(layer.ctx, firstPixel, lastPixel),
+      reads: trackReads(layer.ctx, firstPixel, lastPixel, opaquePaint),
       maskReads: layer.maskCtx ? trackReads(layer.maskCtx, maskFirstPixel, maskPixel!) : [],
     };
   }
@@ -432,9 +447,13 @@ describe('large project replacement history', () => {
   }
 
   function getHistory() {
+    type Paint = ImageData | { strips: (Uint8Array | Uint8ClampedArray)[]; colorSpace: PredefinedColorSpace };
+    type Snapshot = { layers: { data: Paint; maskData: ImageData | null }[] };
     return editor as unknown as {
-      history: { layers: { data: ImageData; maskData: ImageData | null }[] }[];
+      history: Snapshot[];
       historyBytes: number;
+      redoStack: Snapshot[];
+      redoBytes: number;
     };
   }
 
@@ -524,8 +543,8 @@ describe('large project replacement history', () => {
     expect(savedColorSpaceChanged.data === savedA.data).toBe(false);
     expect(savedColorSpaceChanged.maskData === savedA.maskData).toBe(false);
     expect(colorSpaceChanged.reads).toHaveLength(2);
-    expect(otherId.reads).toEqual([size]);
-    expect(otherShape.reads).toEqual([size / 2]);
+    expect(otherId.reads).toEqual([stripRows(size), size]);
+    expect(otherShape.reads).toEqual([stripRows(size * 2), size / 2]);
     expect(savedOutsideLookback.data === savedA.data).toBe(false);
     expect(aOutsideLookback.reads).toHaveLength(2);
   });
@@ -554,11 +573,137 @@ describe('large project replacement history', () => {
     for (const _ of fixtures) await editor.restoreAutosave(project);
 
     expect(sameSmall.reads).toEqual([size]);
-    expect(large.reads).toEqual([largeSize]);
+    expect(large.reads).toEqual([stripRows(largeSize), largeSize]);
     expect(sameLarge.reads.length).toBeGreaterThan(1);
     expect(sameLarge.reads.reduce((sum, h) => sum + h, 0)).toBe(largeSize);
     const { history } = getHistory();
     expect(history[3].layers[0].data === history[4].layers[0].data).toBe(true);
+  });
+
+  it('stores opaque paint in bounded RGB strips and reuses only exact paint across switches', async () => {
+    emulateStripCopies();
+    countSmallFixturesAsLarge();
+    const a = fixture('A', { opacity: 0.4, opaquePaint: true });
+    const b = fixture('B', { lastPixel: 215, opaquePaint: true });
+    const sameA = fixture('Same A', { opaquePaint: true });
+    const p3 = fixture('P3', { opaquePaint: true, colorSpace: 'display-p3' });
+    const small = fixture('Small', { width: 4, height: 4, opaquePaint: true });
+    const fixtures = [a, b, sameA, p3, small, fixture('Next')];
+    const aPixels = a.document.layers[0].ctx.getImageData(0, 0, size, size).data;
+    const bPixels = b.document.layers[0].ctx.getImageData(0, 0, size, size).data;
+    a.reads.length = 0;
+    b.reads.length = 0;
+    loadFixtures(fixtures);
+    for (const _ of fixtures) await editor.restoreAutosave(project);
+
+    const { history, historyBytes } = getHistory();
+    const [paintA, paintB, paintSameA, paintP3, paintSmall] = history.slice(1).map(({ layers }) => layers[0].data);
+    if (!('strips' in paintA) || !('strips' in paintP3)) throw new Error('opaque paint was not compacted');
+    expect(paintA.strips.map((strip) => strip.byteLength)).toEqual([
+      size * stripRows(size) * 3, size * (size - stripRows(size)) * 3,
+    ]);
+    expect(paintA.strips.every((strip) => strip instanceof Uint8Array)).toBe(true);
+    expect(paintA.colorSpace).toBe('srgb');
+    expect(paintP3.colorSpace).toBe('display-p3');
+    expect(paintB === paintA).toBe(false);
+    expect(paintSameA === paintA).toBe(true);
+    expect(paintP3 === paintA).toBe(false);
+    expect('strips' in paintSmall).toBe(false);
+    expect(historyBytes).toBe(4 * largePlaneBytes + 4 * 4 * 4);
+    const stripHeights = [stripRows(size), size - stripRows(size)];
+    expect(a.reads).toEqual(stripHeights);
+    expect(sameA.reads).toEqual(stripHeights);
+    expect(p3.reads).toEqual(stripHeights);
+    expect(small.reads).toEqual([4]);
+    expect(b.reads).toEqual(stripHeights);
+
+    function expectActive(name: string, pixels: Uint8ClampedArray) {
+      const active = editor.activeLayer!;
+      expect(active.name).toBe(name);
+      expect(active.ctx.getImageData(0, 0, size, size).data.every((value, i) => value === pixels[i])).toBe(true);
+    }
+
+    editor.undo();
+    editor.undo();
+    editor.undo();
+    expectActive('Same A', aPixels);
+    editor.undo();
+    expectActive('B', bPixels);
+    editor.undo();
+    expectActive('A', aPixels);
+    expect(editor.activeLayer?.opacity).toBe(0.4);
+    expect(getHistory().redoStack.at(-1)?.layers[0].data).toHaveProperty('strips.length', 2);
+    expect(getHistory().redoBytes).toBe(historyBytes);
+    editor.redo();
+    expectActive('B', bPixels);
+    editor.redo();
+    expectActive('Same A', aPixels);
+    expect(getHistory().historyBytes).toBe(2 * largePlaneBytes);
+    expect(getHistory().history.at(-1)?.layers[0].data).toHaveProperty('strips.length', 2);
+  });
+
+  it.each([0, 254])('keeps RGBA for just the final strip when its last pixel has alpha %i', async (lastPaintAlpha) => {
+    emulateStripCopies();
+    countSmallFixturesAsLarge();
+    const a = fixture('Opaque', { opaquePaint: true, lastPixel: 91 });
+    const b = fixture('Translucent', { opaquePaint: true, lastPixel: 91, lastPaintAlpha });
+    const sameB = fixture('Same translucent', { opaquePaint: true, lastPixel: 91, lastPaintAlpha });
+    const fixtures = [a, b, sameB, fixture('Next')];
+    const expected = b.document.layers[0].ctx.getImageData(0, 0, size, size).data;
+    b.reads.length = 0;
+    loadFixtures(fixtures);
+    for (const _ of fixtures) await editor.restoreAutosave(project);
+
+    const [savedA, savedB, savedSameB] = getHistory().history.slice(1).map(({ layers }) => layers[0].data);
+    if (!('strips' in savedA) || !('strips' in savedB)) throw new Error('opaque strips were not compacted');
+    const [opaque, rgba] = savedB.strips;
+    expect(opaque instanceof Uint8Array).toBe(true);
+    expect(opaque === savedA.strips[0]).toBe(true);
+    expect(rgba instanceof Uint8ClampedArray).toBe(true);
+    expect(rgba.byteLength).toBe(size * (size - stripRows(size)) * 4);
+    expect(Array.from(rgba.slice(-4))).toEqual([(size - 1) % 256, 51, 91, lastPaintAlpha]);
+    expect(savedSameB === savedB).toBe(true);
+    expect(b.reads).toEqual([stripRows(size), size - stripRows(size)]);
+    expect(sameB.reads).toEqual(b.reads);
+    editor.undo();
+    const restored = editor.activeLayer!.ctx.getImageData(0, 0, size, size).data;
+    expect(restored.every((value, i) => value === expected[i])).toBe(true);
+  });
+
+  it('leaves the live project and compact snapshot intact if a later strip write fails', async () => {
+    emulateStripCopies();
+    countSmallFixturesAsLarge();
+    const a = fixture('Opaque', { opaquePaint: true });
+    const b = fixture('Current');
+    loadFixtures([a, b]);
+    await editor.restoreAutosave(project);
+    await editor.restoreAutosave(project);
+
+    const entry = getHistory().history.at(-1);
+    const active = editor.activeLayer;
+    const allocateLayer = createLayer;
+    let staging: Layer | undefined;
+    const allocation = vi.spyOn(canvasLayers, 'createLayer').mockImplementation((...args) => {
+      staging = allocateLayer(...args);
+      const { ctx } = staging;
+      const put = ctx.putImageData.bind(ctx);
+      ctx.putImageData = ((...params: [ImageData, number, number, number, number, number, number]) => {
+        if (params[2] > 0) throw new Error('test strip write failure');
+        put(...params);
+      }) as typeof ctx.putImageData;
+      return staging;
+    });
+
+    expect(() => editor.undo()).toThrow('test strip write failure');
+    expect([staging!.canvas.width, staging!.canvas.height]).toEqual([0, 0]);
+    expect(editor.activeLayer === active).toBe(true);
+    expect(getHistory().history.at(-1) === entry).toBe(true);
+    expect(getHistory().historyBytes).toBe(largePlaneBytes);
+    expect(getHistory().redoBytes).toBe(0);
+
+    allocation.mockRestore();
+    editor.undo();
+    expect(editor.activeLayer?.name).toBe('Opaque');
   });
 
   it.each(['undo', 'redo'] as const)('leaves %s retryable after readback and partial restore failures', async (direction) => {
@@ -731,7 +876,7 @@ describe('compressed mask history integration', () => {
     expect(capture(pixels, 'display-p3')).not.toBe(original);
   });
 
-  it('keeps the active mask in RGBA and restores it when a touch gesture is cancelled', () => {
+  it('keeps active paint and mask in RGBA and restores them when a touch gesture is cancelled', () => {
     editor.newCanvas(4, 1);
     editor.addBlankLayer();
     editor.addLayerMask();
@@ -740,23 +885,32 @@ describe('compressed mask history integration', () => {
       width === 4 && height === 1 ? 16 * 1024 * 1024 : estimatePixelBytes(width, height),
     );
     const ctx = editor.activeLayer!.maskCtx!;
+    const paint = editor.activeLayer!.ctx;
+    const beforePaint = new ImageData(4, 1);
+    beforePaint.data.set([11, 12, 13, 255, 21, 22, 23, 255, 31, 32, 33, 255, 41, 42, 43, 255]);
+    paint.putImageData(beforePaint, 0, 0);
     const before = new ImageData(4, 1);
     before.data.set([0, 0, 0, 0, 255, 255, 255, 1, 255, 255, 255, 127, 255, 255, 255, 255]);
     ctx.putImageData(before, 0, 0);
     const token = editor.beginGestureHistory();
     expect(token).not.toBeNull();
     const internal = editor as unknown as {
-      gestureHistory: { snapshot: { layers: { maskData: ImageData | { alpha: Uint8Array } }[] } };
+      gestureHistory: { snapshot: { layers: { data: ImageData | { strips: Uint8Array[] }; maskData: ImageData | { alpha: Uint8Array } }[] } };
     };
-    const saved = internal.gestureHistory.snapshot.layers[0].maskData;
-    expect('alpha' in saved).toBe(false);
+    const saved = internal.gestureHistory.snapshot.layers[0];
+    expect('alpha' in saved.maskData).toBe(false);
+    expect('strips' in saved.data).toBe(false);
     const changed = new ImageData(4, 1);
     changed.data.fill(42);
+    paint.putImageData(changed, 0, 0);
     ctx.putImageData(changed, 0, 0);
     const put = vi.spyOn(ctx, 'putImageData');
+    const putPaint = vi.spyOn(paint, 'putImageData');
     editor.endGestureHistory(token!, false);
-    expect(put).toHaveBeenCalledWith(saved, 0, 0);
+    expect(put).toHaveBeenCalledWith(saved.maskData, 0, 0);
+    expect(putPaint).toHaveBeenCalledWith(saved.data, 0, 0);
     expect(Array.from(ctx.getImageData(0, 0, 4, 1).data)).toEqual(Array.from(before.data));
+    expect(Array.from(paint.getImageData(0, 0, 4, 1).data)).toEqual(Array.from(beforePaint.data));
     expect(editor.isGestureHistoryActive(token!)).toBe(false);
   });
 

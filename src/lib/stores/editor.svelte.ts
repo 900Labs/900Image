@@ -30,12 +30,22 @@ interface AlphaHistoryMask {
   readonly rgb: 0 | 255;
 }
 
+type HistoryPaintStrip = Uint8Array | Uint8ClampedArray;
+
+interface StrippedHistoryPaint {
+  readonly width: number;
+  readonly height: number;
+  readonly colorSpace: ImageData['colorSpace'];
+  readonly strips: readonly HistoryPaintStrip[];
+}
+
 type HistoryMask = ImageData | AlphaHistoryMask;
+type HistoryPaint = ImageData | StrippedHistoryPaint;
 
 interface LayerSnapshot {
   id: string;
   name: string;
-  readonly data: ImageData;
+  readonly data: HistoryPaint;
   x: number;
   y: number;
   width: number;
@@ -54,6 +64,7 @@ interface LayerSnapshot {
 
 interface HistorySnapshot {
   documentId: number;
+  projectReplacement: boolean;
   layers: LayerSnapshot[];
   activeLayerId: string | null;
   canvasWidth: number;
@@ -77,8 +88,9 @@ function matchesMaskRgb(data: Uint8ClampedArray, byte: number, rgb: number): boo
 }
 
 function matchesHistoryStrip(
-  plane: HistoryMask,
+  plane: HistoryMask | HistoryPaint,
   pixelOffset: number,
+  stripIndex: number,
   data: Uint8ClampedArray,
   words: Uint32Array,
 ): boolean {
@@ -90,45 +102,127 @@ function matchesHistoryStrip(
     }
     return true;
   }
+  const saved = 'strips' in plane ? plane.strips[stripIndex] : plane.data;
+  if (saved instanceof Uint8Array) {
+    for (let byte = 0, i = 0; byte < data.length; byte += 4, i += 3) {
+      if (data[byte + 3] !== 255 || data[byte] !== saved[i] ||
+          data[byte + 1] !== saved[i + 1] || data[byte + 2] !== saved[i + 2]) return false;
+    }
+    return true;
+  }
 
-  const saved = new Uint32Array(plane.data.buffer, plane.data.byteOffset + pixelOffset * 4, words.length);
+  const offset = 'strips' in plane ? 0 : pixelOffset * 4;
+  const savedWords = new Uint32Array(saved.buffer, saved.byteOffset + offset, words.length);
   for (let i = 0; i < words.length; i++) {
-    if (saved[i] !== words[i]) return false;
+    if (savedWords[i] !== words[i]) return false;
   }
   return true;
 }
 
-function findHistoryPlane<T extends HistoryMask>(
+interface HistoryPlanePrefix<T> {
+  plane: T;
+  rows: number;
+  next: ImageData;
+}
+
+function findHistoryPlane<T extends HistoryMask | HistoryPaint>(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   recentPlanes: readonly (T | null)[],
-): T | undefined {
-  if (recentPlanes.length === 0) return undefined;
+  first?: ImageData,
+): { match?: T; prefix?: HistoryPlanePrefix<T> } {
+  if (recentPlanes.length === 0) return {};
   const candidates = new Set<T>();
   for (const plane of recentPlanes) {
     if (plane?.width === width && plane.height === height &&
-        ('alpha' in plane || plane.data instanceof Uint8ClampedArray)) {
+        (!('data' in plane) || plane.data instanceof Uint8ClampedArray)) {
       candidates.add(plane);
     }
   }
 
   const stripRows = historyStripRows(width);
   // Read each strip once and drop mismatches before reading the next strip.
-  for (let y = 0; y < height && candidates.size > 0; y += stripRows) {
-    const strip = ctx.getImageData(0, y, width, Math.min(stripRows, height - y));
+  for (let y = 0, i = 0; y < height && candidates.size > 0; y += stripRows, i++) {
+    const strip = (y === 0 ? first : undefined) ?? ctx.getImageData(0, y, width, Math.min(stripRows, height - y));
     const { data } = strip;
-    if (!(data instanceof Uint8ClampedArray)) return undefined;
+    if (!(data instanceof Uint8ClampedArray)) return {};
+    const previous = candidates.values().next().value!;
     const words = new Uint32Array(data.buffer, data.byteOffset, data.length / Uint32Array.BYTES_PER_ELEMENT);
     for (const candidate of candidates) {
-      if (candidate.colorSpace !== strip.colorSpace || !matchesHistoryStrip(candidate, y * width, data, words)) {
+      if (candidate.colorSpace !== strip.colorSpace || !matchesHistoryStrip(candidate, y * width, i, data, words)) {
         candidates.delete(candidate);
       }
     }
+    if (candidates.size === 0) return { prefix: { plane: previous, rows: y, next: strip } };
   }
 
   // Snapshots only read these private planes, and putImageData copies them to live canvases.
-  return candidates.values().next().value;
+  return { match: candidates.values().next().value };
+}
+
+function captureHistoryPaint(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  candidates: readonly HistoryPaint[],
+): HistoryPaint {
+  const stripRows = historyStripRows(width);
+  const first = ctx.getImageData(0, 0, width, Math.min(stripRows, height));
+  const { match, prefix } = findHistoryPlane(ctx, width, height, candidates, first);
+  return match ?? compactHistoryPaint(ctx, width, height, stripRows, first, prefix)
+    ?? (first.height === height ? first : ctx.getImageData(0, 0, width, height));
+}
+
+function compactHistoryPaint(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  stripRows: number,
+  first: ImageData,
+  prefix?: HistoryPlanePrefix<HistoryPaint>,
+): StrippedHistoryPaint | undefined {
+  const { colorSpace } = first;
+  const strips: HistoryPaintStrip[] = [];
+  for (let y = 0, index = 0; y < height; y += stripRows, index++) {
+    const rows = Math.min(stripRows, height - y);
+    // Every preceding strip matched these immutable bytes. Reuse them without
+    // another canvas read when a candidate differs near the bottom of the layer.
+    if (prefix && y < prefix.rows) {
+      const { plane } = prefix;
+      if ('strips' in plane) {
+        strips.push(plane.strips[index]);
+      } else {
+        const rgba = plane.data.subarray(y * width * 4, (y + rows) * width * 4) as Uint8ClampedArray;
+        const rgb = compactPaintStrip(rgba);
+        if (!rgb && y === 0) return undefined;
+        strips.push(rgb ?? rgba.slice());
+      }
+      continue;
+    }
+    const strip = y === 0 ? first : y === prefix?.rows ? prefix.next : ctx.getImageData(0, y, width, rows);
+    const { data } = strip;
+    if (!(data instanceof Uint8ClampedArray) || strip.colorSpace !== colorSpace) return undefined;
+    const rgb = compactPaintStrip(data);
+    // Keep the existing full read for layers that start translucent. For a late
+    // alpha change retain only that strip's RGBA, including RGB at alpha zero.
+    if (!rgb && y === 0) return undefined;
+    strips.push(rgb ?? data);
+  }
+  return { width, height, colorSpace, strips };
+}
+
+function compactPaintStrip(data: Uint8ClampedArray): Uint8Array | undefined {
+  for (let byte = 3; byte < data.length; byte += 4) {
+    if (data[byte] !== 255) return undefined;
+  }
+  const rgb = new Uint8Array(data.length / 4 * 3);
+  for (let byte = 0, i = 0; byte < data.length; byte += 4, i += 3) {
+    rgb[i] = data[byte];
+    rgb[i + 1] = data[byte + 1];
+    rgb[i + 2] = data[byte + 2];
+  }
+  return rgb;
 }
 
 function captureHistoryMask(
@@ -139,7 +233,7 @@ function captureHistoryMask(
   large: boolean,
 ): HistoryMask {
   if (!large) return ctx.getImageData(0, 0, width, height);
-  const reusable = findHistoryPlane(ctx, width, height, candidates);
+  const { match: reusable } = findHistoryPlane(ctx, width, height, candidates);
   if (reusable) return reusable;
 
   const stripRows = historyStripRows(width);
@@ -184,26 +278,41 @@ function compactHistoryMask(
   return alpha && { width, height, colorSpace, alpha, rgb: rgb ?? 0 };
 }
 
-function putHistoryMask(ctx: CanvasRenderingContext2D, mask: HistoryMask): void {
-  if (!('alpha' in mask)) {
-    ctx.putImageData(mask, 0, 0);
+function putHistoryPlane(ctx: CanvasRenderingContext2D, plane: HistoryMask | HistoryPaint): void {
+  if ('data' in plane) {
+    ctx.putImageData(plane, 0, 0);
     return;
   }
 
-  const { width, height, colorSpace, alpha } = mask;
+  const { width, height, colorSpace } = plane;
   const stripRows = Math.min(historyStripRows(width), height);
   const strip = new ImageData(width, stripRows, { colorSpace });
   const { data } = strip;
-  for (let y = 0; y < height; y += stripRows) {
+  for (let y = 0, index = 0; y < height; y += stripRows, index++) {
     const rows = Math.min(stripRows, height - y);
     const offset = y * width;
     const length = width * rows;
-    for (let i = 0; i < length; i++) {
-      const opacity = alpha[offset + i];
-      const rgb = opacity ? mask.rgb : 0;
-      const byte = i * 4;
-      data[byte] = data[byte + 1] = data[byte + 2] = rgb;
-      data[byte + 3] = opacity;
+    if ('alpha' in plane) {
+      for (let i = 0; i < length; i++) {
+        const opacity = plane.alpha[offset + i];
+        const rgb = opacity ? plane.rgb : 0;
+        const byte = i * 4;
+        data[byte] = data[byte + 1] = data[byte + 2] = rgb;
+        data[byte + 3] = opacity;
+      }
+    } else {
+      const saved = plane.strips[index];
+      if (saved instanceof Uint8ClampedArray) {
+        data.set(saved);
+      } else {
+        for (let i = 0, rgb = 0; i < length; i++, rgb += 3) {
+          const byte = i * 4;
+          data[byte] = saved[rgb];
+          data[byte + 1] = saved[rgb + 1];
+          data[byte + 2] = saved[rgb + 2];
+          data[byte + 3] = 255;
+        }
+      }
     }
     ctx.putImageData(strip, 0, y, 0, 0, width, rows);
   }
@@ -414,8 +523,8 @@ class EditorStore {
       }
       const saved = gesture.snapshot.layers.find((layer) => layer.id === gesture.layer.id);
       if (!saved) return;
-      gesture.layer.ctx.putImageData(saved.data, 0, 0);
-      if (saved.maskData && gesture.layer.maskCtx) putHistoryMask(gesture.layer.maskCtx, saved.maskData);
+      putHistoryPlane(gesture.layer.ctx, saved.data);
+      if (saved.maskData && gesture.layer.maskCtx) putHistoryPlane(gesture.layer.maskCtx, saved.maskData);
       gesture.layer.revision++;
       updateThumbnail(gesture.layer);
       this.triggerRender();
@@ -1622,10 +1731,11 @@ class EditorStore {
     this.updateHistoryFlags();
   }
 
-  private captureSnapshot(reuseProjectPlanes = false, touchLayer?: Layer): HistorySnapshot {
-    const recent = reuseProjectPlanes ? this.history.slice(-PROJECT_HISTORY_LOOKBACK).reverse() : [];
+  private captureSnapshot(projectReplacement = false, touchLayer?: Layer): HistorySnapshot {
+    const recent = projectReplacement ? this.history.slice(-PROJECT_HISTORY_LOOKBACK).reverse() : [];
     return {
       documentId: this.documentId,
+      projectReplacement,
       layers: this.layers.map((l) => {
         const large = estimatePixelBytes(l.width, l.height) >= PROJECT_HISTORY_MIN_PLANE_BYTES;
         const candidates = large
@@ -1636,8 +1746,9 @@ class EditorStore {
         return {
           id: l.id,
           name: l.name,
-          data: findHistoryPlane(l.ctx, l.width, l.height, candidates.map((layer) => layer.data))
-            ?? l.ctx.getImageData(0, 0, l.width, l.height),
+          data: large && projectReplacement
+            ? captureHistoryPaint(l.ctx, l.width, l.height, candidates.map((layer) => layer.data))
+            : l.ctx.getImageData(0, 0, l.width, l.height),
           x: l.x,
           y: l.y,
           width: l.width,
@@ -1668,7 +1779,7 @@ class EditorStore {
     const previous = this.history.at(-1);
     if (!previous) return;
     if (!this.prepareHistoryCapture()) return;
-    const current = this.captureSnapshot();
+    const current = this.captureSnapshot(previous.projectReplacement);
     this.restoreSnapshot(previous);
     this.history.pop();
     this.historyBytes -= this.estimateSnapshotBytes(previous);
@@ -1686,7 +1797,7 @@ class EditorStore {
     if (!next) return;
     if (!this.prepareHistoryCapture()) return;
 
-    const beforeRedo = this.captureSnapshot();
+    const beforeRedo = this.captureSnapshot(next.projectReplacement);
     this.restoreSnapshot(next);
     this.redoStack.pop();
     this.redoBytes -= this.estimateSnapshotBytes(next);
@@ -1704,7 +1815,7 @@ class EditorStore {
         const layer = createLayer(s.width, s.height, s.name, s.x, s.y);
         restored.push(layer);
         layer.id = s.id;
-        layer.ctx.putImageData(s.data, 0, 0);
+        putHistoryPlane(layer.ctx, s.data);
         layer.opacity = s.opacity;
         layer.visible = s.visible;
         layer.blendMode = s.blendMode;
@@ -1717,7 +1828,7 @@ class EditorStore {
           mask.height = s.height;
           layer.maskCtx = mask.getContext('2d', { colorSpace: s.maskData.colorSpace });
           if (!layer.maskCtx) throw new Error('Unable to allocate history mask canvas');
-          putHistoryMask(layer.maskCtx, s.maskData);
+          putHistoryPlane(layer.maskCtx, s.maskData);
           layer.maskEnabled = s.maskEnabled;
         }
         layer.adjustmentVersion = s.adjustmentVersion;

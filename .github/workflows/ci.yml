@@ -69,7 +69,7 @@ jobs:
         run: |
           node --test scripts/memory-telemetry.test.mjs
           npm run test:chooser -- --check-reads --history --profile-save
-          npm run test:chooser -- --check-reads --existing
+          npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat
       - run: npm run test:adjustments -- ${{ matrix.browser }}
       - run: npm run test:history -- ${{ matrix.browser }}
       - run: npm run test:accessibility -- ${{ matrix.browser }}

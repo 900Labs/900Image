@@ -21,6 +21,8 @@ export interface AutosaveEntry {
 export type AutosaveWriteResult = 'written' | 'stale' | 'failed';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let listingTail = Promise.resolve();
+let queuedListing: Promise<AutosaveEntry[]> | null = null;
 
 function openDB(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
@@ -67,14 +69,15 @@ async function transact(mode: 'readonly' | 'readwrite', start: (store: IDBObject
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, mode);
+    let startError: unknown;
     tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error ?? new Error('The recovery transaction was aborted.'));
-    tx.onerror = () => reject(tx.error ?? new Error('The recovery transaction failed.'));
+    // A request can dispatch its error before the transaction has aborted.
+    tx.onabort = () => reject(startError ?? tx.error ?? new Error('The recovery transaction was aborted.'));
     try {
       start(tx.objectStore(STORE_NAME));
     } catch (error) {
+      startError = error;
       tx.abort();
-      reject(error);
     }
   });
 }
@@ -135,7 +138,7 @@ function listUnindexed(store: IDBObjectStore, entries: Map<string, AutosaveEntry
   };
 }
 
-export async function listAutosaves(): Promise<AutosaveEntry[]> {
+async function readAutosaves(): Promise<AutosaveEntry[]> {
   const entries = new Map<string, AutosaveEntry>();
   await transact('readonly', (store) => {
     if (!store.indexNames.contains(LISTING_INDEX)) return listUnindexed(store, entries);
@@ -151,6 +154,22 @@ export async function listAutosaves(): Promise<AutosaveEntry[]> {
     };
   });
   return [...entries.values()].sort((a, b) => b.savedAt - a.savedAt || a.key.localeCompare(b.key));
+}
+
+function listNextSnapshot(): Promise<AutosaveEntry[]> {
+  if (queuedListing) return queuedListing;
+  // Share only the pending scan. Calls during an active scan wait for a fresh snapshot.
+  const listing = listingTail.then(() => {
+    queuedListing = null;
+    return readAutosaves();
+  });
+  queuedListing = listing;
+  listingTail = listing.then(() => undefined, () => undefined);
+  return listing;
+}
+
+export async function listAutosaves(): Promise<AutosaveEntry[]> {
+  return (await listNextSnapshot()).map(entry => ({ ...entry }));
 }
 
 export async function loadAutosave(key = LEGACY_KEY, expectedSavedAt?: number): Promise<ProjectFile | null> {

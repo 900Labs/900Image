@@ -14,7 +14,7 @@ npm run test:large-image -- --size=smoke --sessions
 npm run test:large-image -- --size=smoke --concurrent
 node --test scripts/memory-telemetry.test.mjs
 npm run test:chooser -- --check-reads --history --profile-save
-npm run test:chooser -- --check-reads --existing
+npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat
 npm run test:psd -- chromium firefox webkit
 ```
 
@@ -28,15 +28,20 @@ npm run test:chooser -- --full --memory
 npm run test:chooser -- --full --memory --existing
 npm run test:chooser -- --full --memory --profile-save
 npm run test:chooser -- --full --memory --profile-save --existing
+npm run test:chooser -- --full --history --heap
+npm run test:chooser -- --full --history --heap --existing
+npm run test:chooser -- --full --history --memory --existing --late-alpha --repeat
 npm run test:psd -- --single-session chromium
 npm run test:psd -- --large chromium firefox webkit
 ```
 
 Use `--browser=chrome` for the installed Chrome raster test. The PSD script also accepts `chrome` or `msedge` when installed. To measure worker and fallback separately, add `--mode=worker` or `--mode=fallback` to the raster command. Compare the two printed `filtered_sha256` values from the same browser and input. The default comparison checks this automatically.
 
-The chooser test uses Chromium. Add `--chrome` for installed Chrome, `--existing` for an earlier version 1 database without the index, or `--persistent` for a disposable disk-backed profile. The default profile is temporary. Omit `--memory`, `--profile-save` and `--check-reads` for a repeat without instrumentation. Both `--memory` and `--check-reads` check which projects the editor reads.
+The chooser test uses Chromium. Add `--chrome` for installed Chrome, `--existing` for an earlier version 1 database without the index, or `--persistent` for a disposable disk-backed profile. The default profile is temporary. Omit `--memory`, `--heap`, `--profile-save`, `--repeat` and `--check-reads` for a run without instrumentation. Both `--memory` and `--check-reads` check which projects the editor reads.
 
-Use `--history` for two additional Save checks after Undo and Redo. The indexed CI case uses 2048 × 2048 projects to reach the 16 MiB mask threshold and checks black and white masks with partial transparency. The existing database case uses 768 × 768 projects. Use `--full --history` to repeat the five downloads with 4000 × 4000 projects.
+Use `--history` for two additional Save checks after Undo and Redo. Both CI cases use 2048 × 2048 projects to reach the 16 MiB history threshold and check black and white masks with partial transparency. On the existing database, `--repeat` clicks **Recover projects** five times in the same task each time the list reopens. It checks read counts automatically. The `--late-alpha` flag makes the last paint pixel in each project translucent. Use `--full --history` to repeat the five downloads with 4000 × 4000 projects.
+
+Use `--heap` separately. The test records the reader’s JavaScript heap and backing storage before and after forcing garbage collection in Chromium. Collection changes later memory and timing, so the script rejects combining this option with `--memory` or `--profile-save`.
 
 Normally, `save-N` starts before clicking Save and ends when Playwright has completed the click and observed the download event. The separate `verify-N` phase includes waiting for the completed file and comparing its hash. A download event alone cannot establish that the saved file is complete.
 
@@ -55,6 +60,44 @@ For phase measurements, add `--memory` to the chooser test or a single-mode JPEG
 - **PSD import.** A 4000 × 3990 version of the same small reference artwork contains six raster layers, nested groups, a hidden ancestor, Multiply blending, negative offsets and four mask cases. The test checks layer order, effective opacity, visibility, mask alpha and selected composite colors. It compares all decoded pixels after project reload, rejection of a too-deep PSD and Undo of an unsaved rename. Verification runs in a separate tab after the editor closes and hashes the PNG in strips.
 
 For small PSD fixtures, the advanced cases start in a fresh browser profile. Use `--single-session` to repeat the original continuous sequence. Both modes check that the Export button is ready before the 20-second download wait begins. On failure, record the browser, fixture, stage, click, download and dialog status. Keep the first failure even if a repeat passes.
+
+## Recovery lists and project switches on 25 December 2026
+
+**Repeated requests.** We compared main (`2e9d4291`, service worker `481214dc1911`) with the development build (`00049d735273`). In Chromium, three 2048 × 2048 projects with masks and a translucent last paint pixel held 73,323,032 embedded PNG characters. The existing database had no index. At each of two reopens, five clicks in the same JavaScript task read 15 projects on main and three on the development build. That reduced the PNG text read per burst from 366,615,160 to 73,323,032 characters. The counts measure how much text the editor reads. Browser memory is measured separately.
+
+Opening the list once still read all three older records. Each Restore read only the chosen project. All five downloads matched on each build, including Undo and Redo. A separate storage test queued three calls during an active scan. They shared one new transaction and saw a replacement from another connection.
+
+**Retained memory.** We ran `--full --history --heap` twice per build and database on desktop ARM64 Chromium. The table shows reader backing storage in decimal MB after forced collection. It includes ArrayBuffers and external strings. Native canvases and other processes are outside this counter. All 40 files matched after excluding only the save timestamp.
+
+| Build, both database types | After first Restore | After second | After third | After Undo and Redo |
+|---|---:|---:|---:|---:|
+| Main | 0.59 | 80.75 | 160.75 | 160.75 |
+| Development | 0.59 | 64.75 | 128.75 | 128.75 |
+
+Two opaque 4000 × 4000 layers in history now need 96 MB of RGB data instead of 128 MB of RGBA. Their masks still need 32 MB. Logical Undo charges stay the same. In both builds, forced collection after each of the first three downloads released about 71 MB of backing storage. The lower retained amount does not establish a lower peak while opening or saving a project.
+
+**Discarded experiment.** Reading older copies in a short-lived worker kept their image strings out of the editor’s JavaScript heap. At 1536 MiB, an uninstrumented older-database run crashed while opening the list and recorded one kernel kill. Two repeated JPEG sessions using the filter worker also recorded one kill apiece on that experimental build. We removed the listing worker. The direct reader keeps the existing database version and validates each unindexed project in turn.
+
+**Temporary canvas buffers.** A second experiment explicitly released discarded readbacks as it packed paint and masks. With the full preview configuration, median sampled memory during the third indexed Restore reached 1,691 MiB at a 2048 MiB limit. All four temporary-profile runs at 1536 MiB recorded kernel kills. Both disk-backed runs passed. A separate indexed run reached a kernel kill during Redo at 2048 MiB. The development build leaves temporary strips to the browser’s garbage collector.
+
+### Matched whole-container checks
+
+The comparison used Linux ARM64 Chromium, Playwright 1.62.0, two CPUs, 256 MiB of shared memory, no swap and no external network. Each run had a fresh container. We ran one at a time. Both builds used identical copies of the measurement scripts from `2e9d4291` and the same locked dependencies. To repeat the comparison, put each production `dist` in a separate directory alongside those scripts and `package.json`, with shared dependencies in the parent directory. Run `npm run test:chooser -- --full --memory` from each directory, then add `--existing`. Running from the checkout also loads the project’s Vite configuration and can change the test server’s memory use.
+
+Each row covers three temporary profiles at 2048 MiB. The columns show median sampled peak anonymous memory across the container in MiB during the third list opening, Restore and Save. The last column counts runs where the cumulative kernel peak, including caches and setup, reached the cap at any point.
+
+| Database | Build | List | Restore | Save | At cap |
+|---|---|---:|---:|---:|---:|
+| Indexed | Main | 726 | 1,174 | 1,262 | 2/3 |
+| Indexed | Development | 903 | 1,199 | 1,396 | 3/3 |
+| Existing | Main | 1,019 | 1,260 | 1,017 | 1/3 |
+| Existing | Development | 1,039 | 1,287 | 991 | 2/3 |
+
+All 36 files matched with zero kernel kills. The development build reached the limit more often, and both median third Restore peaks were higher. These small samples demonstrate no overall peak reduction. The next check should isolate allocations that survive the second download and overlap the next Restore.
+
+At 1536 MiB we tested the development build with both databases in three configurations each. All 18 files matched, and every run reached the limit. The sampled temporary and disk-backed profiles passed. Without instrumentation, the indexed run passed but the older database recorded **one kernel kill**. That run failed the memory check. The counter alone cannot identify which process the kernel stopped.
+
+Installed Chrome 159 also preserved the shipped RC2 project through an interrupted upgrade, offline restart, Restore and manual reload. Chromium and WebKit passed the desktop recovery and history checks. An earlier experimental build timed out once waiting for the shared project to appear. Three repeats per engine passed, and the cause remains unconfirmed.
 
 ## Save memory on 25 December 2026
 

@@ -18,7 +18,7 @@ npm run test:large-image -- --size=smoke --sessions
 npm run test:large-image -- --size=smoke --concurrent
 node --test scripts/memory-telemetry.test.mjs
 npm run test:chooser -- --check-reads --history --profile-save
-npm run test:chooser -- --check-reads --existing
+npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat
 npm run test:adjustments -- chromium firefox webkit
 npm run test:history -- chromium firefox webkit
 npm run test:accessibility -- chromium firefox webkit
@@ -40,6 +40,8 @@ Check a version 3 project with translucent clipping and a separate raster mask. 
 For changes to PSD loading, filtering, rendering or memory limits, use the [full-size reliability checks](docs/release/large-image-and-psd.md) to compare the worker and fallback, verify recovery and check layered exports. Repeat 16 MP JPEG recovery in both modes at 1536 MiB. Repeat with `--sessions` to alternate between two large recovery copies four times in the same page, then check Undo and Redo. Run `--concurrent` separately to verify that both projects survive when their timers are due together. Use a fresh container per attempt. Run with and without `--memory` and record the browser, sampled phase peaks, total peak memory, out-of-memory kills and every failure alongside the passes.
 
 For recovery or project download changes, run the [three-project comparison](docs/release/large-image-and-psd.md#three-masked-recovery-projects-on-14-december-2026) with and without the index. Check temporary and disk-backed profiles. Record failed attempts and count any kernel memory kill as a failure even if every download matched.
+
+Check [recovery lists and project switches](docs/release/large-image-and-psd.md#recovery-lists-and-project-switches-on-25-december-2026) with `npm run test:chooser -- --full --history --heap` with and without `--existing`. Keep forced collection separate from peak measurements. With `--existing --repeat`, five immediate clicks should read each of the three older copies once. Restore should read only the chosen copy.
 
 Run `npm run test:chooser -- --full --history --memory` separately. Verify all five project downloads after three restores, Undo and Redo. Paint a restored mask, save it and check that Undo and Redo preserve the layer pixels and restore the expected mask.
 
