@@ -9,7 +9,7 @@ import { memoryTelemetry, reportSaveProfile } from './memory-telemetry.mjs';
 const args = new Set(process.argv.slice(2));
 const flags = ['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent',
   '--history', '--profile-save', '--profile-switch', '--expect-bitmaps', '--paint', '--heap', '--direct', '--repeat',
-  '--late-alpha', '--binary-mask'];
+  '--late-alpha', '--binary-mask', '--vary-rgb'];
 for (const flag of args) assert(flags.includes(flag), 'Unexpected flag ' + flag);
 const existing = args.has('--existing');
 const history = args.has('--history');
@@ -23,6 +23,7 @@ const paint = args.has('--paint');
 const heap = args.has('--heap');
 const lateAlpha = args.has('--late-alpha');
 const binaryMask = args.has('--binary-mask');
+const varyRgb = args.has('--vary-rgb');
 const direct = args.has('--direct');
 const repeat = args.has('--repeat');
 assert(!heap || !(sampled || profileSave || profileSwitch), 'Forced collection must run separately from memory and timing measurements');
@@ -54,7 +55,7 @@ async function projectHash(path) {
 // periodic save. No test code inserts a project or an index entry into storage.
 async function generate(page, number) {
   const download = page.waitForEvent('download');
-  const chars = await page.evaluate(({ size, number, lateAlpha, binaryMask }) => {
+  const chars = await page.evaluate(({ size, number, lateAlpha, binaryMask, varyRgb }) => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext('2d');
@@ -71,7 +72,9 @@ async function generate(page, number) {
         seed ^= seed << 5;
         pixels.data[i] = mask ? maskRgb : seed & 255;
         pixels.data[i + 1] = mask ? maskRgb : (seed >>> 8) & 255;
-        pixels.data[i + 2] = mask ? maskRgb : number * 53;
+        // The original benchmark has constant blue. Vary it across columns
+        // for an interleaved RGB control that still fits the project limit.
+        pixels.data[i + 2] = mask ? maskRgb : number * 53 + (varyRgb ? (i >> 2) & 31 : 0);
         pixels.data[i + 3] = mask && graded ? seed & 255 : mask && seed < 0 ? 0 : 255;
       }
       // Exercise a mostly opaque photo that needs alpha only in its last strip.
@@ -97,7 +100,7 @@ async function generate(page, number) {
     link.href = URL.createObjectURL(file);
     link.click();
     return layer.dataUrl.length + layer.maskDataUrl.length;
-  }, { size, number, lateAlpha, binaryMask });
+  }, { size, number, lateAlpha, binaryMask, varyRgb });
   assert(chars >= 1024 * 1024);
   return { path: await (await download).path(), chars };
 }

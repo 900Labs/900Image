@@ -20,6 +20,8 @@ node --test scripts/memory-telemetry.test.mjs
 npm run test:chooser -- --check-reads --history --profile-save --profile-switch --expect-bitmaps --paint
 npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat --profile-switch --expect-bitmaps --paint
 npm run test:chooser -- --check-reads --history --binary-mask --paint
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --vary-rgb
 npm run test:adjustments -- chromium firefox webkit
 npm run test:history -- chromium firefox webkit
 npm run test:accessibility -- chromium firefox webkit
@@ -45,6 +47,8 @@ For recovery or project download changes, run the [three-project comparison](doc
 Check [large mask history](docs/release/large-image-and-psd.md#undo-memory-for-large-masks) with `--history --binary-mask`. Verify three distinct restored downloads and four more after Undo twice and Redo twice. Keep the final partially transparent pixel on the third generated mask. If decode or history capture fails, the current document and Redo must remain usable.
 
 Check [recovery lists and project switches](docs/release/large-image-and-psd.md#recovery-lists-and-project-switches-on-25-december-2026) with `npm run test:chooser -- --full --history --heap` with and without `--existing`. Keep forced collection separate from peak measurements. With `--existing --repeat`, five immediate clicks should read each of the three older copies once. Restore should read only the chosen copy. Repeat with `--existing --history --paint --late-alpha --direct` for a single immediate click, then with neither click flag. Verify Undo and Redo and record every kernel kill even if all files match.
+
+For [Save through Undo](docs/release/large-image-and-psd.md#from-the-third-save-through-undo), repeat `npm run test:chooser -- --full --memory --existing --paint --history --direct --late-alpha` with and without `--vary-rgb`. For each run take the maximum of `save-3`, `verify-3` and `Undo`. Report incomplete attempts separately. Check the subsequent Save, Redo and final download for displaced peaks. Replace `--memory` with `--heap` for the separate retained storage check.
 
 Use `npm run test:chooser -- --full --profile-switch --check-reads --expect-bitmaps` with and without `--existing` for the [third Restore](docs/release/large-image-and-psd.md#peak-memory-during-the-third-restore). Check both bitmap closes on eligible Chromium fixtures. Compare translucent paint and mask colors with the original loader for plain and color-profiled PNGs.
 

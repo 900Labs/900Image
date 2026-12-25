@@ -35,7 +35,15 @@ interface AlphaHistoryMask {
   readonly rgb: 0 | 255;
 }
 
-type HistoryPaintStrip = Uint8Array | Uint8ClampedArray;
+type PaintChannel = number | Uint8Array;
+
+interface ChannelPaintStrip {
+  readonly red: PaintChannel;
+  readonly green: PaintChannel;
+  readonly blue: PaintChannel;
+}
+
+type HistoryPaintStrip = Uint8Array | Uint8ClampedArray | ChannelPaintStrip;
 
 interface StrippedHistoryPaint {
   readonly width: number;
@@ -109,6 +117,14 @@ function matchesHistoryStrip(
     return true;
   }
   const saved = 'strips' in plane ? plane.strips[stripIndex] : plane.data;
+  if ('red' in saved) {
+    for (let i = 0; i < words.length; i++) {
+      const byte = i * 4;
+      if (data[byte + 3] !== 255 || data[byte] !== channelAt(saved.red, i) ||
+          data[byte + 1] !== channelAt(saved.green, i) || data[byte + 2] !== channelAt(saved.blue, i)) return false;
+    }
+    return true;
+  }
   if (saved instanceof Uint8Array) {
     for (let byte = 0, i = 0; byte < data.length; byte += 4, i += 3) {
       if (data[byte + 3] !== 255 || data[byte] !== saved[i] ||
@@ -218,9 +234,33 @@ function compactHistoryPaint(
   return { width, height, colorSpace, strips };
 }
 
-function compactPaintStrip(data: Uint8ClampedArray): Uint8Array | undefined {
-  for (let byte = 3; byte < data.length; byte += 4) {
-    if (data[byte] !== 255) return undefined;
+function channelAt(channel: PaintChannel, pixel: number): number {
+  return typeof channel === 'number' ? channel : channel[pixel];
+}
+
+function captureChannel(data: Uint8ClampedArray, offset: number, varies: boolean): PaintChannel {
+  if (!varies) return data[offset];
+  const channel = new Uint8Array(data.length / 4);
+  for (let i = 0; i < channel.length; i++) channel[i] = data[i * 4 + offset];
+  return channel;
+}
+
+function compactPaintStrip(data: Uint8ClampedArray): Uint8Array | ChannelPaintStrip | undefined {
+  // Keep the interleaved RGB path for photographs. For opaque fills and
+  // gradients, a constant channel needs only its first value per strip.
+  let redVaries = false, greenVaries = false, blueVaries = false;
+  for (let byte = 0; byte < data.length; byte += 4) {
+    if (data[byte + 3] !== 255) return undefined;
+    redVaries ||= data[byte] !== data[0];
+    greenVaries ||= data[byte + 1] !== data[1];
+    blueVaries ||= data[byte + 2] !== data[2];
+  }
+  if (!redVaries || !greenVaries || !blueVaries) {
+    return {
+      red: captureChannel(data, 0, redVaries),
+      green: captureChannel(data, 1, greenVaries),
+      blue: captureChannel(data, 2, blueVaries),
+    };
   }
   const rgb = new Uint8Array(data.length / 4 * 3);
   for (let byte = 0, i = 0; byte < data.length; byte += 4, i += 3) {
@@ -231,12 +271,32 @@ function compactPaintStrip(data: Uint8ClampedArray): Uint8Array | undefined {
   return rgb;
 }
 
+// Only Undo of a project switch uses these fresh, validated mask readbacks.
+// Never detach a subview, a shared buffer or a plane borrowed from history.
+function maskStripBuffer(data: Uint8ClampedArray, length: number, reuse: boolean): Uint8Array {
+  const { buffer } = data;
+  if (reuse && buffer instanceof ArrayBuffer && data.byteOffset === 0 && data.byteLength === buffer.byteLength &&
+      typeof buffer.transferToFixedLength === 'function') return new Uint8Array(buffer, 0, length);
+  return new Uint8Array(length);
+}
+
+function finishMaskStrip(bytes: Uint8Array): Uint8Array {
+  if (bytes.buffer.byteLength === bytes.length) return bytes;
+  try {
+    return new Uint8Array((bytes.buffer as ArrayBuffer).transferToFixedLength(bytes.length));
+  } catch {
+    // A browser can expose transfer but reject it for a particular backing store.
+    return bytes.slice();
+  }
+}
+
 function captureHistoryMask(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   candidates: readonly (HistoryMask | null)[],
   large: boolean,
+  reuse: boolean,
 ): HistoryMask {
   if (!large) return ctx.getImageData(0, 0, width, height);
   const { match: reusable } = findHistoryPlane(ctx, width, height, candidates);
@@ -245,7 +305,7 @@ function captureHistoryMask(
   const stripRows = historyStripRows(width);
   const first = ctx.getImageData(0, 0, width, Math.min(stripRows, height));
   // Other masks retain all four channels, including invisible RGB.
-  return compactHistoryMask(ctx, width, height, stripRows, first)
+  return compactHistoryMask(ctx, width, height, stripRows, first, reuse)
     ?? (first.height === height ? first : ctx.getImageData(0, 0, width, height));
 }
 
@@ -255,6 +315,7 @@ function compactHistoryMask(
   height: number,
   stripRows: number,
   first: ImageData,
+  reuse: boolean,
 ): AlphaHistoryMask | undefined {
   const { colorSpace } = first;
   // Editor masks usually use white. Raster masks imported from PSD use black.
@@ -278,13 +339,17 @@ function compactHistoryMask(
 
     // Only the strips containing a soft edge need a full byte per pixel.
     const pixels = data.length / 4;
-    const bytes = new Uint8Array(packed ? Math.ceil(pixels / 8) : pixels);
+    const bytes = maskStripBuffer(data, packed ? Math.ceil(pixels / 8) : pixels, reuse);
     if (packed) {
-      for (let i = 0; i < pixels; i++) bytes[i >> 3] |= (data[i * 4 + 3] & 1) << (i & 7);
+      for (let i = 0; i < pixels; i++) {
+        // Clear each output byte only after its old pixel values are no longer needed.
+        if ((i & 7) === 0) bytes[i >> 3] = 0;
+        bytes[i >> 3] |= (data[i * 4 + 3] & 1) << (i & 7);
+      }
     } else {
       for (let i = 0; i < pixels; i++) bytes[i] = data[i * 4 + 3];
     }
-    alpha.push({ packed, bytes });
+    alpha.push({ packed, bytes: finishMaskStrip(bytes) });
   }
   return { width, height, colorSpace, alpha, rgb: rgb ?? 0 };
 }
@@ -319,6 +384,14 @@ function putHistoryPlane(ctx: CanvasRenderingContext2D, plane: HistoryMask | His
       const saved = plane.strips[index];
       if (saved instanceof Uint8ClampedArray) {
         data.set(saved);
+      } else if ('red' in saved) {
+        for (let i = 0; i < length; i++) {
+          const byte = i * 4;
+          data[byte] = channelAt(saved.red, i);
+          data[byte + 1] = channelAt(saved.green, i);
+          data[byte + 2] = channelAt(saved.blue, i);
+          data[byte + 3] = 255;
+        }
       } else {
         for (let i = 0, rgb = 0; i < length; i++, rgb += 3) {
           const byte = i * 4;
@@ -513,7 +586,7 @@ class EditorStore {
     const token = Symbol('gesture');
     this.invalidatePendingFilter();
     // A cancelled touch restores the live mask directly, without allocating a strip.
-    this.gestureHistory = { token, snapshot: this.captureSnapshot(false, this.activeLayer), layer: this.activeLayer, layers: [...this.layers], wasDirty: this.isDirty, lastVersion: this.changeVersion };
+    this.gestureHistory = { token, snapshot: this.captureSnapshot(false, { touchLayer: this.activeLayer }), layer: this.activeLayer, layers: [...this.layers], wasDirty: this.isDirty, lastVersion: this.changeVersion };
     return token;
   }
 
@@ -1746,7 +1819,8 @@ class EditorStore {
     this.updateHistoryFlags();
   }
 
-  private captureSnapshot(projectReplacement = false, touchLayer?: Layer): HistorySnapshot {
+  private captureSnapshot(projectReplacement = false, options: { touchLayer?: Layer; forRedo?: boolean } = {}): HistorySnapshot {
+    const reuseMaskReadback = projectReplacement && options.forRedo === true;
     const recent = projectReplacement ? this.history.slice(-PROJECT_HISTORY_LOOKBACK).reverse() : [];
     return {
       documentId: this.documentId,
@@ -1774,7 +1848,7 @@ class EditorStore {
           clipped: l.clipped,
           clippingPassThrough: l.clippingPassThrough,
           maskData: l.maskCtx
-            ? captureHistoryMask(l.maskCtx, l.width, l.height, candidates.map((layer) => layer.maskData), large && l !== touchLayer)
+            ? captureHistoryMask(l.maskCtx, l.width, l.height, candidates.map((layer) => layer.maskData), large && l !== options.touchLayer, reuseMaskReadback)
             : null,
           maskEnabled: l.maskEnabled,
           isAdjustment: l.isAdjustment,
@@ -1794,7 +1868,7 @@ class EditorStore {
     const previous = this.history.at(-1);
     if (!previous) return;
     if (!this.prepareHistoryCapture()) return;
-    const current = this.captureSnapshot(previous.projectReplacement);
+    const current = this.captureSnapshot(previous.projectReplacement, { forRedo: true });
     this.restoreSnapshot(previous);
     this.history.pop();
     this.historyBytes -= this.estimateSnapshotBytes(previous);

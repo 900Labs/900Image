@@ -98,7 +98,7 @@ Recovery copies stay in IndexedDB even after a project download. Private browsin
 
 You can switch between saved copies with **Recover projects**. Choose **Undo** to return to the previous document while it is still in history, or **Redo** to reopen the restored version.
 
-Switching between large masked projects can use extra memory during Restore, Save and Undo. If a large project fails to open or save, save any other work and close unused tabs before trying again. Keep the recovery copy until you have opened and checked a downloaded project. **Discard** removes that copy.
+Restoring a large masked project, saving it and using Undo can exhaust browser memory. Check that the download finished before switching again. If a large project fails to open or save, save any other work and close unused tabs before trying again. Keep the recovery copy until you have opened and checked a downloaded project. **Discard** removes that copy.
 
 ### Export and print
 
