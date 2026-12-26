@@ -133,6 +133,16 @@ In a separate local check, Chromium reported a renderer crash after a visible ma
 
 Two additional Chromium runs used a generated 2900 × 2900 PSD with two full-size layers and a mask. Adding paint and a mask brought the total to 33.64 and then 42.05 million pixels, above the 32 million pixel worker budget. Both versions recovered with workers available and with the Worker API removed. These desktop runs used no imposed memory cap.
 
+### Two tabs and storage limits
+
+The two-tab check keeps the interrupted writer open. A second tab restores the last good copy and saves a masked edit. The original tab then adds a layer, paints a contrasting mark and retries. That save must create a separate copy. After closing both writers, the test checks the actual database keys and the recovery chooser. Fresh tabs reopen each key and compare its layers, masks and rendered pixels with that writer’s downloaded files.
+
+A separate Chromium run lowers the test origin’s storage allowance to 1024 bytes. Chromium can briefly accept writes using its earlier allowance. The test waits 35 seconds and requires the write request to succeed and the transaction to abort with `QuotaExceededError`. It checks the warning and unsaved marker, reopens the prior copy, restores the normal allowance and retries the masked edit in the same tab. A successful write under the reduced allowance fails this test.
+
+The generated three-layer PSD and the pinned 23-layer `masks.psd` passed both checks locally on the `8236787a4b5f` build. On the larger input, both browsers recovered the 24-layer and 25-layer versions separately. Only Chromium ran the quota check. The three generated-fixture cases also passed in an offline Linux container.
+
+Both checks control tab visibility and page exit events so that only the requested checkpoints run. The ordinary recovery suite covers the periodic timer and normal tab behavior.
+
 ### Embedded Display P3
 
 A separate test seeded two translucent masked layers at 2900 × 2900 and 1800 × 1800 directly in a fresh recovery store. All four PNGs contained an `iCCP` chunk and exceeded the bitmap size threshold. Their combined 23.3 million pixels fit the worker budget. Chromium and WebKit each returned a fallback from the recovery worker and terminated it. Both also passed with the Worker API removed.
@@ -158,11 +168,15 @@ After a production build, use a local file and optionally an independent referen
 ```sh
 npm run fixtures:release
 PROJECT_INPUT=release-fixtures/layered-12x10.psd npm run test:project -- --browser=chromium --width=12 --height=10 --layers=3 --recovery
+PROJECT_INPUT=release-fixtures/layered-12x10.psd npm run test:project -- --browser=webkit --recovery --fork
+PROJECT_INPUT=release-fixtures/layered-12x10.psd npm run test:project -- --browser=chromium --recovery --quota
 npm run test:profile -- chromium
 npm run test:profile -- webkit --no-workers
 ```
 
 - `--recovery` adds the interrupted edits above. Allow room for the new layer and its mask. Add `--no-workers` to remove the Worker API during recovery. Omit `--recovery` for the two ordinary round trips.
+- Add `--fork` to `--recovery` for the two-tab check. Allow space for a second new layer. CI runs this case in Chromium and WebKit.
+- Use `--recovery --quota` in Chromium for the browser-enforced storage refusal. It runs separately from `--fork` and replaces the simulated encoder failure in that run.
 - Run `test:profile` in Chromium and WebKit with and without `--no-workers`. It generates its own inputs and requires embedded Display P3 support. CI uses the repository PSD in all four browser jobs and checks the synthetic profile in Chromium.
 - `PROJECT_INPUT` accepts PSD, PNG, JPEG or WebP. `PROJECT_REFERENCE` accepts a raster reference. With no reference, raster images use the browser decoder and PSDs only get round-trip checks. The edit step requires room for one more full-size layer.
 - `--tolerance=N` applies only to the initial comparison and defaults to zero. A mismatch produces a nonzero exit after the round trips. A report of accurate persistence can accompany a failed reference check.
