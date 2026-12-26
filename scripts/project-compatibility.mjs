@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium, firefox, webkit } from 'playwright';
 import { preview } from 'vite';
+import { verifyInterruptedEditing } from './recovery-editing.mjs';
 
 // Supply local assets with PROJECT_INPUT and, optionally, PROJECT_REFERENCE.
 // PROJECT_EXPECTED may contain optional JSON metadata for comparison.
@@ -20,10 +21,17 @@ function optionsFrom(argv) {
   const allowed = new Set(['browser', 'width', 'height', 'layers', 'tolerance']);
   const result = {};
   for (const arg of argv) {
+    if (arg === '--recovery' || arg === '--no-workers') {
+      const key = arg.slice(2);
+      check(!result[key]);
+      result[key] = true;
+      continue;
+    }
     const match = /^--([a-z-]+)=([^\s]+)$/.exec(arg);
     check(match && allowed.has(match[1]) && !(match[1] in result));
     result[match[1]] = match[2];
   }
+  check(!result['no-workers'] || result.recovery);
   result.browser ??= 'chromium';
   result.tolerance ??= '0';
   check(Object.hasOwn(engines, result.browser));
@@ -189,43 +197,7 @@ function checkExpected(project, expected) {
   }
 }
 
-try {
-  const options = optionsFrom(process.argv.slice(2));
-  const inputPath = process.env.PROJECT_INPUT;
-  check(inputPath);
-  const inputInfo = await inspectInput(inputPath);
-  const inputType = inputInfo.type;
-  const referencePath = process.env.PROJECT_REFERENCE;
-  const referenceInfo = referencePath ? await inspectInput(referencePath, true) : null;
-  const expectedText = process.env.PROJECT_EXPECTED;
-  const expected = expectedText === undefined ? undefined : JSON.parse(expectedText);
-  validateExpected(expected);
-  const tolerance = Number(options.tolerance);
-  temporary = await mkdtemp(join(tmpdir(), '900image-project-'));
-  const input = join(temporary, inputType.name);
-  await copyFile(inputPath, input);
-  check((await stat(input)).size === inputInfo.size);
-  let reference = null;
-  if (referencePath) {
-    reference = join(temporary, `reference.${referenceInfo.type.name.split('.').at(-1)}`);
-    await copyFile(referencePath, reference);
-    check((await stat(reference)).size === referenceInfo.size);
-  } else if (!inputType.psd) reference = input;
-  server = await preview({ build: { outDir: 'dist' }, preview: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' });
-  browser = await engines[options.browser].launch({ ...(options.browser === 'chrome' || options.browser === 'msedge' ? { channel: options.browser } : {}) });
-  context = await browser.newContext({ viewport: { width: 1366, height: 850 }, locale: 'en-US', acceptDownloads: true, serviceWorkers: 'block' });
-  let blockedRequests = 0, pageErrors = 0;
-  const origin = new URL(server.resolvedUrls.local[0]).origin;
-  await context.route('**/*', route => {
-    const request = new URL(route.request().url());
-    if (request.origin === origin || request.protocol === 'blob:' || request.protocol === 'data:') return route.continue();
-    blockedRequests++;
-    return route.abort();
-  });
-  const page = await context.newPage();
-  page.setDefaultTimeout(45000);
-  page.on('pageerror', () => { pageErrors++; });
-  await page.goto(server.resolvedUrls.local[0]);
+function projectEditor(page) {
   const top = name => button(page.locator('header'), name);
   const pick = async (label, file) => {
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), top(label).click()]);
@@ -255,6 +227,51 @@ try {
     await pick('Load', file);
     await page.getByRole('alert').filter({ hasText: 'Project loaded successfully' }).last().waitFor();
   };
+  return { top, pick, save, exportPng, load };
+}
+
+try {
+  const options = optionsFrom(process.argv.slice(2));
+  const inputPath = process.env.PROJECT_INPUT;
+  check(inputPath);
+  const inputInfo = await inspectInput(inputPath);
+  const inputType = inputInfo.type;
+  const referencePath = process.env.PROJECT_REFERENCE;
+  const referenceInfo = referencePath ? await inspectInput(referencePath, true) : null;
+  const expectedText = process.env.PROJECT_EXPECTED;
+  const expected = expectedText === undefined ? undefined : JSON.parse(expectedText);
+  validateExpected(expected);
+  const tolerance = Number(options.tolerance);
+  temporary = await mkdtemp(join(tmpdir(), '900image-project-'));
+  const input = join(temporary, inputType.name);
+  await copyFile(inputPath, input);
+  check((await stat(input)).size === inputInfo.size);
+  let reference = null;
+  if (referencePath) {
+    reference = join(temporary, `reference.${referenceInfo.type.name.split('.').at(-1)}`);
+    await copyFile(referencePath, reference);
+    check((await stat(reference)).size === referenceInfo.size);
+  } else if (!inputType.psd) reference = input;
+  server = await preview({ build: { outDir: 'dist' }, preview: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' });
+  browser = await engines[options.browser].launch({ ...(options.browser === 'chrome' || options.browser === 'msedge' ? { channel: options.browser } : {}) });
+  let blockedRequests = 0, pageErrors = 0;
+  const url = server.resolvedUrls.local[0];
+  const origin = new URL(url).origin;
+  const freshContext = async () => {
+    context = await browser.newContext({ viewport: { width: 1366, height: 850 }, locale: 'en-US', acceptDownloads: true, serviceWorkers: 'block' });
+    context.setDefaultTimeout(45000);
+    context.on('page', tab => tab.on('pageerror', () => { pageErrors++; }));
+    await context.route('**/*', route => {
+      const request = new URL(route.request().url());
+      if (request.origin === origin || request.protocol === 'blob:' || request.protocol === 'data:') return route.continue();
+      blockedRequests++;
+      return route.abort();
+    });
+  };
+  await freshContext();
+  const page = await context.newPage();
+  await page.goto(url);
+  const { top, pick, save, exportPng, load } = projectEditor(page);
 
   stage = 'import';
   await pick('Open', input);
@@ -320,8 +337,20 @@ try {
   const editedReopenedPng = await exportPng('edited-reopened');
   const editedDiff = await pairPixels(page, editedPng, editedReopenedPng, 0);
   check(editedDiff.dimensionsMatch && editedDiff.mismatchedChannels === 0);
-  check(pageErrors === 0 && blockedRequests === 0);
   console.log('Edited project: visible brush edit, all layers, masks, active ID and rendered pixels survived Load');
+  if (options.recovery) {
+    stage = 'interruption setup';
+    await context.close();
+    await freshContext();
+    if (options['no-workers']) await context.addInitScript(() => {
+      delete window.Worker;
+      if (typeof window.Worker !== 'undefined') throw new Error('Worker API remained available');
+    });
+    await verifyInterruptedEditing(context, url, edited, editedPng, {
+      projectEditor, projectMatches, pairPixels, setStage(name) { stage = name; },
+    });
+  }
+  check(pageErrors === 0 && blockedRequests === 0);
   stage = 'reference comparison';
   check(referencePassed);
   console.log('Compatibility check passed');

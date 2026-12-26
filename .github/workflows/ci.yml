@@ -54,22 +54,32 @@ jobs:
       - run: npm run test:recovery -- ${{ matrix.browser }}
       - run: npm run test:layers -- ${{ matrix.browser }}
       - run: npm run test:psd -- ${{ matrix.browser }}
-      - name: Save and reopen a project before and after a visible edit
+      - name: Reopen a multilayer edit after a failed checkpoint and a successful retry
         env:
           PROJECT_INPUT: release-fixtures/layered-12x10.psd
           PROJECT_EXPECTED: '{"layers":[{},{"hasMask":true,"maskEnabled":true},{"visible":false}]}'
-        run: npm run test:project -- --browser=${{ matrix.browser }} --width=12 --height=10 --layers=3
+        run: npm run test:project -- --browser=${{ matrix.browser }} --width=12 --height=10 --layers=3 --recovery
       - name: Compare worker and fallback pixels after recovery and concurrent autosaves
         if: matrix.browser == 'chromium'
         run: |
+          npm run test:profile -- chromium
           npm run test:large-image -- --size=smoke --sessions
           npm run test:large-image -- --size=smoke --concurrent
       - name: Recover three masked projects with and without a metadata index
         if: matrix.browser == 'chromium'
         run: |
           node --test scripts/memory-telemetry.test.mjs
-          npm run test:chooser -- --check-reads --history --profile-save
-          npm run test:chooser -- --check-reads --existing
+          npm run test:chooser -- --check-reads --history --profile-save --profile-switch --expect-bitmaps --paint
+          npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat --profile-switch --expect-bitmaps --paint
+          npm run test:chooser -- --check-reads --history --binary-mask --paint
+          npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint
+          npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --vary-rgb
+          npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --wide-rgb
+          npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --noise-rgb --retry-redo
+          npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --expect-save-worker --hold-save
+          npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat --paint --expect-save-worker --no-list-worker --no-restore-worker
+          npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat --paint --no-workers --expect-page-save
+          npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --no-save-worker --expect-page-save
       - run: npm run test:adjustments -- ${{ matrix.browser }}
       - run: npm run test:history -- ${{ matrix.browser }}
       - run: npm run test:accessibility -- ${{ matrix.browser }}

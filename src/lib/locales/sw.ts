@@ -199,6 +199,7 @@ export const sw: Record<string, string> = {
   'toast.touchStrokeTooLarge': 'Hati hii ni kubwa mno kuanza kuchora kwa mguso kwa usalama.',
   'toast.textLimit': 'Maandishi yanaweza kuwa na hadi herufi {characters} na mistari {lines}.',
   'toast.historyCleared': 'Historia ya kutendua imefutwa kwa sababu hati hii ni kubwa mno kuhifadhi nakala yake kwa usalama.',
+  'toast.historyFailed': 'Haikuwezekana kurejesha hatua hii. Hifadhi kazi yako kisha ujaribu tena.',
 
   'language.label': 'Lugha',
 

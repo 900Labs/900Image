@@ -199,6 +199,7 @@ export const es: Record<string, string> = {
   'toast.touchStrokeTooLarge': 'El documento es demasiado grande para dibujar con el dedo de forma segura.',
   'toast.textLimit': 'El texto admite hasta {characters} caracteres y {lines} líneas.',
   'toast.historyCleared': 'Se borró el historial de deshacer porque el documento es demasiado grande para guardar una copia de forma segura.',
+  'toast.historyFailed': 'No se pudo restaurar este paso. Guarda tu trabajo y vuelve a intentarlo.',
 
   'language.label': 'Idioma',
 

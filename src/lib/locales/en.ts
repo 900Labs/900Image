@@ -212,6 +212,7 @@ export const en: Record<string, string> = {
   'toast.touchStrokeTooLarge': 'This document is too large to safely start a touch stroke.',
   'toast.textLimit': 'Text is limited to {characters} characters and {lines} lines.',
   'toast.historyCleared': 'Undo history was cleared because this document is too large to snapshot safely.',
+  'toast.historyFailed': 'Could not restore this step. Save your work and try again.',
 
   // Language
   'language.label': 'Language',

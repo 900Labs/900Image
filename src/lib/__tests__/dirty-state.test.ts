@@ -6,12 +6,16 @@ import AdjustmentsPanel from '../components/AdjustmentsPanel.svelte';
 import CanvasArea from '../components/CanvasArea.svelte';
 import { editor } from '../stores/editor.svelte';
 import * as project from '../utils/project';
+import { startProjectSave } from '../utils/project-save';
 import * as image from '../utils/image';
+
+vi.mock('../utils/project-save', () => ({ startProjectSave: vi.fn() }));
 
 vi.mock('../utils/project', async (original) => ({
   ...await original<typeof import('../utils/project')>(),
   exportProject: vi.fn(async () => ({ version: 1, canvasWidth: 10, canvasHeight: 10, activeLayerId: null, layers: [], savedAt: 0 })),
   downloadProject: vi.fn(),
+  downloadProjectBlob: vi.fn(),
   loadProjectFile: vi.fn(async () => ({ version: 1, canvasWidth: 10, canvasHeight: 10, activeLayerId: null, layers: [], savedAt: 0 })),
   importProject: vi.fn(async () => ({ layers: [], width: 10, height: 10, activeLayerId: null })),
 }));
@@ -153,6 +157,57 @@ describe('document dirty state', () => {
     editor.renameLayer(editor.activeLayerId!, 'Later');
     resolve({ version: 1, canvasWidth: 10, canvasHeight: 10, activeLayerId: null, layers: [], savedAt: 0 });
     await saving;
+    expect(editor.isDirty).toBe(true);
+  });
+
+  it('downloads the click-time worker snapshot without clearing later edits', async () => {
+    editor.addBlankLayer();
+    const blob = new Blob(['{}'], { type: 'application/json' });
+    vi.mocked(startProjectSave).mockReturnValueOnce(Promise.resolve({ version: 3, blob }));
+    const saving = editor.saveProject();
+    editor.renameLayer(editor.activeLayerId!, 'Later');
+    await expect(saving).resolves.toBe(3);
+    expect(project.downloadProjectBlob).toHaveBeenCalledWith(blob);
+    expect(project.exportProject).not.toHaveBeenCalled();
+    expect(editor.isDirty).toBe(true);
+  });
+
+  it('only retries a failed worker against the same unchanged document', async () => {
+    editor.addBlankLayer();
+    vi.mocked(startProjectSave).mockReturnValueOnce(Promise.resolve(null));
+    const saving = editor.saveProject();
+    editor.renameLayer(editor.activeLayerId!, 'Later');
+    await expect(saving).rejects.toThrow();
+    expect(project.exportProject).not.toHaveBeenCalled();
+    expect(project.downloadProjectBlob).not.toHaveBeenCalled();
+    expect(editor.isDirty).toBe(true);
+
+    vi.mocked(startProjectSave).mockReturnValueOnce(Promise.resolve(null));
+    await editor.saveProject();
+    expect(project.downloadProject).toHaveBeenCalledOnce();
+    expect(editor.isDirty).toBe(false);
+  });
+
+  it('preserves the active layer at click time if only the selection changed before fallback', async () => {
+    editor.addBlankLayer();
+    const previous = editor.activeLayerId;
+    editor.addBlankLayer();
+    const selected = editor.activeLayerId;
+    vi.mocked(startProjectSave).mockReturnValueOnce(Promise.resolve(null));
+    const saving = editor.saveProject();
+    editor.setActiveLayer(previous!);
+    await saving;
+    expect(editor.activeLayerId).toBe(previous);
+    expect(project.exportProject).toHaveBeenCalledWith(editor.layers, editor.width, editor.height, selected);
+  });
+
+  it('does not retry or clear changes on a worker download error', async () => {
+    editor.addBlankLayer();
+    const blob = new Blob(['{}'], { type: 'application/json' });
+    vi.mocked(startProjectSave).mockReturnValueOnce(Promise.resolve({ version: 2, blob }));
+    vi.mocked(project.downloadProjectBlob).mockImplementationOnce(() => { throw new Error('download failed'); });
+    await expect(editor.saveProject()).rejects.toThrow('download failed');
+    expect(project.exportProject).not.toHaveBeenCalled();
     expect(editor.isDirty).toBe(true);
   });
 

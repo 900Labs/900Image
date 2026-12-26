@@ -3,6 +3,8 @@ import { fireEvent, render, waitFor, within } from '@testing-library/svelte';
 import App from '../../App.svelte';
 import { editor } from '../stores/editor.svelte';
 import * as storage from '../utils/storage';
+import * as recovery from '../utils/recovery-restore';
+import { BitmapRecovery } from '../utils/project';
 import { formatShortcut, readToolShortcuts, saveToolShortcuts } from '../utils/shortcuts';
 
 describe('editor keyboard and mobile controls', () => {
@@ -180,9 +182,38 @@ describe('editor keyboard and mobile controls', () => {
     expect(editor.tool).toBe('move');
 
     await fireEvent.click(restoreButton);
+    await waitFor(() => expect(queryByRole('dialog')).not.toBeInTheDocument());
     expect(restore).toHaveBeenCalledOnce();
-    expect(queryByRole('dialog')).not.toBeInTheDocument();
     await waitFor(() => expect(getByRole('main')).toHaveFocus());
+  });
+
+  it('closes worker images without replacing intervening edits while Restore is pending', async () => {
+    const entry = { key: 'autosave:test', savedAt: 123, canvasWidth: 4000, canvasHeight: 2000, layerCount: 1 };
+    vi.mocked(storage.listAutosaves).mockResolvedValue([entry]);
+    let finish!: (value: BitmapRecovery) => void;
+    vi.spyOn(recovery, 'loadRecovery').mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const restore = vi.spyOn(editor, 'restoreAutosave').mockResolvedValue();
+    const { findByRole } = render(App);
+    const dialog = await findByRole('dialog', { name: 'Recover Previous Session?' });
+    const button = within(dialog).getByRole('button', { name: 'Restore' });
+    await fireEvent.click(button);
+    expect(recovery.loadRecovery).toHaveBeenCalledWith(entry);
+    expect(button).toBeDisabled();
+
+    const paint = { width: 4000, height: 2000, close: vi.fn() };
+    const mask = { ...paint, close: vi.fn() };
+    editor.markDocumentChanged();
+    finish(new BitmapRecovery({
+      version: 1, savedAt: 123, canvasWidth: 4000, canvasHeight: 2000, activeLayerId: 'image',
+      layers: [{ id: 'image', name: 'Image', width: 4000, height: 2000, x: 0, y: 0,
+        opacity: 1, visible: true, blendMode: 'normal', paint, mask }],
+    }));
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(restore).not.toHaveBeenCalled();
+    expect(paint.close).toHaveBeenCalledOnce();
+    expect(mask.close).toHaveBeenCalledOnce();
+    expect(editor.isDirty).toBe(true);
+    expect(dialog).toBeInTheDocument();
   });
 
   it('keeps the active tool mounted across mobile panel toggles', async () => {

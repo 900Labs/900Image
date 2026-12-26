@@ -199,6 +199,7 @@ export const fr: Record<string, string> = {
   'toast.touchStrokeTooLarge': 'Le document est trop volumineux pour tracer au doigt en toute sécurité.',
   'toast.textLimit': 'Le texte est limité à {characters} caractères et {lines} lignes.',
   'toast.historyCleared': 'L’historique d’annulation a été effacé, car le document est trop volumineux pour en conserver une copie en toute sécurité.',
+  'toast.historyFailed': 'Impossible de restaurer cette étape. Enregistrez votre travail et réessayez.',
 
   'language.label': 'Langue',
 

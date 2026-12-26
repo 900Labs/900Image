@@ -1,6 +1,7 @@
 import { IDBDatabase, IDBFactory, IDBIndex, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectFile } from '../utils/project';
+import type { RecoveryListingResult } from '../utils/recovery-db';
 import { bytesToDataUrl, RASTER_FIXTURES } from './binary-fixtures';
 
 let factory: IDBFactory;
@@ -66,11 +67,13 @@ beforeEach(async () => {
   factory = new IDBFactory();
   vi.stubGlobal('indexedDB', factory);
   vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+  vi.stubGlobal('Worker', undefined);
   vi.resetModules();
   storage = await import('../utils/storage');
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -155,6 +158,61 @@ describe('IndexedDB recovery', () => {
     expect(await readRaw(key)).toEqual(file);
   });
 
+  it('combines waiting listings into one fresh scan after an intervening replacement', async () => {
+    const key = 'autosave';
+    const older = { key, savedAt: 100, canvasWidth: 2, canvasHeight: 2, layerCount: 1 };
+    const newer = { ...older, savedAt: 200 };
+    await writeRaw([[key, project(older.savedAt)]]);
+    const otherTab = await openExistingDatabase();
+    try {
+      const queued: ReturnType<typeof storage.listAutosaves>[] = [];
+      const openKeyCursor = IDBObjectStore.prototype.openKeyCursor;
+      vi.spyOn(IDBObjectStore.prototype, 'openKeyCursor').mockImplementationOnce(function (this: IDBObjectStore, ...args) {
+        const request = openKeyCursor.apply(this, args);
+        queued.push(storage.listAutosaves(), storage.listAutosaves(), storage.listAutosaves());
+        otherTab.transaction('projects', 'readwrite').objectStore('projects').put(project(newer.savedAt), key);
+        return request;
+      });
+      const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+
+      await expect(storage.listAutosaves()).resolves.toEqual([older]);
+      const results = await Promise.all(queued);
+      expect(results).toEqual([[newer], [newer], [newer]]);
+      expect(get.mock.calls).toEqual([[key], [key]]);
+      results[0][0].savedAt = 300;
+      results[0].pop();
+      expect(results.slice(1)).toEqual([[newer], [newer]]);
+    } finally {
+      otherTab.close();
+    }
+  });
+
+  it('waits for a failed scan to abort before starting the queued listing', async () => {
+    const entry = { key: 'autosave', savedAt: 100, canvasWidth: 2, canvasHeight: 2, layerCount: 1 };
+    await writeRaw([[entry.key, project(entry.savedAt)]]);
+    let firstAborted = false;
+    const transactionStarts: boolean[] = [];
+    const transaction = IDBDatabase.prototype.transaction;
+    vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (this: IDBDatabase, ...args) {
+      transactionStarts.push(firstAborted);
+      return transaction.apply(this, args);
+    });
+    const queued: ReturnType<typeof storage.listAutosaves>[] = [];
+    const openKeyCursor = IDBObjectStore.prototype.openKeyCursor;
+    vi.spyOn(IDBObjectStore.prototype, 'openKeyCursor').mockImplementationOnce(function (this: IDBObjectStore, ...args) {
+      const request = openKeyCursor.apply(this, args);
+      const tx = this.transaction;
+      tx.addEventListener('abort', () => { firstAborted = true; });
+      queued.push(storage.listAutosaves());
+      queueMicrotask(() => tx.abort());
+      return request;
+    });
+
+    await expect(storage.listAutosaves()).rejects.toThrow('The recovery transaction was aborted.');
+    await expect(Promise.all(queued)).resolves.toEqual([[entry]]);
+    expect(transactionStarts).toEqual([false, true]);
+  });
+
   it('observes an older tab replacing an indexed record and guards against stale changes', async () => {
     const key = 'autosave:updated';
     await storage.saveAutosave(maskedProject(100), key);
@@ -192,7 +250,7 @@ describe('IndexedDB recovery', () => {
     const file = { ...maskedProject(100), recoveryListing: [1, 999, 3, 3, 3] };
     await storage.saveAutosave(file, 'autosave:good');
     await storage.saveAutosave(file, 'autosave');
-    await storage.saveAutosave({ ...file, version: 99 }, 'autosave:bad');
+    await writeRaw([['autosave:bad', { ...maskedProject(100), version: 99 }]]);
     expect(await readRaw('autosave:good')).toHaveProperty('recoveryListing', [1, 100, 2, 2, 1]);
     expect(await readRaw('autosave')).not.toHaveProperty('recoveryListing');
     expect(await readRaw('autosave:bad')).not.toHaveProperty('recoveryListing');
@@ -251,9 +309,7 @@ describe('IndexedDB recovery', () => {
 
   it('queues a blind read after large writes in the same transaction, but skips it for small or stale writes', async () => {
     const key = 'autosave:large';
-    const large = project(200);
-    large.layers[0].dataUrl = 'x'.repeat(512 * 1024);
-    large.layers[0].maskDataUrl = 'y'.repeat(512 * 1024);
+    const large = maskedProject(200);
     const operations: { op: string; key: unknown; tx: IDBTransaction }[] = [];
     const put = IDBObjectStore.prototype.put;
     const get = IDBObjectStore.prototype.get;
@@ -289,7 +345,7 @@ describe('IndexedDB recovery', () => {
     const key = 'autosave:read-failure';
     const previous = project(100);
     const large = project(200);
-    large.layers[0].dataUrl = 'x'.repeat(1024 * 1024);
+    large.layers[0].dataUrl = png.padEnd(1024 * 1024);
     await writeRaw([[key, previous]]);
     const get = IDBObjectStore.prototype.get;
     let reads = 0;
@@ -307,6 +363,42 @@ describe('IndexedDB recovery', () => {
     expect(await readRaw(key)).toEqual(previous);
     expect(await storage.writeAutosave(large, key, 100)).toBe('written');
     expect(await readRaw(key)).toEqual(large);
+  });
+
+  it.each([
+    { database: 'indexed', image: 'paint', field: 'dataUrl' },
+    { database: 'indexed', image: 'mask', field: 'maskDataUrl' },
+    { database: 'legacy', image: 'paint', field: 'dataUrl' },
+    { database: 'legacy', image: 'mask', field: 'maskDataUrl' },
+  ] as const)('rejects failed $image encoding before writing to a $database database', async ({ database, field }) => {
+    if (database === 'legacy') (await openExistingDatabase()).close();
+    const key = 'autosave:existing';
+    const newKey = 'autosave:new';
+    const previous = maskedProject(100);
+    expect(await storage.saveAutosave(previous, key)).toBe(true);
+    const previousRecord = await readRaw(key);
+    expect(previousRecord).toEqual(database === 'indexed'
+      ? { ...previous, recoveryListing: [1, 100, 2, 2, 1] }
+      : previous);
+
+    const retry = field === 'maskDataUrl' ? maskedProject(200) : project(200);
+    const secondLayer = { ...project(200).layers[0], id: 'layer-2', name: 'Layer 2', maskDataUrl: png, maskEnabled: true };
+    retry.layers.push(secondLayer);
+    const failed = { ...retry, layers: [retry.layers[0], { ...secondLayer, [field]: 'data:,' }] };
+
+    const put = vi.spyOn(IDBObjectStore.prototype, 'put');
+    await expect(storage.writeAutosave(failed, newKey)).resolves.toBe('failed');
+    await expect(storage.writeAutosave(failed, key, previous.savedAt)).resolves.toBe('failed');
+    expect(put).not.toHaveBeenCalled();
+    expect(await readRaw(newKey)).toBeUndefined();
+    expect(await readRaw(key)).toEqual(previousRecord);
+    await expect(storage.loadAutosave(key, previous.savedAt)).resolves.toMatchObject(previous);
+
+    await expect(storage.writeAutosave(retry, key, previous.savedAt)).resolves.toBe('written');
+    await expect(storage.loadAutosave(key, retry.savedAt)).resolves.toMatchObject(retry);
+    await expect(storage.listAutosaves()).resolves.toEqual([
+      { key, savedAt: retry.savedAt, canvasWidth: 2, canvasHeight: 2, layerCount: 2 },
+    ]);
   });
 
   it('distinguishes invalid write metadata from a stale revision', async () => {
@@ -377,5 +469,312 @@ describe('IndexedDB recovery', () => {
     abortNext = true;
     await expect(storage.listAutosaves()).rejects.toBeInstanceOf(Error);
     await expect(storage.loadAutosave(key, 100)).resolves.toMatchObject(project(100));
+  });
+});
+
+describe('legacy recovery listing worker', () => {
+  const entry = { key: 'autosave', savedAt: 100, canvasWidth: 2, canvasHeight: 2, layerCount: 1 };
+
+  function installWorkers() {
+    const workers: ListingWorker[] = [];
+    class ListingWorker {
+      onmessage?: (event: { data: unknown }) => void;
+      onerror?: (event: ErrorEvent) => void;
+      onmessageerror?: () => void;
+      postMessage = vi.fn<(keys: string[]) => void>();
+      terminate = vi.fn();
+
+      constructor() {
+        workers.push(this);
+      }
+
+      reply(data: unknown) {
+        this.onmessage?.({ data });
+      }
+    }
+
+    vi.stubGlobal('Worker', ListingWorker);
+    return workers;
+  }
+
+  it('coalesces both bursts and starts a fresh worker for calls during the first scan', async () => {
+    await writeRaw([[entry.key, project(entry.savedAt)]]);
+    const workers = installWorkers();
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const first = [storage.listAutosaves(), storage.listAutosaves()];
+    await vi.waitFor(() => expect(workers).toHaveLength(1));
+
+    const queued = [storage.listAutosaves(), storage.listAutosaves(), storage.listAutosaves()];
+    const newer = { ...entry, savedAt: 200 };
+    await writeRaw([[entry.key, project(newer.savedAt)]]);
+    expect(workers).toHaveLength(1);
+    expect(workers[0].postMessage).toHaveBeenCalledExactlyOnceWith([entry.key]);
+    workers[0].reply({ entries: [entry], readCount: 1 });
+    await expect(Promise.all(first)).resolves.toEqual([[entry], [entry]]);
+
+    await vi.waitFor(() => expect(workers).toHaveLength(2));
+    expect(workers[0].terminate).toHaveBeenCalledOnce();
+    expect(workers[1].postMessage).toHaveBeenCalledExactlyOnceWith([entry.key]);
+    workers[1].reply({ entries: [newer], readCount: 1 });
+    const results = await Promise.all(queued);
+    expect(results).toEqual([[newer], [newer], [newer]]);
+    results[0][0].savedAt = 300;
+    expect(results.slice(1)).toEqual([[newer], [newer]]);
+    expect(workers[1].terminate).toHaveBeenCalledOnce();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('uses serial workers with at most 64 keys and sorts the combined results', async () => {
+    const all = Array.from({ length: 66 }, (_, i) => ({
+      ...entry, key: `autosave:large-${String(i).padStart(2, '0')}`, savedAt: 100 + i % 3,
+    }));
+    await writeRaw([...all.map(({ key, savedAt }): [string, ProjectFile] => [key, project(savedAt)]),
+      ['autosave:', project(900)], ['manual-project', project(901)]]);
+    const workers = installWorkers();
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const listing = storage.listAutosaves();
+    const keys = all.map(({ key }) => key);
+
+    await vi.waitFor(() => expect(workers).toHaveLength(1));
+    expect(workers[0].postMessage).toHaveBeenCalledExactlyOnceWith(keys.slice(0, 64));
+    workers[0].reply({ entries: all.slice(0, 1), readCount: 1 });
+    await vi.waitFor(() => expect(workers).toHaveLength(2));
+    expect(workers[1].postMessage).toHaveBeenCalledExactlyOnceWith(keys.slice(1, 65));
+    expect(workers[0].terminate.mock.invocationCallOrder[0]).toBeLessThan(workers[1].postMessage.mock.invocationCallOrder[0]);
+    workers[1].reply({ entries: all.slice(1, 65), readCount: 64 });
+    await vi.waitFor(() => expect(workers).toHaveLength(3));
+    expect(workers[2].postMessage).toHaveBeenCalledExactlyOnceWith(keys.slice(65));
+    expect(workers[1].terminate.mock.invocationCallOrder[0]).toBeLessThan(workers[2].postMessage.mock.invocationCallOrder[0]);
+    workers[2].reply({ entries: all.slice(65), readCount: 1 });
+
+    await expect(listing).resolves.toEqual([...all].sort((a, b) => b.savedAt - a.savedAt || a.key.localeCompare(b.key)));
+    expect(workers[2].terminate).toHaveBeenCalledOnce();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('refreshes a changed key set and rechecks timestamps after another tab changes records', async () => {
+    const first = { ...entry, key: 'autosave:a' };
+    const changed = { ...entry, key: 'autosave:b', savedAt: 200 };
+    const deleted = { ...entry, key: 'autosave:c', savedAt: 300 };
+    const newest = { ...changed, savedAt: 400 };
+    await writeRaw([[first.key, project(first.savedAt)], [changed.key, project(changed.savedAt)], [deleted.key, project(deleted.savedAt)]]);
+    const workers = installWorkers();
+    const listing = storage.listAutosaves();
+    await vi.waitFor(() => expect(workers).toHaveLength(1));
+    expect(workers[0].postMessage).toHaveBeenCalledExactlyOnceWith([first.key, changed.key, deleted.key]);
+
+    await writeRaw([[first.key, project(150)], [changed.key, project(newest.savedAt)], ['autosave:d', project(500)]]);
+    await expect(storage.clearAutosave(deleted.key, deleted.savedAt)).resolves.toBe(true);
+    workers[0].reply({ entries: [first], readCount: 1 });
+    await vi.waitFor(() => expect(workers).toHaveLength(2));
+    expect(workers[1].postMessage).toHaveBeenCalledExactlyOnceWith([changed.key, deleted.key]);
+    workers[1].reply({ entries: [newest], readCount: 2 });
+
+    await expect(listing).resolves.toEqual([{ ...entry, key: 'autosave:d', savedAt: 500 }, newest, { ...first, savedAt: 150 }]);
+    await expect(storage.clearAutosave(first.key, first.savedAt)).resolves.toBe(false);
+    await expect(storage.loadAutosave(first.key, first.savedAt)).resolves.toBeNull();
+    await expect(storage.loadAutosave(first.key, 150)).resolves.toMatchObject(project(150));
+    expect(workers).toHaveLength(2);
+    await expect(storage.loadAutosave(changed.key, changed.savedAt)).resolves.toBeNull();
+    await expect(storage.loadAutosave(changed.key, newest.savedAt)).resolves.toMatchObject(project(newest.savedAt));
+    await expect(storage.loadAutosave(deleted.key, deleted.savedAt)).resolves.toBeNull();
+  });
+
+  it.each(['skipped keys', 'sparse rows'])('restarts an unchanged listing for %s', async mode => {
+    const later = { ...entry, key: 'autosave:z', savedAt: 200 };
+    await writeRaw([[entry.key, project(entry.savedAt)], [later.key, project(later.savedAt)]]);
+    const workers = installWorkers();
+    const listing = storage.listAutosaves();
+    await vi.waitFor(() => expect(workers).toHaveLength(1));
+    expect(workers[0].postMessage).toHaveBeenCalledExactlyOnceWith([entry.key, later.key]);
+    const entries = mode === 'skipped keys' ? [] : new Array<typeof entry>(2);
+    workers[0].reply({ entries, readCount: 2 });
+    await expect(listing).resolves.toEqual([later, entry]);
+    expect(workers[0].terminate).toHaveBeenCalledOnce();
+  });
+
+  it.each(['startup fails', 'zero progress', 'too much progress', 'fractional progress', 'wrong key', 'malformed row'])(
+    'discards a partial worker scan and reads fresh records on the page when %s', async mode => {
+      const first = { ...entry, key: 'autosave:a' };
+      const second = { ...entry, key: 'autosave:b', savedAt: 200 };
+      const updated = { ...first, savedAt: 300 };
+      const added = { ...entry, key: 'autosave:c', savedAt: 400 };
+      await writeRaw([[first.key, project(first.savedAt)], [second.key, project(second.savedAt)]]);
+      const workers = installWorkers();
+      const listing = storage.listAutosaves();
+      await vi.waitFor(() => expect(workers).toHaveLength(1));
+      await writeRaw([[updated.key, project(updated.savedAt)], [added.key, project(added.savedAt)]]);
+      await expect(storage.clearAutosave(second.key, second.savedAt)).resolves.toBe(true);
+      const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+      workers[0].reply({ entries: [first], readCount: 1 });
+      await vi.waitFor(() => expect(workers).toHaveLength(2));
+      expect(workers[1].postMessage).toHaveBeenCalledExactlyOnceWith([second.key]);
+
+      if (mode === 'startup fails') workers[1].onerror?.(new ErrorEvent('error', { cancelable: true }));
+      else if (mode === 'wrong key') workers[1].reply({ entries: [first], readCount: 1 });
+      else if (mode === 'malformed row') workers[1].reply({ entries: [null as unknown as typeof entry], readCount: 1 });
+      else workers[1].reply({ entries: [], readCount: mode === 'zero progress' ? 0 : mode === 'too much progress' ? 2 : 0.5 });
+
+      await expect(listing).resolves.toEqual([added, updated]);
+      expect(get.mock.calls).toEqual([[updated.key], [added.key]]);
+      expect(workers[1].terminate.mock.invocationCallOrder[0]).toBeLessThan(get.mock.invocationCallOrder[0]);
+    },
+  );
+
+  it.each(['unavailable', 'constructor fails'])('scans on the page if Worker is %s', async mode => {
+    await writeRaw([[entry.key, project(entry.savedAt)]]);
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    if (mode === 'constructor fails') {
+      vi.stubGlobal('Worker', class {
+        constructor() { throw new Error('Worker startup denied'); }
+      });
+    }
+    await expect(storage.listAutosaves()).resolves.toEqual([entry]);
+    expect(get.mock.calls).toEqual([[entry.key]]);
+  });
+
+  it.each(['error', 'messageerror', 'no result'])('terminates before falling back on %s', async mode => {
+    await writeRaw([[entry.key, project(entry.savedAt)]]);
+    const workers = installWorkers();
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const listing = storage.listAutosaves();
+    await vi.waitFor(() => expect(workers).toHaveLength(1));
+    const [worker] = workers;
+
+    if (mode === 'error') {
+      const event = new ErrorEvent('error', { cancelable: true });
+      worker.onerror?.(event);
+      expect(event.defaultPrevented).toBe(true);
+    } else if (mode === 'messageerror') {
+      worker.onmessageerror?.();
+    } else {
+      worker.reply(null);
+    }
+
+    await expect(listing).resolves.toEqual([entry]);
+    expect(get.mock.calls).toEqual([[entry.key]]);
+    expect(worker.terminate).toHaveBeenCalledOnce();
+    expect(worker.terminate.mock.invocationCallOrder[0]).toBeLessThan(get.mock.invocationCallOrder[0]);
+  });
+
+  it('terminates a stalled worker, clears its timeout and falls back once', async () => {
+    await writeRaw([[entry.key, project(entry.savedAt)]]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const workers = installWorkers();
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const listing = storage.listAutosaves();
+    await vi.waitFor(() => expect(workers).toHaveLength(1));
+    await vi.advanceTimersToNextTimerAsync();
+
+    await expect(listing).resolves.toEqual([entry]);
+    expect(workers[0].terminate).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(get.mock.calls).toEqual([[entry.key]]);
+  });
+
+  it('clears a completed worker timeout and propagates transaction errors without a second scan', async () => {
+    const later = { ...entry, key: 'autosave:later', savedAt: 200 };
+    await writeRaw([[entry.key, project(entry.savedAt)], [later.key, project(later.savedAt)]]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const workers = installWorkers();
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const rejected = expect(storage.listAutosaves()).rejects.toThrow('Read transaction aborted');
+    await vi.waitFor(() => expect(workers).toHaveLength(1));
+    const next = storage.listAutosaves();
+    workers[0].reply({ entries: [entry], readCount: 1 });
+    await vi.waitFor(() => expect(workers).toHaveLength(2));
+    expect(workers[1].postMessage).toHaveBeenCalledExactlyOnceWith([later.key]);
+    workers[1].reply({ error: 'Read transaction aborted' });
+    await rejected;
+    await vi.waitFor(() => expect(workers).toHaveLength(3));
+    expect(workers[0].terminate).toHaveBeenCalledOnce();
+    expect(workers[1].terminate).toHaveBeenCalledOnce();
+
+    expect(workers[2].postMessage).toHaveBeenCalledExactlyOnceWith([entry.key, later.key]);
+    workers[2].reply({ entries: [entry, later], readCount: 2 });
+    await expect(next).resolves.toEqual([later, entry]);
+    expect(workers[2].terminate).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('keeps indexed profiles on the page, including mixed records', async () => {
+    const indexed = { ...entry, key: 'autosave:indexed', savedAt: 200 };
+    expect(await storage.saveAutosave(maskedProject(indexed.savedAt), indexed.key)).toBe(true);
+    await writeRaw([[entry.key, project(entry.savedAt)]]);
+    const workers = installWorkers();
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const transaction = vi.spyOn(IDBDatabase.prototype, 'transaction');
+
+    await expect(storage.listAutosaves()).resolves.toEqual([indexed, entry]);
+    expect(workers).toHaveLength(0);
+    expect(transaction.mock.calls).toEqual([['projects', 'readonly']]);
+    expect(get.mock.calls).toEqual([[entry.key]]);
+  });
+
+  async function runListingWorker(keys: string[]) {
+    const postMessage = vi.fn<(result: RecoveryListingResult) => void>();
+    const workerClose = vi.fn();
+    const done = new Promise<void>(resolve => workerClose.mockImplementation(resolve));
+    const worker: { postMessage: typeof postMessage; close: typeof workerClose; onmessage?: (event: MessageEvent<string[]>) => void } = {
+      postMessage, close: workerClose,
+    };
+    vi.stubGlobal('self', worker);
+
+    await import('../utils/recovery-listing.worker');
+    if (!worker.onmessage) throw new Error('Recovery listing worker did not register a handler');
+    worker.onmessage(new MessageEvent('message', { data: keys }));
+    await done;
+    return { postMessage, workerClose };
+  }
+
+  it('closes before posting read-order metadata at the inclusive paint and mask byte threshold', async () => {
+    const newer = { ...entry, key: 'autosave:new', savedAt: 200 };
+    const laterKey = 'autosave:later';
+    const first = project(entry.savedAt);
+    first.layers[0].dataUrl = png.padEnd(512 * 1024);
+    const second = project(newer.savedAt);
+    Object.assign(second.layers[0], { dataUrl: png.padEnd(256 * 1024), maskDataUrl: png.padEnd(256 * 1024), maskEnabled: false });
+    await writeRaw([[entry.key, first], [newer.key, second], [laterKey, project(300)]]);
+    const transaction = vi.spyOn(IDBDatabase.prototype, 'transaction');
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const close = vi.spyOn(IDBDatabase.prototype, 'close');
+    const { postMessage, workerClose } = await runListingWorker([entry.key, newer.key, laterKey]);
+
+    expect(transaction.mock.calls).toEqual([['projects', 'readonly']]);
+    expect(get.mock.calls).toEqual([[entry.key], [newer.key]]);
+    expect(postMessage.mock.calls).toEqual([[{ entries: [entry, newer], readCount: 2 }]]);
+    expect(close).toHaveBeenCalledOnce();
+    expect(workerClose).toHaveBeenCalledOnce();
+    expect(close.mock.invocationCallOrder[0]).toBeLessThan(postMessage.mock.invocationCallOrder[0]);
+    expect(postMessage.mock.invocationCallOrder[0]).toBeLessThan(workerClose.mock.invocationCallOrder[0]);
+  });
+
+  it.each(['invalid', 'missing'])('counts a %s record as read and stops before the next key', async mode => {
+    const badKey = 'autosave:bad';
+    const later = { ...entry, key: 'autosave:later', savedAt: 200 };
+    await writeRaw([[entry.key, project(entry.savedAt)], [later.key, project(later.savedAt)]]);
+    if (mode === 'invalid') await writeRaw([[badKey, { ...project(300), version: 99 }]]);
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const close = vi.spyOn(IDBDatabase.prototype, 'close');
+    const { postMessage, workerClose } = await runListingWorker([later.key, badKey, entry.key]);
+
+    expect(get.mock.calls).toEqual([[later.key], [badKey]]);
+    expect(postMessage.mock.calls).toEqual([[{ entries: [later], readCount: 2 }]]);
+    expect(close).toHaveBeenCalledOnce();
+    expect(workerClose).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { type: 'empty', keys: [] },
+    { type: 'oversized', keys: Array.from({ length: 65 }, (_, i) => `autosave:${i}`) },
+    { type: 'out-of-scope', keys: [entry.key, 'manual-project'] },
+  ])('rejects an $type request before opening IndexedDB', async ({ keys }) => {
+    const open = vi.spyOn(factory, 'open');
+    const { postMessage, workerClose } = await runListingWorker(keys);
+
+    expect(open).not.toHaveBeenCalled();
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith(null);
+    expect(workerClose).toHaveBeenCalledOnce();
   });
 });

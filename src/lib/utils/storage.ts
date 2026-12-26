@@ -1,26 +1,21 @@
 import { validateCanvasSize, validateLayerCount } from './limits';
-import { validateProjectFile, type ProjectFile } from './project';
+import type { ProjectFile } from './project';
+import { runRecoveryWorker } from './recovery-worker';
+import {
+  DB_NAME, DB_VERSION, STORE_NAME, LEGACY_KEY, LISTING_INDEX, LARGE_CHECKPOINT_CHARS, LISTING_BATCH_KEYS,
+  isAutosaveKey, savedAtOf, inspectProject, readProject, projectTransaction, listUnindexed, sortEntries,
+  type AutosaveEntry, type RecoveryListingResult,
+} from './recovery-db';
 
-const DB_NAME = '900image';
-const DB_VERSION = 1;
-const STORE_NAME = 'projects';
-const LEGACY_KEY = 'autosave';
-const SESSION_PREFIX = 'autosave:';
-const LARGE_CHECKPOINT_CHARS = 1024 * 1024;
-const LISTING_INDEX = 'recoveryListing';
+export type { AutosaveEntry } from './recovery-db';
+
 const LISTING_VERSION = 1;
-
-export interface AutosaveEntry {
-  key: string;
-  savedAt: number;
-  canvasWidth: number;
-  canvasHeight: number;
-  layerCount: number;
-}
 
 export type AutosaveWriteResult = 'written' | 'stale' | 'failed';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let listingTail = Promise.resolve();
+let queuedListing: Promise<AutosaveEntry[]> | null = null;
 
 function openDB(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
@@ -64,40 +59,7 @@ function openDB(): Promise<IDBDatabase> {
 }
 
 async function transact(mode: 'readonly' | 'readwrite', start: (store: IDBObjectStore) => void): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, mode);
-    tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error ?? new Error('The recovery transaction was aborted.'));
-    tx.onerror = () => reject(tx.error ?? new Error('The recovery transaction failed.'));
-    try {
-      start(tx.objectStore(STORE_NAME));
-    } catch (error) {
-      tx.abort();
-      reject(error);
-    }
-  });
-}
-
-function isAutosaveKey(key: unknown): key is string {
-  return typeof key === 'string' && (key === LEGACY_KEY || (key.startsWith(SESSION_PREFIX) && key.length > SESSION_PREFIX.length));
-}
-
-function savedAtOf(record: unknown): number | undefined {
-  if (!record || typeof record !== 'object' || !('savedAt' in record)) return;
-  if (typeof record.savedAt === 'number' && Number.isFinite(record.savedAt)) return record.savedAt;
-}
-
-function projectEntry(key: string, raw: unknown): AutosaveEntry | undefined {
-  const savedAt = savedAtOf(raw);
-  if (savedAt === undefined) return;
-  try {
-    const { canvasWidth, canvasHeight, layers } = validateProjectFile(raw);
-    return { key, savedAt, canvasWidth, canvasHeight, layerCount: layers.length };
-  } catch {
-    // Keep invalid records in storage without offering them for recovery.
-    return;
-  }
+  await projectTransaction(await openDB(), mode, start);
 }
 
 function indexedEntry(key: IDBValidKey, fields: IDBValidKey): AutosaveEntry | undefined {
@@ -114,31 +76,22 @@ function indexedEntry(key: IDBValidKey, fields: IDBValidKey): AutosaveEntry | un
   }
 }
 
-function listUnindexed(store: IDBObjectStore, entries: Map<string, AutosaveEntry>): void {
-  // A key cursor avoids prefetching full project values. Only one fallback
-  // read is outstanding, even on version 1 databases created without the index.
-  const request = store.openKeyCursor(IDBKeyRange.bound(LEGACY_KEY, 'autosave;', false, true));
-  request.onsuccess = () => {
-    const cursor = request.result;
-    if (!cursor) return;
-    const key = cursor.key;
-    if (!isAutosaveKey(key) || entries.has(key)) {
-      cursor.continue();
+async function readAutosavesOnPage(db: IDBDatabase, legacyKeys?: string[]): Promise<AutosaveEntry[]> {
+  const entries = new Map<string, AutosaveEntry>();
+  await projectTransaction(db, 'readonly', (store) => {
+    if (!store.indexNames.contains(LISTING_INDEX)) {
+      if (legacyKeys) {
+        // Fix membership once, so concurrent inserts cannot extend the scan.
+        // Each worker reads its own batch. Restore and Discard recheck savedAt.
+        const keys = store.getAllKeys(IDBKeyRange.bound(LEGACY_KEY, 'autosave;', false, true));
+        keys.onsuccess = () => {
+          for (const key of keys.result) if (isAutosaveKey(key)) legacyKeys.push(key);
+        };
+      } else {
+        listUnindexed(store, entries);
+      }
       return;
     }
-    const read = store.get(key);
-    read.onsuccess = () => {
-      const entry = projectEntry(key, read.result);
-      if (entry) entries.set(key, entry);
-      cursor.continue();
-    };
-  };
-}
-
-export async function listAutosaves(): Promise<AutosaveEntry[]> {
-  const entries = new Map<string, AutosaveEntry>();
-  await transact('readonly', (store) => {
-    if (!store.indexNames.contains(LISTING_INDEX)) return listUnindexed(store, entries);
     // Both cursors see one snapshot. An older tab replacing a project without
     // listing metadata automatically removes its index entry in the same write.
     const request = store.index(LISTING_INDEX).openKeyCursor();
@@ -150,20 +103,65 @@ export async function listAutosaves(): Promise<AutosaveEntry[]> {
       cursor.continue();
     };
   });
-  return [...entries.values()].sort((a, b) => b.savedAt - a.savedAt || a.key.localeCompare(b.key));
+  return sortEntries(entries);
+}
+
+async function readAutosaves(): Promise<AutosaveEntry[]> {
+  const db = await openDB();
+  const keys: string[] = [];
+  const pageEntries = await readAutosavesOnPage(db, typeof Worker === 'function' ? keys : undefined);
+  if (!keys.length) return pageEntries;
+
+  const entries = new Map<string, AutosaveEntry>();
+  const deadline = performance.now() + 30_000;
+  for (let offset = 0; offset < keys.length;) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return readAutosavesOnPage(await openDB());
+    const batch = keys.slice(offset, offset + LISTING_BATCH_KEYS);
+    const result = await runRecoveryWorker<RecoveryListingResult>(() =>
+      new Worker(new URL('./recovery-listing.worker.ts', import.meta.url), { type: 'module' }), batch, remaining);
+    if (result && typeof result === 'object' && 'error' in result) throw new Error(result.error);
+    if (!result || !Number.isInteger(result.readCount) || result.readCount < 1 ||
+        result.readCount > batch.length || !Array.isArray(result.entries) || result.entries.length > result.readCount ||
+        result.entries.length < result.readCount - 1 ||
+        batch.slice(0, result.entries.length).some((key, i) =>
+          result.entries[i]?.key !== key || !Number.isFinite(result.entries[i].savedAt))) {
+      // Never combine a partial scan with a newer fallback snapshot.
+      return readAutosavesOnPage(await openDB());
+    }
+    for (const entry of result.entries) entries.set(entry.key, entry);
+    offset += result.readCount;
+  }
+  // A concurrent insert or deletion could otherwise leave a mix of old and
+  // new keys. Retry once in a single transaction rather than chasing writers.
+  const currentKeys: string[] = [];
+  await readAutosavesOnPage(await openDB(), currentKeys);
+  if (currentKeys.length !== keys.length || currentKeys.some((key, index) => keys[index] !== key)) {
+    return readAutosavesOnPage(await openDB());
+  }
+  return sortEntries(entries);
+}
+
+function listNextSnapshot(): Promise<AutosaveEntry[]> {
+  if (queuedListing) return queuedListing;
+  // Share only the pending scan. Calls during an active scan wait for a fresh snapshot.
+  const listing = listingTail.then(() => {
+    queuedListing = null;
+    return readAutosaves();
+  });
+  queuedListing = listing;
+  listingTail = listing.then(() => undefined, () => undefined);
+  return listing;
+}
+
+export async function listAutosaves(): Promise<AutosaveEntry[]> {
+  return (await listNextSnapshot()).map(entry => ({ ...entry }));
 }
 
 export async function loadAutosave(key = LEGACY_KEY, expectedSavedAt?: number): Promise<ProjectFile | null> {
   if (!isAutosaveKey(key)) return null;
   try {
-    let raw: unknown;
-    await transact('readonly', (store) => {
-      const request = store.get(key);
-      request.onsuccess = () => { raw = request.result; };
-    });
-    const savedAt = savedAtOf(raw);
-    if (savedAt === undefined || (expectedSavedAt !== undefined && savedAt !== expectedSavedAt)) return null;
-    return validateProjectFile(raw);
+    return await readProject(await openDB(), key, expectedSavedAt);
   } catch {
     return null;
   }
@@ -176,17 +174,18 @@ export async function saveAutosave(project: ProjectFile, key: string, expectedSa
 export async function writeAutosave(project: ProjectFile, key: string, expectedSavedAt?: number): Promise<AutosaveWriteResult> {
   if (!Number.isFinite(project.savedAt) || (expectedSavedAt !== undefined && !Number.isFinite(expectedSavedAt))) return 'failed';
   return changeAutosave(key, expectedSavedAt, (store) => {
-    const chars = project.layers.reduce((n, layer) => n + layer.dataUrl.length + (layer.maskDataUrl?.length ?? 0), 0);
+    // A canvas encoder can return an empty data URL instead of throwing.
+    // Validate before put even on a legacy database or a small replacement.
+    const candidate = inspectProject(key, project);
+    if (!candidate) throw new Error('Invalid recovery snapshot');
+    const { entry, chars } = candidate;
     const large = chars >= LARGE_CHECKPOINT_CHARS;
     // Only the storage layer supplies the listing. Restore still validates
     // the selected project and its timestamp against the actual record.
     const record: ProjectFile & { recoveryListing?: number[] } = { ...project };
     delete record.recoveryListing;
     if (large && key !== LEGACY_KEY && store.indexNames.contains(LISTING_INDEX)) {
-      const entry = projectEntry(key, record);
-      if (entry) {
-        record.recoveryListing = [LISTING_VERSION, entry.savedAt, entry.canvasWidth, entry.canvasHeight, entry.layerCount];
-      }
+      record.recoveryListing = [LISTING_VERSION, entry.savedAt, entry.canvasWidth, entry.canvasHeight, entry.layerCount];
     }
     store.put(record, key);
     // In a temporary Chromium profile a large value can become unreadable if the

@@ -70,7 +70,7 @@ Some nested groups open with a visible **/ Composite** layer. The original paint
 
 Editing happens on your device. 900Image has no image upload service, analytics or telemetry. The browser downloads the app files and checks for updates. Project files embed layer images and reject external image URLs.
 
-The editor periodically saves [recovery copies](docs/user-guide.md#recover-a-project) in this browser profile for this site. **Restore** opens a checkpoint that may be older than your last edit. Private browsing, clearing site data or running out of storage can prevent recovery. Use **Save** to download a project file after an autosave warning or before switching browsers.
+The editor periodically saves [recovery copies](docs/user-guide.md#recover-a-project) in this browser profile for this site. **Restore** opens a checkpoint that may be older than your last edit. The development build [keeps the previous copy](docs/release/project-compatibility.md#interrupted-editing-and-color-profiles) if the browser returns an empty image while saving a layer or mask. Private browsing, clearing site data or running out of storage can prevent recovery. Use **Save** to download a project file after an autosave warning or before switching browsers.
 
 ## Performance and limits
 
@@ -84,7 +84,7 @@ The editor uses Canvas 2D and loads the PSD parser on demand. In the development
 | Batch | 50 files and 256 MiB of retained output |
 | Undo history | Up to 50 steps within 256 MiB |
 
-Large projects need extra memory while opening, editing and saving. The development build uses less Undo memory for large black or white masks with varying transparency. In a new browser profile, it can list large recovery copies without reading their image data. Existing profiles read one copy at a time. [Saving several large projects](docs/release/large-image-and-psd.md#save-memory-on-25-december-2026) can still push the browser to its memory limit. Close unused tabs and check that your download finishes before closing the editor.
+Large projects need extra memory while opening, editing and saving. The development build [releases temporary images sooner](docs/release/large-image-and-psd.md#peak-memory-during-the-third-restore) when restoring large projects. Undo uses less memory for large opaque layers during project switches and for [large black or white masks](docs/release/large-image-and-psd.md#undo-memory-for-large-masks), including masks with soft edges. New profiles can list large recovery copies without reading their image data. Older profiles read one copy at a time and [combine repeated requests](docs/release/large-image-and-psd.md#recovery-lists-and-project-switches-on-25-december-2026). On supported browsers, the editor [scans older copies in small batches](docs/release/large-image-and-psd.md#older-recovery-lists-and-save-without-workers), opens large images and prepares downloads in the background. If a worker cannot start, the editor [saves eligible projects one image or mask at a time](docs/release/large-image-and-psd.md#saving-a-masked-project-before-undo-without-workers). Save, Undo and Redo pause while the download is prepared. Switching or saving large projects can still exhaust browser memory. Close unused tabs and check that your download finishes before closing the editor.
 
 ## Development
 

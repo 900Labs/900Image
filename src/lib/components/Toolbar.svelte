@@ -23,6 +23,7 @@
     onresize?: (trigger: HTMLButtonElement) => void;
     onnewcanvas?: (trigger: HTMLButtonElement) => void;
     onsaveproject?: () => void;
+    savingProject?: boolean;
     onloadproject?: () => void;
     onrecover?: (trigger: HTMLButtonElement) => void;
     canReplace?: () => boolean;
@@ -33,7 +34,7 @@
     onprint?: (trigger: HTMLButtonElement) => void;
   }
 
-  let { onexport, onresize, onnewcanvas, onsaveproject, onloadproject, onrotate, onbatch, onprint, onrecover, canReplace, blocked, toolShortcuts = true }: Props = $props();
+  let { onexport, onresize, onnewcanvas, onsaveproject, savingProject = false, onloadproject, onrotate, onbatch, onprint, onrecover, canReplace, blocked, toolShortcuts = true }: Props = $props();
 
   const tools: { id: ToolType; shortcut: string; icon: string }[] = [
     { id: 'move', shortcut: 'V', icon: '↖' },
@@ -183,7 +184,7 @@
     bind:this={undoButton}
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={(event) => activateHistory('undo', event)}
-    disabled={!editor.canUndo}
+    disabled={savingProject || !editor.canUndo}
     title={i18n.t('shortcut.hint', { label: i18n.t('action.undo'), shortcut: formatShortcut('Ctrl+Z') })}
     aria-keyshortcuts="Control+Z Meta+Z"
     aria-label={i18n.t('action.undo')}
@@ -192,7 +193,7 @@
     bind:this={redoButton}
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
     onclick={(event) => activateHistory('redo', event)}
-    disabled={!editor.canRedo}
+    disabled={savingProject || !editor.canRedo}
     title={i18n.t('shortcut.hint', { label: i18n.t('action.redo'), shortcut: formatShortcut('Ctrl+Shift+Z') })}
     aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y Meta+Y"
     aria-label={i18n.t('action.redo')}
@@ -261,7 +262,9 @@
   <button class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors" aria-haspopup="dialog" onclick={(event) => onnewcanvas?.(event.currentTarget)}>{i18n.t('action.new')}</button>
   <button
     class="px-3 py-1.5 rounded text-sm hover:bg-surface-lighter text-gray-400 transition-colors disabled:opacity-30"
-    onclick={() => onsaveproject?.()}
+    onclick={() => { if (!savingProject) onsaveproject?.(); }}
+    aria-busy={savingProject || undefined}
+    aria-disabled={savingProject || undefined}
     disabled={!editor.hasImage}
     aria-describedby={editor.isDirty ? 'unsaved-status' : undefined}
     title={i18n.t('shortcut.hint', { label: i18n.t('action.saveProject'), shortcut: formatShortcut('Ctrl+S') })}

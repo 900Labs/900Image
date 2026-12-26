@@ -29,8 +29,10 @@
   import { i18n } from './lib/utils/i18n.svelte';
   import { readToolShortcuts, saveToolShortcuts, shortcutKey } from './lib/utils/shortcuts';
   import { PeriodicAutosave } from './lib/utils/periodic-autosave';
+  import { loadRecovery } from './lib/utils/recovery-restore';
+  import { BitmapRecovery } from './lib/utils/project';
   import { RecoverySession } from './lib/utils/recovery';
-  import { clearAutosave, listAutosaves, loadAutosave, type AutosaveEntry } from './lib/utils/storage';
+  import { clearAutosave, listAutosaves, type AutosaveEntry } from './lib/utils/storage';
   import { getErrorMessage } from './lib/utils/limits';
 
   type Dialog = 'export' | 'resize' | 'new' | 'rotate' | 'batch' | 'print' | 'info';
@@ -46,6 +48,7 @@
   const recovery = new RecoverySession();
   let entries = $state.raw<AutosaveEntry[] | null>(null);
   let recoveryBusy = $state(false);
+  let pendingSave = $state.raw<Promise<number> | null>(null);
   let returning = $state(false);
   let checkId = 0;
   const activeDialog = $derived(entries ? 'autosave' : dialog);
@@ -142,6 +145,10 @@
     if (activeDialog || e.defaultPrevented || e.isComposing || e.altKey || editingField(e.target)) return;
     const key = shortcutKey(e);
     if (e.metaKey || e.ctrlKey) {
+      if (pendingSave && (key === 'z' || key === 'y' || key === 's')) {
+        e.preventDefault();
+        return;
+      }
       if (key === 'z' && !e.shiftKey) editor.undo();
       else if (key === 'y' || (key === 'z' && e.shiftKey)) editor.redo();
       else if (key === 'e') openDialog('export');
@@ -174,10 +181,20 @@
     }
   }
 
-  function handleSaveProject() {
-    editor.saveProject()
-      .then(version => toast.success(i18n.t(version === 3 ? 'toast.projectSavedV3' : version === 2 ? 'toast.projectSavedV2' : 'toast.projectSaved')))
-      .catch((error) => toast.error(`${i18n.t('toast.saveFailed')}: ${getErrorMessage(error)}`));
+  async function handleSaveProject() {
+    if (pendingSave) return;
+    const version = editor.changeVersion;
+    try {
+      pendingSave = editor.saveProject();
+      const format = await pendingSave;
+      if (version === editor.changeVersion) {
+        toast.success(i18n.t(format === 3 ? 'toast.projectSavedV3' : format === 2 ? 'toast.projectSavedV2' : 'toast.projectSaved'));
+      }
+    } catch (error) {
+      toast.error(`${i18n.t('toast.saveFailed')}: ${getErrorMessage(error)}`);
+    } finally {
+      pendingSave = null;
+    }
   }
 
   function confirmReplacement(): boolean {
@@ -229,14 +246,18 @@
     recoveryBusy = true;
     const version = editor.changeVersion;
     try {
-      const project = await loadAutosave(entry.key, entry.savedAt);
+      const project = await loadRecovery(entry);
       if (!project) {
         toast.error(i18n.t('autosave.changed'));
         entries = await listAutosaves();
         return;
       }
-      if (version !== editor.changeVersion) throw new Error(i18n.t('autosave.pendingEdits'));
-      await editor.restoreAutosave(project);
+      try {
+        if (version !== editor.changeVersion) throw new Error(i18n.t('autosave.pendingEdits'));
+        await editor.restoreAutosave(project);
+      } finally {
+        if (project instanceof BitmapRecovery) project.close();
+      }
       recovery.resume(editor, entry);
       closeRecovery();
     } catch (error) {
@@ -296,8 +317,13 @@
   onMount(() => {
     void checkRecovery();
     const autosave = new PeriodicAutosave(checkpoint);
-    const timer = setInterval(() => {
+    const periodic = () => {
       if (!entries && editor.layers.length) void autosave.periodic();
+    };
+    const timer = setInterval(() => {
+      // Only periodic work waits. Page hide still checkpoints immediately.
+      if (pendingSave) void pendingSave.then(periodic, periodic);
+      else periodic();
     }, 30000);
     function saveOnExit() {
       void autosave.immediate();
@@ -332,6 +358,7 @@
       onrotate={(trigger) => openDialog('rotate', trigger)}
       onbatch={(trigger) => openDialog('batch', trigger)}
       onprint={(trigger) => openDialog('print', trigger)}
+      savingProject={pendingSave !== null}
       onsaveproject={handleSaveProject}
       onloadproject={handleLoadProject}
       onrecover={(trigger) => checkRecovery(true, trigger)}

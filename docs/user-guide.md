@@ -80,25 +80,33 @@ Use **Save** or Ctrl+S on Windows and Linux, or Command+S on macOS, to download 
 
 The dot beside **Save** marks unsaved changes. Finish or reset an active edit first. The editor asks before replacing unsaved work with a new canvas, a PSD, a project file or a recovered project. Your browser may also warn when you leave. The dot clears when the editor starts the project download. If you cancel the browser's save dialog, download the file again before leaving.
 
+While the editor prepares a download, wait for **Save**, **Undo** and **Redo** to become available again. The file captures the project when you pressed **Save**. If you make another edit while waiting, save again to include it.
+
+On a slow device the browser can withdraw permission to start a download while a large project is being prepared. If Save reports an encoding error and no download starts, keep the tab open and press **Save** again. After that timeout the editor uses its ordinary saving method for the rest of the tab session.
+
 ### Recover a project
 
 The editor checks for changes about every 30 seconds and tries again when the page becomes hidden. Each open project with layers gets its own recovery copy in this browser profile on this site. A second tab can edit independently. If two tabs edit the same recovered copy, the editor saves each version separately. When both tabs are due to save at once, one may wait briefly for the other to finish.
 
-If you used this site before the update, the list may take longer to appear because the browser reads older copies one at a time. Keep the same browser profile and site data. Clearing them can delete your recovery copies.
+If you used this site before the update, the list may take longer to appear because the browser reads older copies one at a time. Choose **Recover projects** once and wait for the list. On supported browsers, the editor scans older copies and opens some large images in the background. If another tab updates a copy while the list is open, reopen **Recover projects** to see the latest version. The editor checks the saved time again before restoring or discarding a copy. If the browser cannot start a worker, the editor reads the copy directly and can still prepare large downloads one layer or mask at a time on supported browsers. Keep the same browser profile and site data. Clearing them can delete your recovery copies.
 
 1. Reopen the editor or choose **Recover projects** in the toolbar.
 2. Select a copy by date, dimensions and layer count, then choose **Restore**. Use **Save** to download a portable backup.
 3. Choose **Start fresh** to leave all copies in place. To free space, select an unwanted copy, choose **Discard** and confirm. Only that copy is removed.
 
-**Save** downloads the current project. **Restore** opens a browser copy that may be missing edits made since the last automatic save. If you just saved a project, use **Load** to reopen the downloaded file.
+**Save** downloads the current project. **Restore** opens a browser copy that may be missing edits made since the last automatic save. Before switching large projects, check that the download finished. Use **Load** to reopen the downloaded file.
 
-If autosave fails, use **Save** right away and check that the project file downloaded. The editor leaves any previous copy in place and retries at the next automatic save. Keep the tab open until you have a backup.
+If autosave fails, keep the tab open. Use **Save** and check that the project file downloaded. If the browser could not encode a layer or mask, the unsaved dot stays visible. Close other unused tabs and try **Save** again. The editor keeps the previous recovery copy and retries at the next automatic save. **Restore** can only bring back the last successful checkpoint.
 
 Recovery copies stay in IndexedDB even after a project download. Private browsing, clearing site data or a full storage quota can prevent recovery. A final save when closing the tab is never guaranteed. Keep a project file for important work.
 
 You can switch between saved copies with **Recover projects**. Choose **Undo** to return to the previous document while it is still in history, or **Redo** to reopen the restored version.
 
-Large masks and Undo steps can use extra memory during Save. If a large project fails to open or save, save any other work and close unused tabs before trying again. Keep the recovery copy until you have opened and checked a downloaded project. **Discard** removes that copy.
+If **Load** or **Restore** says the browser lost access to a layer or mask, the editor stops the switch. Your current project stays open and the recovery copy remains available. Close unused tabs, then try **Load** or **Restore** again. Keep the copy until you have checked the result.
+
+If the editor says it could not restore a step, check the current project and save it before trying **Undo** or **Redo** again. Close unused tabs first. The history controls remain available after a failed attempt.
+
+Large masked projects can still exhaust browser memory during Restore, Save, Undo or Redo. Check that the download finished before switching again. Keep the recovery copy until you have opened and checked a downloaded project. **Discard** removes that copy.
 
 ### Export and print
 

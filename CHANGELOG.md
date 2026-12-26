@@ -21,12 +21,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
 
 ### Fixed
+- Release temporary image data between batches of older recovery copies. When a background worker cannot start, save eligible large projects one layer or mask at a time. For a single masked layer, finish the mask first and release temporary PNG data in batches.
+- Reduce memory use when restoring several large masked projects and undoing the last switch. Supported browsers scan older copies and decode eligible projects in separate workers.
+- Prepare eligible large project downloads in a short-lived worker. Prevent another Save, Undo or Redo from starting during encoding and keep later edits marked as unsaved.
+- Rebuild the first large mask before reading the current project during Undo and Redo. Stop the switch if the browser reports a lost canvas context.
+- Speed up Undo for large masked projects and store exact repeating color patterns once per strip. Keep the saved pixels and file format unchanged.
+- Release temporary images sooner when loading or restoring large projects with plain RGBA layers and masks. Keep the existing loader for PNGs with embedded color profiles.
+- Reuse temporary buffers when decoding large project images and assembling project downloads. Preserve the existing file format and browser fallbacks.
+- Avoid scanning every recovery copy several times when you click **Recover projects** repeatedly. The next scan still picks up changes from other tabs.
+- Use less Undo memory when switching between large projects, including solid fills and gradients where a color channel varies over a narrow range. Preserve partially transparent pixels and the same Undo limits.
 - Reduce the memory Undo holds while saving large masked projects. Preserve the exact mask pixels, including partial transparency, and keep the same Undo limits.
 - List large recovery copies using their date, dimensions and layer count in new browser profiles. Read older copies one at a time without migrating stored projects.
 - Build large project downloads in smaller pieces to reduce memory use. The project format and 80 MiB limit stay the same.
 - Reduce duplicate Undo data when switching between large projects. Each step keeps its own layer settings and remains subject to the same history limits.
 - Keep Undo and Redo available for another attempt if reading pixels or rebuilding a canvas fails.
 - Coordinate periodic saves across tabs when the browser supports Web Locks. Hiding or closing a tab still triggers an immediate save attempt.
+- Stop Load and Restore if the browser reports losing a layer or mask during the switch. Keep the current project and its Undo and Redo history in place.
+- Retry Save as soon as one image capture fails, even if another is still pending. The retry requires an unchanged project and an active download gesture.
+- Keep the previous recovery copy if a layer or mask produces an empty PNG. A failed manual Save leaves the project marked as unsaved.
 - Check large recovery writes before committing them. This protects new copies when a Chromium tab closes immediately after saving.
 - Retry a failed autosave on the same recovery copy. If two tabs edit the same checkpoint, keep both versions.
 - Avoid an extra full-size canvas when exporting a single visible, unmasked raster layer that fills the document at full opacity with Normal blending. Keep resized exports on the original rendering path.
