@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserve supported nested Normal and Screen groups with a visible composite above the original hidden raster layers. This includes adjustments inside masked Pass Through subgroups.
 - Keep a simple isolated group’s adjustment and following clipped paint on the same raster base.
 - Import supported drop shadows and solid inside, centered and outside strokes as separate pixel layers. Keep eligible pairs of inside and outside strokes clipped to the original base.
+- Import supported gradient and pattern outlines as separate **/ Stroke** layers. Check linked patterns against the saved Photoshop image before adding them.
 - Import supported linear and reflected PSD gradient overlays as pixel layers and carry nested group masks onto editable layers.
 - Choose Lighter Color or Darker Color in all seven languages. Either mode requires project version 3, including on hidden layers. RC2 cannot open these projects.
 - Clip paint to the visible area of the layer beneath it. Keep clipping editable through Undo, Save, Load and offline recovery. **Clipped projects use version 3 and require a newer editor than RC2.**

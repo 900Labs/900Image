@@ -308,6 +308,28 @@ describe('PSD import admission', () => {
     expect(readPsdBlendMode(undefined)).toBe('normal');
   });
 
+  it('counts shared pattern bytes once alongside the base or the saved background', () => {
+    const pattern = {
+      name: 'Tile', id: 'rgba', x: 2, y: 1, bounds: { x: 0, y: 0, w: 2, h: 1 }, data: new Uint8Array(8),
+    };
+    const source = { ...rasterLayer(0), right: 2, bottom: 1 };
+    const doc = { width: 4, height: 1, patterns: [pattern] };
+    const original = LIMITS.maxDecodedDocumentBytes;
+    try {
+      Object.defineProperty(LIMITS, 'maxDecodedDocumentBytes', { value: 24 });
+      expect(() => validatePsdStructure({ ...doc, children: [source, source] })).not.toThrow();
+      expect(() => validatePsdStructure(doc)).not.toThrow();
+      Object.defineProperty(LIMITS, 'maxDecodedDocumentBytes', { value: 23 });
+      expect(() => validatePsdStructure({ ...doc, children: [source, source] })).toThrow(/decoded image memory/);
+      expect(() => validatePsdStructure(doc)).toThrow(/decoded image memory/);
+      expect(() => validatePsdStructure({
+        width: 4, height: 1, children: [{ patterns: [pattern], children: [source, source] }],
+      })).toThrow(/decoded image memory/);
+    } finally {
+      Object.defineProperty(LIMITS, 'maxDecodedDocumentBytes', { value: original });
+    }
+  });
+
   it('accepts decoded layer pixels at the document budget boundary', () => {
     const psd = {
       width: 4_000,

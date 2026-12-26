@@ -1,4 +1,4 @@
-import type { Layer } from 'ag-psd';
+import type { EffectSolidGradient, Layer, LayerEffectStroke } from 'ag-psd';
 import type { Rect } from '../types';
 import { LIMITS } from './limits';
 import { clamp, lerp } from './math';
@@ -19,6 +19,63 @@ interface RampStop {
 export interface PsdGradientPlan {
   opacity: number;
   draw(ctx: CanvasRenderingContext2D): void;
+}
+
+export interface PsdStrokeGradientPlan {
+  rampBytes: number;
+  /** Write straight RGBA at a document-space pixel without allocating. */
+  sample(x: number, y: number, target: Uint8ClampedArray, index: number): void;
+}
+
+/** The frame is the vector contour bounds expanded by the stroke radius. */
+export function planStrokeGradient(effect: LayerEffectStroke, frame: Rect): PsdStrokeGradientPlan | undefined {
+  const { gradient } = effect;
+  if (effect.fillType !== 'gradient' || effect.position !== 'outside' || effect.overprint ||
+      (effect.blendMode ?? 'normal') !== 'normal' || (effect.opacity ?? 1) !== 1 ||
+      gradient?.type !== 'solid' || (gradient.style ?? 'linear') !== 'linear' ||
+      (gradient.interpolationMethod ?? 'classic') !== 'classic' || gradient.align === false || gradient.dither ||
+      (gradient.offset?.x ?? 0) !== 0 || (gradient.offset?.y ?? 0) !== 0) return;
+  if (!fitsCanvas(frame.width, frame.height) || !isLayerOffset(frame.x) || !isLayerOffset(frame.y)) return;
+  const scale = gradient.scale ?? 1;
+  const angle = gradient.angle ?? 0;
+  const quarterTurn = angle / 90;
+  if (!Number.isSafeInteger(quarterTurn) || !Number.isFinite(scale) || scale <= 0 || scale > MAX_SCALE) return;
+  const smoothness = gradient.smoothness ?? 1;
+  if (smoothness !== 0 && smoothness !== 1) return;
+  if (gradient.opacityStops.length > MAX_STOPS || gradient.opacityStops.some(stop =>
+    stop.opacity !== 1 || !isValidStop(stop.location, stop.midpoint ?? 0.5))) return;
+  const stops = readColorStops(gradient);
+  if (!stops || stops.some(stop => stop.midpoint !== 0.5)) return;
+  stops.sort((a, b) => a.location - b.location);
+  const spacing = (stops.at(-1)!.location - stops[0].location) / Math.max(1, stops.length - 1);
+  // The classic cubic below uses equally spaced control points. Allow one
+  // representable PSD stop step for rounding the stored stop locations.
+  if (stops.length > 1 && (spacing < 1 / RAMP_STEPS || stops.some((stop, i) =>
+    i > 0 && (stop.location <= stops[i - 1].location ||
+      Math.abs(stop.location - stops[0].location - i * spacing) > 1 / RAMP_STEPS)))) return;
+
+  const ramp = new Uint8ClampedArray((RAMP_STEPS + 1) * 4);
+  writeRamp(ramp, stops, 0, 0, smoothness === 1);
+  const direction = ((quarterTurn % 4) + 4) % 4;
+  const horizontal = direction % 2 === 0;
+  const sign = (direction === 0 || direction === 3 ? 1 : -1) * (gradient.reverse ? -1 : 1);
+  const extent = horizontal ? frame.width : frame.height;
+  const center = (horizontal ? frame.x : frame.y) + extent / 2;
+  const span = extent * scale;
+  if (!Number.isFinite(span) || span < Number.EPSILON) return;
+  return {
+    rampBytes: ramp.byteLength,
+    sample(x, y, target, index) {
+      // Stroke gradients use the pixel coordinate in the expanded contour
+      // frame. Their midpoint is on the integer center of an even frame.
+      const t = 0.5 + sign * ((horizontal ? x : y) - center) / span;
+      const color = Math.round(clamp(t, 0, 1) * RAMP_STEPS) * 4;
+      target[index] = ramp[color];
+      target[index + 1] = ramp[color + 1];
+      target[index + 2] = ramp[color + 2];
+      target[index + 3] = 255;
+    },
+  };
 }
 
 // Render the gradient independently of layer effects opacity and source alpha.
@@ -43,15 +100,9 @@ export function planPsdGradient(
       !isLayerOffset(bounds.x) || !isLayerOffset(bounds.y)) return;
 
   const smoothness = gradient.smoothness ?? 1;
-  if (!isUnitInterval(smoothness) || gradient.colorStops.length === 0 || gradient.colorStops.length > MAX_STOPS ||
-      gradient.opacityStops.length > MAX_STOPS) return;
-  const colorStops: RampStop[] = [];
-  for (const { color, location, midpoint = 0.5 } of gradient.colorStops) {
-    if (!isValidStop(location, midpoint) || !('r' in color) || 'a' in color) return;
-    const values = [color.r, color.g, color.b];
-    if (values.some(value => !Number.isFinite(value) || value < 0 || value > 255)) return;
-    colorStops.push({ location, midpoint, values });
-  }
+  if (!isUnitInterval(smoothness) || gradient.opacityStops.length > MAX_STOPS) return;
+  const colorStops = readColorStops(gradient);
+  if (!colorStops) return;
   const opacityStops: RampStop[] = [];
   for (const { opacity, location, midpoint = 0.5 } of gradient.opacityStops) {
     if (!isValidStop(location, midpoint) || !isUnitInterval(opacity)) return;
@@ -113,6 +164,18 @@ function isUnitInterval(value: number): boolean {
   return Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
+function readColorStops(gradient: EffectSolidGradient): RampStop[] | undefined {
+  if (gradient.colorStops.length === 0 || gradient.colorStops.length > MAX_STOPS) return;
+  const stops: RampStop[] = [];
+  for (const { color, location, midpoint = 0.5 } of gradient.colorStops) {
+    if (!isValidStop(location, midpoint) || !('r' in color) || 'a' in color) return;
+    const values = [color.r, color.g, color.b];
+    if (values.some(value => !Number.isFinite(value) || value < 0 || value > 255)) return;
+    stops.push({ location, midpoint, values });
+  }
+  return stops;
+}
+
 function isValidStop(location: number, midpoint: number): boolean {
   return isUnitInterval(location) && Number.isFinite(midpoint) && midpoint > 0 && midpoint < 1;
 }
@@ -126,7 +189,7 @@ function isLayerOffset(value: number): boolean {
   return Number.isInteger(value) && value >= -(2 ** 31) && value < 2 ** 31;
 }
 
-function writeRamp(ramp: Uint8ClampedArray, stops: RampStop[], channel: number, smoothness: number): void {
+function writeRamp(ramp: Uint8ClampedArray, stops: RampStop[], channel: number, smoothness: number, cubic = false): void {
   stops.sort((a, b) => a.location - b.location);
   let next = 0;
   for (let sample = 0; sample <= RAMP_STEPS; sample++) {
@@ -144,7 +207,19 @@ function writeRamp(ramp: Uint8ClampedArray, stops: RampStop[], channel: number, 
     const eased = lerp(t, t * t * (3 - 2 * t), smoothness / 2);
     const index = sample * 4 + channel;
     for (let component = 0; component < left.values.length; component++) {
-      ramp[index + component] = Math.round(lerp(left.values[component], right.values[component], eased));
+      const a = left.values[component];
+      const b = right.values[component];
+      if (cubic && left !== right) {
+        const previous = stops[Math.max(0, next - 2)].values[component];
+        const following = stops[Math.min(stops.length - 1, next + 1)].values[component];
+        // Catmull-Rom interpolation with duplicated endpoint colors.
+        const slopeA = (b - previous) / 2;
+        const slopeB = (following - a) / 2;
+        ramp[index + component] = Math.round(a + t * (slopeA + t *
+          (3 * (b - a) - 2 * slopeA - slopeB + t * (2 * (a - b) + slopeA + slopeB))));
+      } else {
+        ramp[index + component] = Math.round(lerp(a, b, eased));
+      }
     }
   }
 }

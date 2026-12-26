@@ -1,6 +1,8 @@
-import type { Color, Layer as PsdLayer, LayerEffectShadow, LayerEffectStroke, UnitsValue } from 'ag-psd';
+import type { Color, Layer as PsdLayer, LayerEffectShadow, LayerEffectStroke, PixelData, Psd, UnitsValue } from 'ag-psd';
 import { BLEND_MODES, type BlendMode, type Layer, type Rect } from '../types';
 import { LIMITS } from './limits';
+import { planStrokeGradient, type PsdStrokeGradientPlan } from './psd-gradient';
+import { matchesStrokePattern, planStrokePattern, type PsdStrokePatternPlan } from './psd-pattern';
 import { planPsdVector, type PsdVectorPlan } from './psd-vector';
 
 const STRIP_PIXELS = 65_536;
@@ -14,6 +16,9 @@ export interface PsdEffectPlan extends Rect {
   blendMode: BlendMode;
   /** Less expensive outside stroke if this enhanced style set cannot fit. */
   fallback?: PsdEffectPlan;
+  /** Optional stroke paints are admitted after the original styles. */
+  sampledStroke?: { rampBytes: number; gradient?: PsdStrokeGradientPlan; patternFrame?: Rect;
+    verify?(reference: PixelData): boolean };
   /** Paint extends inside the base edge and sits above the base. */
   above?: true;
   /** Color changes within the base coverage without adding coverage of its own. */
@@ -113,7 +118,7 @@ export function hasDefaultBlendRanges(ranges: PsdLayer['blendingRanges']): boole
 }
 
 export function planPsdEffects(
-  source: PsdLayer, bounds: Rect, globalAngle?: number, documentBounds?: Pick<Rect, 'width' | 'height'>,
+  source: PsdLayer, bounds: Rect, globalAngle?: number, documentBounds?: Pick<Psd, 'width' | 'height' | 'patterns'>,
   layerOpacity = source.opacity ?? 1,
 ): PsdEffectPlan[] {
   const styles = source.effects;
@@ -151,9 +156,11 @@ export function planPsdEffects(
       !source.knockout && hasDefaultBlendRanges(source.blendingRanges);
     const contour = above || vectorOutset ? planStrokeContour(source, bounds, documentBounds) : undefined;
     const clipToBase = effect.position === 'inside' && canClipInside && !contour;
-    const plan = planStroke(effect, bounds, scale, contour, clipToBase ? 'source' : undefined);
+    const sampler = vectorOutset && contour && scale === 1 && effect.fillType !== 'color'
+      ? planStrokeFill(effect, contour, source, documentBounds?.patterns) : undefined;
+    const plan = planStroke(effect, bounds, scale, contour, clipToBase ? 'source' : undefined, sampler);
     if (!plan) continue;
-    if (vectorOutset && contour) plan.fallback = planStroke(effect, bounds, scale);
+    if (vectorOutset && contour && !sampler) plan.fallback = planStroke(effect, bounds, scale);
     strokePlans.push(plan);
     if (plan.position !== 'inside' && (!widestStroke || plan.radius > widestStroke.radius ||
         (plan.radius === widestStroke.radius && plan.above && !widestStroke.above))) {
@@ -186,6 +193,45 @@ function onlyStrokes(effects: NonNullable<PsdLayer['effects']>, count = 1): bool
   const { stroke, disabled: _disabled, scale: _scale, ...otherStyles } = effects;
   return stroke?.filter(mayPaintStyle).length === count && !Object.values(otherStyles).some(style =>
     Array.isArray(style) ? style.some(mayPaintStyle) : mayPaintStyle(style));
+}
+
+// Inspect the authored tree, including styles the importer might omit.
+// A nearby effect needs separate color evidence if its bounds overlap.
+export function isolatedStrokeFrame(
+  layers: PsdLayer[], source: PsdLayer, frame: Rect,
+  distinctBehind?: (layer: PsdLayer) => boolean,
+): boolean {
+  for (const layer of layers) {
+    if (layer.hidden || layer.opacity === 0) continue;
+    if (layer.adjustment || layer.clipping || layer.knockout) return false;
+    const styles = layer.effects?.disabled ? undefined : layer.effects;
+    if (layer.children?.length) {
+      if (styles || layer.mask || layer.realMask || layer.vectorMask || (layer.opacity ?? 1) !== 1 ||
+          (layer.fillOpacity ?? 1) !== 1 || !['normal', 'pass through'].includes(layer.blendMode ?? 'normal') ||
+          !isolatedStrokeFrame(layer.children, source, frame, distinctBehind)) return false;
+      continue;
+    }
+    if (layer === source) continue;
+    let padding = 0;
+    if (styles) {
+      if ((styles.stroke?.length ?? 0) > MAX_STYLES || !onlyStrokes(styles)) return false;
+      const stroke = styles.stroke?.find(mayPaintStyle);
+      if (!stroke?.size) return false;
+      padding = Math.ceil(pixels(stroke.size, styles.scale ?? 1));
+      if (!Number.isFinite(padding)) return false;
+    }
+    if (layer.vectorStroke?.strokeEnabled) {
+      const width = pixels(layer.vectorStroke.lineWidth, 1);
+      if (!Number.isFinite(width)) return false;
+      padding += Math.ceil(width);
+    }
+    const { left = 0, top = 0, right = 0, bottom = 0 } = layer;
+    const touches = (pad: number) => left - pad < frame.x + frame.width && right + pad > frame.x &&
+      top - pad < frame.y + frame.height && bottom + pad > frame.y;
+    if (right <= left || bottom <= top || touches(0)) return false;
+    if (touches(padding) && !distinctBehind?.(layer)) return false;
+  }
+  return !source.hidden && (source.opacity ?? 1) === 1;
 }
 
 function planStrokeContour(
@@ -423,20 +469,39 @@ function samplePixel(alpha: Uint8Array, width: number, height: number, x: number
   return x < 0 || x >= width || y < 0 || y >= height ? outside : alpha[y * width + x];
 }
 
+type StrokeSampler = PsdStrokeGradientPlan | PsdStrokePatternPlan;
+
+function planStrokeFill(
+  effect: LayerEffectStroke, contour: PsdVectorPlan, source: PsdLayer, patterns: Psd['patterns'],
+): StrokeSampler | undefined {
+  const radius = pixels(effect.size, 1);
+  if (!Number.isInteger(radius) || radius < 1) return;
+  if (effect.fillType === 'gradient') {
+    return planStrokeGradient(effect, {
+      x: contour.x - radius, y: contour.y - radius,
+      width: contour.width + 2 * radius, height: contour.height + 2 * radius,
+    });
+  }
+  if (effect.fillType === 'pattern' && contour.rectangle) {
+    return planStrokePattern(effect, contour, patterns, source.referencePoint);
+  }
+}
+
 function planStroke(
   effect: LayerEffectStroke, source: Rect, scale: number, contour?: PsdVectorPlan, clip?: StrokePlan['clip'],
+  sampler?: StrokeSampler,
 ): StrokePlan | undefined {
   const { position } = effect;
   if ((position !== 'inside' && position !== 'center' && position !== 'outside') ||
-      effect.fillType !== 'color' || effect.overprint) return;
+      (effect.fillType !== 'color' && !sampler) || effect.overprint) return;
   const centered = position === 'center';
   const inside = position === 'inside';
   const size = pixels(effect.size, scale);
   const radius = centered ? size / 2 : Math.round(size);
   if (!Number.isFinite(radius) || radius <= 0) return;
   const padding = Math.ceil(radius);
-  const paint = readPaint(effect, 'normal');
-  if (!paint) return;
+  const paint = sampler ? undefined : readPaint(effect, 'normal');
+  if (!paint && !sampler) return;
   const field = {
     x: source.x - padding, y: source.y - padding,
     width: source.width + padding * 2, height: source.height + padding * 2,
@@ -463,19 +528,19 @@ function planStroke(
     ...(position !== 'outside' ? { above: true as const } : {}),
     ...(clip ? { clipToBase: true as const } : {}),
     suffix: ' / Stroke',
-    opacity: paint.opacity,
-    blendMode: paint.blendMode,
+    opacity: paint?.opacity ?? 1,
+    blendMode: paint?.blendMode ?? 'normal',
     transientBytes: strokeAlphaBytes(field) + (centered ? area : 0) + 4 * contourArea + rasterOutset + 2 * STRIP_PIXELS * 4,
-    workPixels: diskPixels * passes + (position === 'outside' ? 2 : 3) * area + 2 * contourArea + rasterOutset,
+    workPixels: diskPixels * passes + (position === 'outside' ? 2 : 3) * area + 2 * contourArea + rasterOutset + (sampler ? area : 0),
     spreadWorkPixels: diskPixels + 2 * area,
     draw(ctx, base) {
       const alpha = readStrokeAlpha(base, plan, contour);
-      if (inside) {
+      if (inside && paint) {
         drawInsideStroke(ctx, alpha, plan, paint.rgb, !contour && !clip && base.opacity > 0);
         return;
       }
       const expanded = spreadStroke(alpha, plan);
-      if (centered) {
+      if (centered && paint) {
         // The contour band spans dilated coverage minus eroded coverage.
         const inverse = erodeStroke(alpha, plan);
         writeEffect(ctx, plan.width, plan.height, paint.rgb, (_x, _y, index) => expanded[index] + inverse[index] - 255);
@@ -484,7 +549,10 @@ function planStroke(
       // The vector silhouette defines the stroke band. The actual, possibly
       // fading raster paint above it determines how much of the band shows.
       const raster = contour ? readStrokeAlpha(base, plan) : alpha;
-      writeEffect(ctx, plan.width, plan.height, paint.rgb, (_x, _y, index) => {
+      const color: EffectColor = sampler
+        ? (x, y, data, offset) => sampler.sample(plan.x + x, plan.y + y, data, offset)
+        : paint!.rgb;
+      writeEffect(ctx, plan.width, plan.height, color, (_x, _y, index) => {
         const baseAlpha = raster[index];
         // The source is composited above the stroke. Fill the missing share
         // of coverage under partial edge pixels without dimming the stroke twice.
@@ -494,6 +562,14 @@ function planStroke(
       });
     },
   };
+  if (sampler && contour) {
+    plan.sampledStroke = 'rampBytes' in sampler ? { rampBytes: sampler.rampBytes, gradient: sampler } : {
+      rampBytes: 0,
+      patternFrame: { x: contour.x - radius, y: contour.y - radius,
+        width: contour.width + 2 * radius, height: contour.height + 2 * radius },
+      verify: reference => matchesStrokePattern(sampler, contour, radius, reference),
+    };
+  }
   return plan;
 }
 
@@ -651,8 +727,10 @@ function readAlpha(
   }
 }
 
+type EffectColor = [number, number, number] | PsdStrokeGradientPlan['sample'];
+
 function writeEffect(
-  ctx: CanvasRenderingContext2D, width: number, height: number, [r, g, b]: [number, number, number],
+  ctx: CanvasRenderingContext2D, width: number, height: number, color: EffectColor,
   alphaAtPixel: (x: number, y: number, index: number) => number,
 ): void {
   const stripHeight = Math.min(height, Math.floor(STRIP_PIXELS / width));
@@ -662,10 +740,17 @@ function writeEffect(
     let write = 0;
     for (let y = top; y < top + rows; y++) {
       for (let x = 0; x < width; x++) {
-        strip.data[write++] = r;
-        strip.data[write++] = g;
-        strip.data[write++] = b;
-        strip.data[write++] = alphaAtPixel(x, y, y * width + x);
+        const alpha = alphaAtPixel(x, y, y * width + x);
+        if (typeof color === 'function') {
+          color(x, y, strip.data, write);
+          strip.data[write + 3] = alpha * strip.data[write + 3] / 255;
+        } else {
+          strip.data[write] = color[0];
+          strip.data[write + 1] = color[1];
+          strip.data[write + 2] = color[2];
+          strip.data[write + 3] = alpha;
+        }
+        write += 4;
       }
     }
     ctx.putImageData(strip, 0, top, 0, 0, width, rows);

@@ -110,6 +110,20 @@ Both files preserved layers, masks, the active layer and rendered pixels after S
 
 A separate generated test puts overlapping red and green paint in half-opacity Normal and Pass Through groups. It checks soft, white and black mask pixels over transparency and opaque blue. At half mask coverage, the expected combined alpha is 64 of 255. The browser check requires exact stored masks and reload, allows one level for partial alpha and allows up to two premultiplied color levels at that overlap. Original paint stays editable. The masks reflect the overlap at import time.
 
+### Gradient and pattern outlines
+
+On 26 December 2026 we repeated the [18-file comparison](#translucent-strokes-group-opacity-and-overlapping-hue-ranges) against `58c2ae0d2eb1`. Only `stroke-effects.psd` changed. It now opens with 32 layers instead of 30. The two additional **/ Stroke** layers contain the gradient and pattern outlines around fading rectangles. Both browsers matched the saved image exactly at all 746 pixels that had been fully transparent instead of fully opaque.
+
+| Measurement for `stroke-effects.psd` | Chromium before | Chromium after | WebKit before | WebKit after |
+|---|---:|---:|---:|---:|
+| Pixels with different alpha | 4,427 | 3,679 | 4,405 | 3,657 |
+| Pixels off by more than two levels in alpha or RGB over white | 3,586 | 2,826 | 3,557 | 2,797 |
+| Largest difference in any channel | 255 | 248 | 255 | 248 |
+
+The maximum channel error per pixel fell at 782 pixels and rose at none in either browser. All 352 straight side pixels on each new outline matched exactly. Corners, raster edges and complex shapes can still differ. The other 17 files matched their previous imports in both browsers.
+
+The generated browser checks verify the original paint, separate editable outlines and Save and Load. They also require the importer to skip a pattern when one saved side pixel is stale or another layer supplies the same colors. The file reader can omit pattern scale and transparency, so these checks cover a limited set of embedded tiles.
+
 ### Editing and reopening all 31 files
 
 We repeated both save and reload steps in Chromium and WebKit with 17 more files. These were the six complete adjustment stacks, the centered and inside stroke size tests, `stroke-effects.psd`, `double-stroke-effects.psd`, all five nested compositions and the two isolated groups.

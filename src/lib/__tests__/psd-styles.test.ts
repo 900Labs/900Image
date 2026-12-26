@@ -267,6 +267,25 @@ describe('PSD style admission and placement', () => {
     expect(layers[2].clipped).toBe(true);
   });
 
+  it('gives a later original stroke the last slot before an optional gradient fill', async () => {
+    const card = styled();
+    delete card.effects!.dropShadow;
+    const [outline] = effects.planPsdEffects(card, { x: 0, y: 0, width: 2, height: 1 });
+    const planner = vi.spyOn(effects, 'planPsdEffects').mockReturnValueOnce([
+      { ...outline, sampledStroke: { rampBytes: 16_388 } },
+    ]);
+    try {
+      const { layers } = await load([
+        { ...card, name: 'First' }, ...Array.from({ length: LIMITS.maxLayers - 3 }, base), card,
+      ]);
+      expect(layers).toHaveLength(LIMITS.maxLayers);
+      expect(layers[0].name).toBe('First');
+      expect(layers.slice(-2).map(layer => layer.name)).toEqual(['Card / Stroke', 'Card']);
+    } finally {
+      planner.mockRestore();
+    }
+  });
+
   it('keeps the existing outside stroke when a reduced-opacity pair needs one layer too many', async () => {
     const outside = styled().effects!.stroke![0];
     const card: PsdLayer = {
