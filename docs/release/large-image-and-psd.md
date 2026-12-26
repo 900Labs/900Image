@@ -83,41 +83,37 @@ For small PSD fixtures, the advanced cases start in a fresh browser profile. Use
 
 ## Mask reconstruction after Save
 
-**26 December 2026.** The updated build (worker `69337f175599`) stages one large mask before reading the current document or allocating new paint. This changes when the editor needs memory. A 4000 × 4000 RGBA mask still requires 64,000,000 bytes, and now overlaps the outgoing reads. Any additional masks wait until their layers are restored. The manual Save writer and the 80 MiB project limit are unchanged.
+**26 December 2026.** The selected build (worker `9410b8b8135f`) stages one large mask before reading the current document or allocating new paint. This changes when the editor needs memory. A 4000 × 4000 RGBA mask still requires 64,000,000 bytes, and now overlaps the outgoing reads. Any additional masks wait until their layers are restored. The manual Save writer and the 80 MiB project limit are unchanged.
 
 **Recovery from a failed Redo.** Run the `--retry-redo` check above with `--noise-rgb` and again with `--wide-rgb`. On each 2048 × 2048 project we refused the first mask allocation, interrupted a paint upload on the next attempt, then simulated a mask context reporting loss after upload. The first failure made no outgoing pixel reads and allocated no new paint. The other failures released both temporary canvases. We verified a new alert, both history controls and a matching download each time. The fourth Redo succeeded without reloading. All eight downloads per session matched. The test injects the reported loss and does not reproduce an actual GPU failure.
 
-**Temporary pixels.** A separate desktop Chromium probe tracked fresh buffers returned by `getImageData` during project Undo and Redo. We used the 4000 × 4000 fixture with constant blue and late transparency, one direct click, the older database and a viewport draw at every step. We counted a transfer only after the input buffer detached. The comparison build was `ec7b3a1e` (worker `0654eb112c37`).
+**Process termination remains open.** We compared two builds with the same mask order and context checks. The experiment at `9a029d57` (worker `69337f175599`) detached more temporary paint and mask buffers during navigation. The selected build keeps the transfer policy of `ec7b3a1e` (worker `0654eb112c37`). Only project Undo can shrink fresh mask buffers in place. Both builds still release unused compact paint after a successful switch.
 
-| Fresh input buffers detached | Earlier Undo | Updated Undo | Earlier Redo | Updated Redo |
-| --- | ---: | ---: | ---: | ---: |
-| Opaque paint | 0 | 124 | 0 | 124 |
-| Mask | 125 | 125 | 0 | 125 |
-| Total input bytes | 64,000,000 | 127,488,000 | 0 | 127,488,000 |
+Each run used a fresh offline Chromium container with 1536 MiB, two CPUs and no swap. We used the older database and three distinct 4000 × 4000 projects with constant blue and late transparency. A pass required a viewport draw and matching download after each Restore, Undo and Redo, plus zero kernel kills. Each cell lists three attempts in order.
 
-Each updated action retained 2,000,000 bytes of packed mask data from those transfers. The editor kept the final 512,000-byte paint strip in RGBA, including its partially transparent pixel. The new history entry also owns separate compact paint. The counts measure which buffers the editor relinquishes. The browser may keep their memory allocated. We also ran with transfer missing and with every attempt rejected. All 20 downloads across the four sessions matched.
-
-**Process termination remains open.** We repeated the 4000 × 4000 workload in fresh, offline Chromium containers with 1536 MiB, two CPUs and no swap. Each session restored three masked projects and saved after each Restore, Undo and Redo. The table records the first two sessions of each kind. A passing run required five matching downloads and zero kernel kills.
-
-| Recovery action | First run | Second run |
+| Recovery action | Extra transfers | Selected build |
 | --- | --- | --- |
-| One immediate click, sampled | Passed | Passed |
-| Five immediate clicks, sampled | Killed during Redo at a sampled 1489 MiB | Passed |
-| One immediate click, sampling off | Killed during the final Save after Redo | Passed |
+| One immediate click, sampled | Pass, pass, pass | Pass, pass, pass |
+| Five immediate clicks, sampled | Redo crash, pass, Redo crash | Pass, Redo crash, pass |
+| One immediate click, sampling off | Final Save crash, pass, Redo crash | Pass, pass, pass |
 
-Both failed runs had already verified four downloads. Three of the four passing sessions reached the total container limit. The earlier build also lost the first sampled burst during Undo. Those results do not establish a lower crash rate. The editor can handle reported canvas failures only while the browser process is running.
+The sampled bursts failed at 1489 and 1513 MiB with extra transfers and 1517 MiB on the selected build. Each failure followed four verified downloads. Seven of the eight passing sessions on the selected build reached the total container limit. Among the three sampled single clicks, the median peak from Save after Undo through Redo fell from 1489 MiB with extra transfers to 1201 MiB on the selected build. The earlier build also lost a sampled burst during Undo. These small sets cannot establish a crash rate. The editor can handle reported canvas failures only while the browser process is running.
 
-**Full-range RGB.** Three sessions per build used `--wide-rgb` and `--direct` at 2048 MiB with the same older database and late transparency. All 30 downloads matched. The medians below are sampled anonymous memory for the whole container, in MiB. The browser, renderer and test runner all contribute.
+**Full-range RGB.** Three sessions per build used `--wide-rgb` and `--direct` at 2048 MiB with the same older database and late transparency. All 45 downloads matched. Values are median sampled anonymous memory in MiB across the whole container, including the browser, renderer and test runner.
 
-| Phase | Earlier build | Updated build |
-| --- | ---: | ---: |
-| Save after Undo | 1218 | 1321 |
-| Verify that download | 1212 | 1260 |
-| Redo | 1489 | 1537 |
-| Save after Redo | 965 | 1188 |
-| Highest sample per session from Save after Undo through Redo | 1489 | 1537 |
+| Phase | Before this sprint | Extra transfers | Selected build |
+| --- | ---: | ---: | ---: |
+| Save after Undo | 1218 | 1321 | 1231 |
+| Verify that download | 1212 | 1260 | 1218 |
+| Redo | 1489 | 1537 | 1496 |
+| Save after Redo | 965 | 1188 | 971 |
+| Highest sample per session from Save after Undo through Redo | 1489 | 1537 | 1496 |
 
-The individual interval peaks were 1489, 1209 and 1492 MiB before and 1432, 1537 and 1549 MiB after. The higher median means this build has **not** demonstrated lower overall memory use for those projects. Keep the low-memory issue open.
+The individual interval peaks were 1489, 1209 and 1492 MiB before this sprint, 1432, 1537 and 1549 MiB with extra transfers, and 1496, 1204 and 1547 MiB on the selected build. Removing the extra transfers lowered the median by 41 MiB in this comparison. The selected build still measured 7 MiB above the original median.
+
+**Why we dropped the extra transfers.** A separate desktop probe counted 249 fresh buffers totalling 127,488,000 input bytes detached on Redo with extra transfers. It kept the 2,000,000 bytes of packed mask data, the final 512,000-byte RGBA strip and independent compact paint. All 20 downloads matched across the earlier build, the experiment and two controls with transfer unavailable or rejected. Detachment alone did not predict lower process memory.
+
+**Where the peak moved.** In separate 2048 MiB burst diagnostics on the original fixture, the earlier build went from 951 MiB before Redo to 1222 MiB during the final mask write. With extra transfers, the early mask write took the sample from 1250 to 1313 MiB. Paint reconstruction then took it to 1527 MiB. The total increase was similar. One instrumented immediate run with extra transfers started Redo at 1830 MiB and crashed at 2024 MiB. Its repeat started at 964 MiB and passed at 1241 MiB. Immediate controls passed at 1211 MiB before the sprint and 1212 MiB on the selected build. Check memory retained from the third Restore and Save before attributing the peak to mask reconstruction.
 
 ## Redo memory and Undo speed
 

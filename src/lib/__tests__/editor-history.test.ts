@@ -924,7 +924,7 @@ describe('large project replacement history', () => {
     expect(restored.every((value, i) => value === expected[i])).toBe(true);
   });
 
-  it.for(['native', 'absent', 'throwing', 'late hidden RGB'] as const)('preserves project Undo and Redo with readback transfer %s', async (mode, task) => {
+  it.for(['native', 'absent', 'throwing', 'late hidden RGB'] as const)('preserves project Undo and Redo with mask transfer %s', async (mode, task) => {
     const descriptor = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'transferToFixedLength');
     const native = descriptor?.value as ArrayBuffer['transferToFixedLength'] | undefined;
     const fallsBackToRgba = mode === 'late hidden RGB';
@@ -941,7 +941,6 @@ describe('large project replacement history', () => {
     const currentPaint = currentLayer.ctx.getImageData(0, 0, width, height).data;
     // The first strip matches the raw history candidate; the second differs while opaque.
     currentPaint[2 * width * 4] = 211;
-    currentPaint.set([67, 8, 17, 0], 4 * width * 4);
     const currentMask = new Uint8ClampedArray(width * height * 4);
     for (const [index, alpha] of [[0, 255], [7, 255], [8, 255], [17, 255], [19, 31], [20, 255], [22, 128], [37, 255], [44, 255]]) {
       currentMask.set([255, 255, 255, alpha], index * 4);
@@ -951,27 +950,22 @@ describe('large project replacement history', () => {
     const finalMask = aliasedMask.subarray(4, -4);
     finalMask.set(currentMask.subarray(4 * width * 4));
     const originalAlias = aliasedMask.slice();
-    const paintReadbacks = new Set<ArrayBufferLike>();
-    const maskReadbacks = new Set<ArrayBufferLike>();
-    function mockReadback(
-      ctx: CanvasRenderingContext2D, pixels: ImageData['data'], readbacks: Set<ArrayBufferLike>, final?: ImageData['data'],
-    ) {
+    function mockReadback(ctx: CanvasRenderingContext2D, pixels: ImageData['data'], final?: ImageData['data']) {
       ctx.getImageData = (_x, y, w, h) => {
         const bytes = y === 4 && final ? final : pixels.slice(y * w * 4, (y + h) * w * 4);
-        readbacks.add(bytes.buffer);
         const image = new ImageData(bytes, w, h);
         Object.defineProperty(image, 'colorSpace', { value: 'srgb' });
         return image;
       };
     }
-    mockReadback(currentLayer.ctx, currentPaint, paintReadbacks);
-    mockReadback(currentLayer.maskCtx!, currentMask, maskReadbacks, finalMask);
+    mockReadback(currentLayer.ctx, currentPaint);
+    mockReadback(currentLayer.maskCtx!, currentMask, finalMask);
     loadFixtures([a, b]);
     await editor.restoreAutosave(project);
     // Ordinary edits save raw paint. A project switch then reuses that immutable plane.
     editor.setLayerOpacity(previousLayer.id, 0.75);
     // Force a real mask comparison miss on Redo while keeping the raw paint candidate.
-    mockReadback(previousLayer.maskCtx!, previousMask, maskReadbacks);
+    mockReadback(previousLayer.maskCtx!, previousMask);
     const original = getHistory().history.at(-1)!.layers[0].data;
     if (!('data' in original)) throw new Error('ordinary edit did not save raw paint');
     expect(original.data).toEqual(previousPaint);
@@ -985,14 +979,6 @@ describe('large project replacement history', () => {
     Object.defineProperty(ArrayBuffer.prototype, 'transferToFixedLength', {
       configurable: true, writable: true, value: mode === 'absent' ? undefined : transfer,
     });
-    function expectUndoReadbacks() {
-      expect(transfer.mock.calls.map(([length]) => length)).toEqual(mode === 'absent' ? [] : [0, 3, 18]);
-      if (mode === 'absent') return;
-      const [paint, ...masks] = transfer.mock.contexts;
-      expect(paintReadbacks.has(paint)).toBe(true);
-      for (const mask of masks) expect(maskReadbacks.has(mask)).toBe(true);
-      expect(transfer.mock.contexts).not.toContain(aliasedMask.buffer);
-    }
     try {
       const state = replacementState();
       const live = editor.activeLayer;
@@ -1003,8 +989,6 @@ describe('large project replacement history', () => {
       expect(replacementState()).toEqual(state);
       expect(editor.activeLayer).toBe(live);
       expect(editor.activeLayer!.maskCtx!.getImageData(0, 0, width, height).data).toEqual(currentMask);
-      expectUndoReadbacks();
-      expect(transfer.mock.contexts).not.toContain(original.data.buffer);
       allocation.mockRestore();
       transfer.mockClear();
 
@@ -1022,8 +1006,7 @@ describe('large project replacement history', () => {
       expect(saved.data.strips.map(strip => ArrayBuffer.isView(strip) ? strip.byteLength : 0)).toEqual([54, 54, 36]);
       expect(saved.data.strips[0]).toBeInstanceOf(Uint8Array);
       expect((saved.data.strips[0] as Uint8Array).buffer).not.toBe(original.data.buffer);
-      const retainedRgba = saved.data.strips[2];
-      if (!(retainedRgba instanceof Uint8ClampedArray)) throw new Error('expected retained RGBA for translucent paint');
+      expect(saved.data.strips[2]).toBeInstanceOf(Uint8ClampedArray);
       if (fallsBackToRgba) {
         expect(saved.maskData.data).toEqual(currentMask);
       } else {
@@ -1034,8 +1017,7 @@ describe('large project replacement history', () => {
         ]);
         expect(mask.alpha[2].bytes.buffer).not.toBe(aliasedMask.buffer);
       }
-      expectUndoReadbacks();
-      expect(transfer.mock.contexts).not.toContain(retainedRgba.buffer);
+      expect(transfer.mock.calls.map(([length]) => length)).toEqual(mode === 'absent' ? [] : [3, 18]);
       transfer.mockClear();
 
       const beforeRedo = replacementState();
@@ -1048,16 +1030,15 @@ describe('large project replacement history', () => {
       expect(replacementState()).toEqual(beforeRedo);
       expect(consumed.map(view => view.slice())).toEqual(originalBytes);
       expect(editor.activeLayer!.maskCtx!.getImageData(0, 0, width, height).data).toEqual(previousMask);
-      expect(transfer.mock.calls.map(([length]) => length)).toEqual(mode === 'absent' ? [] : [18, 3, 9]);
-      for (const view of consumed) expect(transfer.mock.contexts).not.toContain(view.buffer);
+      expect(transfer).not.toHaveBeenCalled();
       failRedo.mockRestore();
       transfer.mockClear();
 
       editor.redo();
-      expect(transfer.mock.calls.map(([length]) => length)).toEqual(mode === 'absent' ? [] : [18, 3, 9, 0, 0]);
+      expect(transfer.mock.calls.map(([length]) => length)).toEqual(mode === 'absent' ? [] : [0, 0]);
       if (mode === 'absent' || mode === 'throwing') expect(consumed.map(view => view.slice())).toEqual(originalBytes);
       else expect(consumed.map(view => view.byteLength)).toEqual([0, 0]);
-      expect(retainedRgba).toEqual(currentPaint.slice(4 * width * 4));
+      expect(saved.data.strips[2]).toEqual(currentPaint.slice(4 * width * 4));
       expect(editor.activeLayer?.name).toBe('Current');
       expect(editor.activeLayer?.opacity).toBe(0.4);
       expect(editor.activeLayer!.ctx.getImageData(0, 0, width, height).data).toEqual(currentPaint);
@@ -1126,28 +1107,13 @@ describe('large project replacement history', () => {
       const retainedBytes = retained.map(view => view.slice());
       const spentBytes = spent.map(view => view.slice());
       expect(spent.map(view => view.byteLength)).toEqual([5, 18, 54]);
-      const livePaint = editor.activeLayer!.ctx;
-      const readPaint = livePaint.getImageData.bind(livePaint);
-      const aliasedPaint = new Uint8ClampedArray(2 * width * 4 + 8).fill(91);
-      const pixels = aliasedPaint.subarray(4, -4);
-      pixels.set(pixelsC.subarray(6 * width * 4, 8 * width * 4));
-      const originalAlias = aliasedPaint.slice();
-      vi.spyOn(livePaint, 'getImageData').mockImplementation((x, y, w, h) => {
-        if (y !== 6 || w !== width || h !== 2) return readPaint(x, y, w, h);
-        const image = new ImageData(pixels, w, h);
-        Object.defineProperty(image, 'colorSpace', { value: 'srgb' });
-        return image;
-      });
       const state = replacementState();
       const allocation = vi.spyOn(canvasLayers, 'createLayer').mockImplementationOnce(() => {
         throw new Error('test target allocation failure');
       });
       transfer.mockClear();
       expectHistoryFailure(() => editor.undo());
-      expect(transfer.mock.contexts).toHaveLength(mode === 'absent' ? 0 : 2);
-      for (const view of [...retained, ...spent]) expect(transfer.mock.contexts).not.toContain(view.buffer);
-      expect(transfer.mock.contexts).not.toContain(aliasedPaint.buffer);
-      expect(aliasedPaint).toEqual(originalAlias);
+      expect(transfer).not.toHaveBeenCalled();
       expect(replacementState()).toEqual(state);
       expect(spent.map(view => view.slice())).toEqual(spentBytes);
       allocation.mockRestore();
@@ -1158,9 +1124,7 @@ describe('large project replacement history', () => {
       expect(editor.activeLayer!.ctx.getImageData(0, 0, width, height).data).toEqual(pixelsB);
       expect(retained.map(view => view.slice())).toEqual(retainedBytes);
       const attempted = transfer.mock.contexts;
-      expect(attempted).toHaveLength(mode === 'absent' ? 0 : spent.length + 2);
-      expect(attempted).not.toContain(aliasedPaint.buffer);
-      expect(aliasedPaint).toEqual(originalAlias);
+      expect(attempted).toHaveLength(mode === 'absent' ? 0 : spent.length);
       for (const view of retained) expect(attempted).not.toContain(view.buffer);
       for (const view of spent) expect(attempted.some(buffer => buffer === view.buffer)).toBe(mode !== 'absent');
       if (mode === 'native') expect(spent.map(view => view.byteLength)).toEqual([0, 0, 0]);
@@ -1180,13 +1144,12 @@ describe('large project replacement history', () => {
       expectHistoryFailure(() => editor.redo());
       expect(replacementState()).toEqual(beforeRedo);
       expect(redoViews.map(view => view.slice())).toEqual(redoBytes);
-      expect(transfer.mock.contexts).toHaveLength(mode === 'absent' ? 0 : 3);
-      for (const view of redoViews) expect(transfer.mock.contexts).not.toContain(view.buffer);
+      expect(transfer).not.toHaveBeenCalled();
       failRedo.mockRestore();
       transfer.mockClear();
       editor.redo();
       const released = newRedo.strips.slice(1, 4).flatMap(arrays);
-      expect(transfer.mock.contexts).toHaveLength(mode === 'absent' ? 0 : released.length + 3);
+      expect(transfer.mock.contexts).toHaveLength(mode === 'absent' ? 0 : released.length);
       expect(retained.map(view => view.slice())).toEqual(retainedBytes);
       for (const [i, view] of redoViews.entries()) {
         if (mode === 'native' && released.includes(view)) expect(view.byteLength).toBe(0);
@@ -1400,6 +1363,40 @@ describe('large project replacement history', () => {
     expect(editor.activeLayer).toBe(live);
     expect(replacementState()).toEqual(state);
     ctx.isContextLost = () => false;
+    editor.undo();
+    expect(editor.activeLayer?.id).toBe('previous');
+    editor.redo();
+    expect(editor.activeLayer?.id).toBe('current');
+  });
+
+  it.each(['paint', 'mask'] as const)('discards a rebuilt layer on reported %s context loss', async plane => {
+    countSmallFixturesAsLarge();
+    const previous = fixture('Previous', { id: 'previous', maskPixel: 20 });
+    const current = fixture('Current', { id: 'current', maskPixel: 40 });
+    loadFixtures([previous, current]);
+    await editor.restoreAutosave(project);
+    await editor.restoreAutosave(project);
+    const live = editor.layers;
+    const state = replacementState();
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    const lost = vi.fn(() => true);
+    const contexts = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+      this: HTMLCanvasElement, type: string, options?: { colorSpace?: PredefinedColorSpace },
+    ) {
+      const ctx = getContext.call(this, type, options);
+      if (type === '2d' && ctx && Boolean(options?.colorSpace) === (plane === 'mask')) {
+        (ctx as CanvasRenderingContext2D).isContextLost = lost;
+      }
+      return ctx;
+    } as typeof getContext);
+    const allocate = vi.spyOn(canvasLayers, 'createLayer');
+    expectHistoryFailure(() => editor.undo());
+    expect(lost).toHaveBeenCalled();
+    expect(editor.layers).toBe(live);
+    expect(replacementState()).toEqual(state);
+    const staged = allocate.mock.results[0].value as Layer;
+    expect([staged.canvas.width, staged.canvas.height, staged.mask?.width, staged.mask?.height]).toEqual([0, 0, 0, 0]);
+    contexts.mockRestore();
     editor.undo();
     expect(editor.activeLayer?.id).toBe('previous');
     editor.redo();

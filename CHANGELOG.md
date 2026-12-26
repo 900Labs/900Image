@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
 
 ### Fixed
-- Rebuild the first large mask before reading the current project during Undo and Redo. Release temporary pixel buffers sooner where supported. Stop the switch if the browser reports a lost canvas context.
+- Rebuild the first large mask before reading the current project during Undo and Redo. Stop the switch if the browser reports a lost canvas context.
 - Speed up Undo for large masked projects and store exact repeating color patterns once per strip. Keep the saved pixels and file format unchanged.
 - Release temporary images sooner when loading or restoring large projects with plain RGBA layers and masks. Keep the existing loader for PNGs with embedded color profiles.
 - Reuse temporary buffers when decoding large project images and assembling project downloads. Preserve the existing file format and browser fallbacks.
