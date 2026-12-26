@@ -10,7 +10,7 @@ const args = new Set(process.argv.slice(2));
 const flags = ['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent',
   '--history', '--profile-save', '--profile-switch', '--expect-bitmaps', '--paint', '--heap', '--direct', '--repeat',
   '--late-alpha', '--binary-mask', '--vary-rgb', '--wide-rgb', '--noise-rgb', '--retry-redo', '--save-retention',
-  '--expect-save-worker', '--hold-save'];
+  '--expect-save-worker', '--hold-save', '--no-list-worker', '--no-restore-worker'];
 for (const flag of args) assert(flags.includes(flag), 'Unexpected flag ' + flag);
 const existing = args.has('--existing');
 const history = args.has('--history');
@@ -35,6 +35,9 @@ const repeat = args.has('--repeat');
 const retryRedo = args.has('--retry-redo');
 const saveRetention = args.has('--save-retention');
 const holdSave = args.has('--hold-save');
+const noListWorker = args.has('--no-list-worker');
+const noRestoreWorker = args.has('--no-restore-worker');
+const largeRestore = size * size >= 8_000_000;
 assert(!expectSaveWorker || (history && !profileSave && !binaryMask), 'Use --expect-save-worker with --history and without --profile-save or --binary-mask');
 assert(!holdSave || (expectSaveWorker && !sampled && !heap && !profileSwitch),
   'Use --hold-save with --expect-save-worker and no memory or profiling flags');
@@ -47,9 +50,11 @@ assert(!expectBitmaps || profileSwitch, 'Use --expect-bitmaps with --profile-swi
 assert(!profileSwitch || !sampled, 'Run the switch profile separately from container memory measurements');
 assert(!(direct && repeat), 'Use either --direct or --repeat');
 assert(!repeat || existing, 'Use --repeat with --existing');
+assert(!noListWorker || existing, 'Use --no-list-worker with --existing');
 assert(!binaryMask || (history && !args.has('--full')), 'Use --binary-mask with --history and without --full');
 assert([varyRgb, wideRgb, noiseRgb].filter(Boolean).length <= 1, 'Choose one RGB fixture');
-const trace = sampled || args.has('--check-reads') || direct || repeat;
+assert(!noRestoreWorker || largeRestore, 'Use --no-restore-worker with --full or --expect-save-worker');
+const trace = sampled || args.has('--check-reads') || direct || repeat || noListWorker || noRestoreWorker;
 const mode = existing ? 'existing' : 'indexed';
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const memory = memoryTelemetry(mode, sampled);
@@ -173,11 +178,95 @@ function observeReads() {
   }
 }
 
-async function checkReads(page, phase, expected) {
+// Store only counts and shape checks. Let the usual application handlers
+// receive messages and terminate the worker without test-side delays.
+function observeListWorker({ disabled, size }) {
+  const NativeWorker = window.Worker;
+  const records = [];
+  window.Worker = class extends NativeWorker {
+    constructor(url, options) {
+      const listing = /\/recovery-listing\.worker-[^/]+\.js$/.test(new URL(url, location.href).pathname);
+      if (listing && disabled) {
+        records.push({ blocked: true, replies: [], terminated: 0 });
+        throw new DOMException('Recovery listing worker disabled for this test', 'NotSupportedError');
+      }
+      super(url, options);
+      if (!listing) return;
+      const record = { blocked: false, replies: [], terminated: 0 };
+      records.push(record);
+      this.addEventListener('message', ({ data }) => {
+        const entries = Array.isArray(data) ? data.length : null;
+        const metadataOnly = entries !== null && data.every(entry => entry && typeof entry === 'object' &&
+          Object.keys(entry).sort().join(',') === 'canvasHeight,canvasWidth,key,layerCount,savedAt' &&
+          typeof entry.key === 'string' && Number.isFinite(entry.savedAt) && entry.layerCount === 1 &&
+          entry.canvasWidth === size && entry.canvasHeight === size);
+        record.replies.push({ entries, metadataOnly });
+      });
+      const terminate = this.terminate;
+      this.terminate = function () {
+        const result = terminate.apply(this, arguments);
+        record.terminated++;
+        return result;
+      };
+    }
+  };
+  window.takeListWorkerRecords = () => records.splice(0);
+}
+
+function observeRestoreWorker({ disabled, size }) {
+  const NativeWorker = window.Worker;
+  const records = [];
+  window.Worker = class extends NativeWorker {
+    constructor(url, options) {
+      const restore = /\/recovery-image\.worker-[^/]+\.js$/.test(new URL(url, location.href).pathname);
+      if (restore && disabled) {
+        records.push({ blocked: true });
+        throw new DOMException('Recovery image worker disabled for this test', 'NotSupportedError');
+      }
+      super(url, options);
+      if (!restore) return;
+      const record = { requests: 0, replies: [], terminated: 0 };
+      records.push(record);
+      const post = this.postMessage, terminate = this.terminate;
+      this.postMessage = function (message) {
+        if (typeof message?.key === 'string' && Number.isFinite(message.savedAt)) record.requests++;
+        return post.apply(this, arguments);
+      };
+      this.addEventListener('message', ({ data }) => {
+        const layer = data?.layers?.[0];
+        const full = value => value instanceof ImageBitmap && value.width === size && value.height === size;
+        record.replies.push(layer && !('dataUrl' in layer) && !('maskDataUrl' in layer) &&
+          full(layer.paint) && full(layer.mask) ? 'paint-and-mask' : 'unexpected');
+      });
+      this.terminate = function () {
+        record.terminated++;
+        return terminate.apply(this, arguments);
+      };
+    }
+  };
+  window.takeRestoreWorkerRecords = () => records.splice(0);
+}
+
+async function checkReads(page, phase, expected, checkList = false) {
   if (!trace) return;
-  const reads = await page.evaluate(() => window.reads.splice(0));
+  const { reads, workers } = await page.evaluate(checkList => ({
+    reads: window.reads.splice(0),
+    workers: checkList ? window.takeListWorkerRecords() : window.takeRestoreWorkerRecords(),
+  }), checkList);
   console.log(phase, 'projects_read=' + reads.length, 'png_chars=' + reads.reduce((a, b) => a + b, 0));
   assert.deepEqual(reads.sort(), [...expected].sort(), phase);
+  if (!checkList) {
+    const expectedWorker = noRestoreWorker ? { blocked: true } :
+      { requests: 1, replies: ['paint-and-mask'], terminated: 1 };
+    assert.deepEqual(workers, largeRestore ? [expectedWorker] : [], 'Restore worker lifecycle for ' + phase);
+    if (largeRestore) console.log(phase, 'restore_worker=' + (noRestoreWorker ? 'constructor-fallback' : 'bitmaps-terminated'));
+    return;
+  }
+  const expectedWorkers = existing ? [noListWorker
+    ? { blocked: true, replies: [], terminated: 0 }
+    : { blocked: false, replies: [{ entries: 3, metadataOnly: true }], terminated: 1 }] : [];
+  assert.deepEqual(workers, expectedWorkers, 'Recovery listing worker lifecycle for ' + phase);
+  console.log(phase, 'list_worker=' + (noListWorker ? 'constructor-fallback' : existing ? 'metadata-terminated' : 'unused'));
 }
 
 // Chromium reports ArrayBuffers and external strings separately from the JS
@@ -498,7 +587,11 @@ async function run(context, url) {
   assert.equal(new Set(projects.map(p => p.hash)).size, 3);
 
   const reader = await context.newPage();
-  if (trace) await reader.addInitScript(observeReads);
+  if (trace) {
+    await reader.addInitScript(observeReads);
+    await reader.addInitScript(observeListWorker, { disabled: noListWorker, size });
+    await reader.addInitScript(observeRestoreWorker, { disabled: noRestoreWorker, size });
+  }
   if (expectSaveWorker) await reader.addInitScript(observeSaveWorker);
   const session = heap || saveRetention ? await context.newCDPSession(reader) : undefined;
   let switchProfile;
@@ -517,7 +610,7 @@ async function run(context, url) {
     await picker.waitFor();
     assert.equal(await picker.locator('option').count(), 3);
     await picker.selectOption({ index });
-    await checkReads(reader, label, existing ? projects.map(p => p.chars) : []);
+    await checkReads(reader, label, noListWorker ? projects.map(p => p.chars) : [], true);
     await inspectReader(heap ? session : undefined, label);
     if (switchProfile) {
       await switchProfile.snapshot('third-list-ready');
@@ -528,12 +621,12 @@ async function run(context, url) {
     await button(dialog, 'Restore').click();
     await dialog.waitFor({ state: 'hidden' });
     await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();
-    await checkReads(reader, 'restore-' + (index + 1), [project.chars]);
+    await checkReads(reader, 'restore-' + (index + 1), largeRestore && !noRestoreWorker ? [] : [project.chars]);
     if (paint) await paintReader(reader, 'restore-' + (index + 1), mode, size);
     await inspectReader(heap ? session : undefined, 'restore-' + (index + 1));
     if (switchProfile) {
       await switchProfile.snapshot('third-restore-ready');
-      await switchProfile.reportRestore(expectBitmaps);
+      await switchProfile.reportRestore(expectBitmaps, largeRestore && !noRestoreWorker);
       switchProfile = undefined;
     }
 

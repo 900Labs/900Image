@@ -29,8 +29,10 @@
   import { i18n } from './lib/utils/i18n.svelte';
   import { readToolShortcuts, saveToolShortcuts, shortcutKey } from './lib/utils/shortcuts';
   import { PeriodicAutosave } from './lib/utils/periodic-autosave';
+  import { loadRecovery } from './lib/utils/recovery-restore';
+  import { BitmapRecovery } from './lib/utils/project';
   import { RecoverySession } from './lib/utils/recovery';
-  import { clearAutosave, listAutosaves, loadAutosave, type AutosaveEntry } from './lib/utils/storage';
+  import { clearAutosave, listAutosaves, type AutosaveEntry } from './lib/utils/storage';
   import { getErrorMessage } from './lib/utils/limits';
 
   type Dialog = 'export' | 'resize' | 'new' | 'rotate' | 'batch' | 'print' | 'info';
@@ -244,14 +246,18 @@
     recoveryBusy = true;
     const version = editor.changeVersion;
     try {
-      const project = await loadAutosave(entry.key, entry.savedAt);
+      const project = await loadRecovery(entry);
       if (!project) {
         toast.error(i18n.t('autosave.changed'));
         entries = await listAutosaves();
         return;
       }
-      if (version !== editor.changeVersion) throw new Error(i18n.t('autosave.pendingEdits'));
-      await editor.restoreAutosave(project);
+      try {
+        if (version !== editor.changeVersion) throw new Error(i18n.t('autosave.pendingEdits'));
+        await editor.restoreAutosave(project);
+      } finally {
+        if (project instanceof BitmapRecovery) project.close();
+      }
       recovery.resume(editor, entry);
       closeRecovery();
     } catch (error) {

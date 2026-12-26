@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
 
 ### Fixed
+- Reduce memory use when restoring several large masked projects and undoing the last switch. Supported browsers scan older copies and decode eligible projects in separate workers.
 - Prepare eligible large project downloads in a short-lived worker. Prevent another Save, Undo or Redo from starting during encoding and keep later edits marked as unsaved.
 - Rebuild the first large mask before reading the current project during Undo and Redo. Stop the switch if the browser reports a lost canvas context.
 - Speed up Undo for large masked projects and store exact repeating color patterns once per strip. Keep the saved pixels and file format unchanged.

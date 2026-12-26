@@ -20,6 +20,8 @@ npm run test:chooser -- --check-reads --existing --history --late-alpha --direct
 npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --vary-rgb
 npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --wide-rgb
 npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --noise-rgb --retry-redo
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --expect-save-worker --hold-save
+npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat --paint --expect-save-worker --no-list-worker --no-restore-worker
 npm run test:psd -- chromium firefox webkit
 ```
 
@@ -49,9 +51,9 @@ npm run test:psd -- --large chromium firefox webkit
 
 Use `--browser=chrome` for the installed Chrome raster test. The PSD script also accepts `chrome` or `msedge` when installed. To measure worker and fallback separately, add `--mode=worker` or `--mode=fallback` to the raster command. Compare the two printed `filtered_sha256` values from the same browser and input. The default comparison checks this automatically.
 
-The chooser test uses Chromium. Add `--chrome` for installed Chrome, `--existing` for an earlier version 1 database without the index, or `--persistent` for a disposable disk-backed profile. The default profile is temporary. Omit `--memory`, `--heap`, `--profile-save`, `--profile-switch`, `--expect-bitmaps`, `--paint`, `--repeat`, `--direct` and `--check-reads` for a run without instrumentation. Both `--memory` and `--check-reads` check which projects the editor reads.
+The chooser test uses Chromium. Add `--chrome` for installed Chrome, `--existing` for an earlier version 1 database without the index, or `--persistent` for a disposable disk-backed profile. The default profile is temporary. Omit `--memory`, `--heap`, `--profile-save`, `--profile-switch`, `--expect-bitmaps`, `--paint`, `--repeat`, `--direct` and `--check-reads` for a run without instrumentation. Both `--memory` and `--check-reads` check page reads and recovery worker messages. For an older database, require one metadata reply per scan. For eligible large masked restores, require the selected key and timestamp, two bitmap transfers and worker termination. Neither operation should read the project on the page.
 
-Use `--history` for two additional Save checks after Undo and Redo. The graded-mask CI checks use 2048 × 2048 projects to reach the 16 MiB history threshold and check black and white masks with partial transparency. On the existing database, `--repeat` clicks **Recover projects** five times in the same task each time the list reopens. Use `--direct` in place of `--repeat` for one immediate in-page click. Both options check read counts. Omitting both uses a normal Playwright click, which waits for the button to be ready. The `--late-alpha` flag makes the last paint pixel in each project translucent with midrange color values. Use `--full --history` to repeat the five downloads with 4000 × 4000 projects.
+Use `--history` for two additional Save checks after Undo and Redo. The graded-mask CI checks use 2048 × 2048 projects to reach the 16 MiB history threshold and check black and white masks with partial transparency. On the existing database, `--repeat` clicks **Recover projects** five times in the same task each time the list reopens. Use `--direct` in place of `--repeat` for one immediate in-page click. Both options check read counts. Omitting both uses a normal Playwright click, which waits for the button to be ready. The `--late-alpha` flag makes the last paint pixel in each project translucent with midrange color values. Use `--full --history` to repeat the five downloads with 4000 × 4000 projects. The two CI commands with `--expect-save-worker` use 3000 × 3000. Blocking both recovery workers with `--no-list-worker --no-restore-worker` should restore the three page reads per older list and one per selection.
 
 The standard paint fixture has constant blue in its opaque strips. With `--vary-rgb`, red and green span a wide range and blue takes 32 distinct values. Use `--wide-rgb` separately to span 0 through 255 in every channel of every opaque strip. The repeating blue ramp keeps these synthetic textures below the 80 MiB project limit. Use `--noise-rgb` separately for pseudorandom values in all three channels. The 4000 × 4000 noise fixture exceeded the file limit before the first Load. With `--full` this control alone uses 3600 × 3600 pixels. CI uses 2048 × 2048 for all three variants.
 
@@ -59,7 +61,7 @@ Use `--history --binary-mask` for the binary mask check. It uses 2048 × 2048 wh
 
 Use `--heap` separately. The test records the reader’s JavaScript heap and backing storage before and after forcing garbage collection in Chromium. Collection changes later memory and timing, so the script rejects combining this option with `--memory`, `--profile-save` or `--profile-switch`.
 
-Use `--profile-switch` without `--memory` to trace the third Restore. The script records reader heap and backing storage after verifying download two, selecting copy three and restoring it. Intermediate counters may arrive after more work has run. Check the reported response delay. Add `--expect-bitmaps` on the updated Chromium fixtures to require both paint and mask to close after drawing. Omit it for an older build or to examine fallback behavior.
+Use `--profile-switch` without `--memory` to trace the third Restore. The script records page heap and backing storage after verifying download two, selecting copy three and restoring it. These counters exclude separate worker heaps. The profile follows transferred bitmaps or the page decoder through drawing and closure. Intermediate counters may arrive after more work has run. Check the reported response delay. Add `--expect-bitmaps` on the updated Chromium fixtures to require both paint and mask to close after drawing. Omit it for an older build or to examine fallback behavior.
 
 Use `--paint` to advance the paused clock by 40 ms after each Restore, Undo and Redo and require a full-size source draw on the editor canvas. Keep these runs separate from the original paused-clock comparison.
 
@@ -81,11 +83,34 @@ For phase measurements, add `--memory` to the chooser test or a single-mode JPEG
 
 For small PSD fixtures, the advanced cases start in a fresh browser profile. Use `--single-session` to repeat the original continuous sequence. Both modes check that the Export button is ready before the 20-second download wait begins. On failure, record the browser, fixture, stage, click, download and dialog status. Keep the first failure even if a repeat passes.
 
+## Third Restore and first Undo in recovery workers
+
+**26 December 2026.** On `591d7f53`, Chromium previously lost one third Restore and one first Undo in three unsampled sessions with five rapid clicks. In fresh comparisons the same build completed all three. Every sampled and unsampled burst on that build reached the 1536 MiB container limit. With the new workers (service worker `e83ed3f1d708`), all six bursts completed at total peaks of 1452 to 1471 MiB. Neither build recorded a kernel kill in these repeats. The earlier crashes remain a release risk.
+
+Run each command three times in a fresh offline Linux container with two CPUs and no extra swap. Use 1536 MiB for the first two commands and 2048 MiB for the third. The fixture has three 4000 × 4000 projects with graded masks. Every run checks five project downloads and five viewport draws.
+
+```bash
+npm run test:chooser -- --full --existing --paint --history --late-alpha --repeat
+npm run test:chooser -- --full --existing --paint --history --late-alpha --repeat --memory
+npm run test:chooser -- --full --existing --paint --history --late-alpha --direct --wide-rgb --memory
+```
+
+The phase columns show median sampled anonymous memory in MiB across three runs. The last column shows the median whole-container peak, including file cache. Sampling can miss short spikes.
+
+| Input and build | Third list | Third Restore | Third Save | First Undo | Save after Undo | Redo | Last Save | Total peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Five clicks, `591d7f53` | 1159 | 1240 | 1216 | 1356 | 1008 | 1142 | 979 | 1536 |
+| Five clicks, recovery workers | 1173 | 1035 | 894 | 1024 | 895 | 1021 | 889 | 1455 |
+| Full RGB, `591d7f53` | 1197 | 1264 | 1135 | 1278 | 1128 | 1147 | 983 | 1648 |
+| Full RGB, recovery workers | 1180 | 1045 | 898 | 1032 | 897 | 1034 | 905 | 1477 |
+
+The third list increased by 14 MiB in sampled bursts and now takes more anonymous memory than the following Restore. The selected project no longer brings the large PNG strings into the page when the worker succeeds. The existing Save worker remains in use. These results cover eligible synthetic images. Check [draft #36](https://github.com/900Labs/900Image/pull/36) for longer sessions, tighter limits and additional controls.
+
 ## Save after Undo in a worker
 
 **26 December 2026.** We repeated the nine 1536 MiB cases below on `ed516d93`. Five completed. Chromium lost Redo twice without sampling, once with sampling and once after five recovery clicks. The earlier series completed eight of nine. Use the same input and record each failure. A passing run alone gives little evidence about reliability under this limit.
 
-The updated build (service worker `e558b6c2c696`) moves bitmap encoding and JSON assembly into a short-lived worker for eligible manual saves. The page receives the finished file. In Chromium 151 and WebKit 26.5, a separate 3000 × 3000 test compared the decoded download to ordinary PNGs of the live paint and mask at capture. Both surfaces included partial opacity. Every byte matched on both engines. Installed Chrome 159 also completed five worker downloads at 4000 × 4000 with the fourth reply held while the test tried Save and history commands.
+The earlier build `591d7f53` (service worker `e558b6c2c696`) moved bitmap encoding and JSON assembly into a short-lived worker for eligible manual saves. The page receives the finished file. In Chromium 151 and WebKit 26.5, a separate 3000 × 3000 test compared the decoded download to ordinary PNGs of the live paint and mask at capture. Both surfaces included partial opacity. Every byte matched on both engines. Installed Chrome 159 also completed five worker downloads at 4000 × 4000 with the fourth reply held while the test tried Save and history commands.
 
 ```bash
 npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --expect-save-worker --hold-save
@@ -94,7 +119,7 @@ npm run test:chooser -- --full --existing --history --late-alpha --paint --repea
 
 The first command verifies that one worker per Save receives both bitmaps, returns a JSON Blob and terminates. The second runs separately in an isolated Linux container. Repeat it with `--persistent` for a disk-backed profile. Omit `--expect-save-worker` on the earlier build. Compare anonymous memory immediately after the Undo draw with the reading after the fourth download has been verified and removed. The reader's backing storage overlaps the container measurement. Do not add them. Neither measurement forces collection.
 
-Keep those diagnostics separate from the [ordinary runs on draft #36](https://github.com/900Labs/900Image/pull/36). The stress test waits for each download, with no worker interception. It checks all five files, viewport draws and recovery reads. The total container peak includes file cache. A low reading after Save can still hide a large temporary allocation during encoding or reconstruction.
+Keep those diagnostics separate from ordinary runs. The stress test waits for each download without holding the Save worker. It checks all five files, viewport draws and recovery reads. The total container peak includes file cache. A low reading after Save can still hide a large temporary allocation during encoding or reconstruction.
 
 ## Mask reconstruction after Save
 

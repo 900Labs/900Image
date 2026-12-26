@@ -69,7 +69,20 @@ function plainRgbaHeader(bytes: Uint8Array): boolean {
     view.getUint32(37) === 0x49444154; // IDAT
 }
 
-function projectPngBlob(dataUrl: string): { blob: Blob; plainRgba: boolean } | undefined {
+// Inspect every plane before doing expensive work in the recovery worker.
+// A small mask or a color profile requires the ordinary loader for this file.
+export function canDecodeRecoveryBitmap(dataUrl: string): boolean {
+  if (dataUrl.length < BLOB_URL_THRESHOLD || !dataUrl.startsWith(PROJECT_DATA_URL_PREFIX)) return false;
+  try {
+    const start = PROJECT_DATA_URL_PREFIX.length;
+    const bytes = decodeBase64(dataUrl.slice(start, start + 64), new Uint8Array(48));
+    return !!bytes && plainRgbaHeader(bytes);
+  } catch {
+    return false;
+  }
+}
+
+export function projectPngBlob(dataUrl: string): { blob: Blob; plainRgba: boolean } | undefined {
   if (dataUrl.length < BLOB_URL_THRESHOLD || typeof URL.createObjectURL !== 'function' ||
       typeof URL.revokeObjectURL !== 'function') return;
   try {

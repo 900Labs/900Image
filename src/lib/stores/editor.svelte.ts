@@ -11,7 +11,7 @@ import { getGradientAxis, getGradientBounds } from '../canvas/gradient';
 import { loadImageFromFile } from '../utils/image';
 import { importPsdFromFile } from '../utils/psd-import';
 import { startProjectSave } from '../utils/project-save';
-import { exportProject, importProject, downloadProject, downloadProjectBlob, loadProjectFile, type ProjectFile } from '../utils/project';
+import { exportProject, importProject, downloadProject, downloadProjectBlob, loadProjectFile, type BitmapRecovery, type ProjectFile } from '../utils/project';
 import { i18n } from '../utils/i18n.svelte';
 import { toast } from './toast.svelte';
 import {
@@ -2015,11 +2015,11 @@ class EditorStore {
     return exportProject(this.layers, this.width, this.height, this.activeLayerId);
   }
 
-  async restoreAutosave(project: ProjectFile): Promise<void> {
+  async restoreAutosave(project: ProjectFile | BitmapRecovery): Promise<void> {
     await this.replaceFromProject(project, this.changeVersion, true);
   }
 
-  private async replaceFromProject(project: ProjectFile, version: number, dirty: boolean): Promise<void> {
+  private async replaceFromProject(project: ProjectFile | BitmapRecovery, version: number, dirty: boolean): Promise<void> {
     const result = await importProject(project);
     try {
       this.assertUnchanged(version);

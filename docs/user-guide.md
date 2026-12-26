@@ -88,7 +88,7 @@ On a slow device the browser can withdraw permission to start a download while a
 
 The editor checks for changes about every 30 seconds and tries again when the page becomes hidden. Each open project with layers gets its own recovery copy in this browser profile on this site. A second tab can edit independently. If two tabs edit the same recovered copy, the editor saves each version separately. When both tabs are due to save at once, one may wait briefly for the other to finish.
 
-If you used this site before the update, the list may take longer to appear because the browser reads older copies one at a time. Choose **Recover projects** once and wait for the list. Keep the same browser profile and site data. Clearing them can delete your recovery copies.
+If you used this site before the update, the list may take longer to appear because the browser reads older copies one at a time. Choose **Recover projects** once and wait for the list. On supported browsers, the editor scans older copies and opens some large images in the background. If the browser cannot start a worker, the editor reads the copy directly. Keep the same browser profile and site data. Clearing them can delete your recovery copies.
 
 1. Reopen the editor or choose **Recover projects** in the toolbar.
 2. Select a copy by date, dimensions and layer count, then choose **Restore**. Use **Save** to download a portable backup.

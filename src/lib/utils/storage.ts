@@ -1,26 +1,21 @@
 import { validateCanvasSize, validateLayerCount } from './limits';
-import { validateProjectFile, type ProjectFile } from './project';
+import type { ProjectFile } from './project';
+import { runRecoveryWorker } from './recovery-worker';
+import {
+  DB_NAME, DB_VERSION, STORE_NAME, LEGACY_KEY, LISTING_INDEX,
+  isAutosaveKey, savedAtOf, projectEntry, readProject, projectTransaction, listUnindexed, sortEntries,
+  type AutosaveEntry, type RecoveryListingResult,
+} from './recovery-db';
 
-const DB_NAME = '900image';
-const DB_VERSION = 1;
-const STORE_NAME = 'projects';
-const LEGACY_KEY = 'autosave';
-const SESSION_PREFIX = 'autosave:';
+export type { AutosaveEntry } from './recovery-db';
+
 const LARGE_CHECKPOINT_CHARS = 1024 * 1024;
-const LISTING_INDEX = 'recoveryListing';
 const LISTING_VERSION = 1;
-
-export interface AutosaveEntry {
-  key: string;
-  savedAt: number;
-  canvasWidth: number;
-  canvasHeight: number;
-  layerCount: number;
-}
 
 export type AutosaveWriteResult = 'written' | 'stale' | 'failed';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+const legacyConnections = new WeakSet<IDBDatabase>();
 let listingTail = Promise.resolve();
 let queuedListing: Promise<AutosaveEntry[]> | null = null;
 
@@ -66,41 +61,7 @@ function openDB(): Promise<IDBDatabase> {
 }
 
 async function transact(mode: 'readonly' | 'readwrite', start: (store: IDBObjectStore) => void): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, mode);
-    let startError: unknown;
-    tx.oncomplete = () => resolve();
-    // A request can dispatch its error before the transaction has aborted.
-    tx.onabort = () => reject(startError ?? tx.error ?? new Error('The recovery transaction was aborted.'));
-    try {
-      start(tx.objectStore(STORE_NAME));
-    } catch (error) {
-      startError = error;
-      tx.abort();
-    }
-  });
-}
-
-function isAutosaveKey(key: unknown): key is string {
-  return typeof key === 'string' && (key === LEGACY_KEY || (key.startsWith(SESSION_PREFIX) && key.length > SESSION_PREFIX.length));
-}
-
-function savedAtOf(record: unknown): number | undefined {
-  if (!record || typeof record !== 'object' || !('savedAt' in record)) return;
-  if (typeof record.savedAt === 'number' && Number.isFinite(record.savedAt)) return record.savedAt;
-}
-
-function projectEntry(key: string, raw: unknown): AutosaveEntry | undefined {
-  const savedAt = savedAtOf(raw);
-  if (savedAt === undefined) return;
-  try {
-    const { canvasWidth, canvasHeight, layers } = validateProjectFile(raw);
-    return { key, savedAt, canvasWidth, canvasHeight, layerCount: layers.length };
-  } catch {
-    // Keep invalid records in storage without offering them for recovery.
-    return;
-  }
+  await projectTransaction(await openDB(), mode, start);
 }
 
 function indexedEntry(key: IDBValidKey, fields: IDBValidKey): AutosaveEntry | undefined {
@@ -117,31 +78,17 @@ function indexedEntry(key: IDBValidKey, fields: IDBValidKey): AutosaveEntry | un
   }
 }
 
-function listUnindexed(store: IDBObjectStore, entries: Map<string, AutosaveEntry>): void {
-  // A key cursor avoids prefetching full project values. Only one fallback
-  // read is outstanding, even on version 1 databases created without the index.
-  const request = store.openKeyCursor(IDBKeyRange.bound(LEGACY_KEY, 'autosave;', false, true));
-  request.onsuccess = () => {
-    const cursor = request.result;
-    if (!cursor) return;
-    const key = cursor.key;
-    if (!isAutosaveKey(key) || entries.has(key)) {
-      cursor.continue();
+async function readAutosavesOnPage(db: IDBDatabase, tryWorker: boolean): Promise<AutosaveEntry[] | null> {
+  const entries = new Map<string, AutosaveEntry>();
+  let offload = false;
+  await projectTransaction(db, 'readonly', (store) => {
+    if (!store.indexNames.contains(LISTING_INDEX)) {
+      legacyConnections.add(db);
+      // This transaction inspects the schema only when a worker will read values.
+      if (tryWorker) offload = true;
+      else listUnindexed(store, entries);
       return;
     }
-    const read = store.get(key);
-    read.onsuccess = () => {
-      const entry = projectEntry(key, read.result);
-      if (entry) entries.set(key, entry);
-      cursor.continue();
-    };
-  };
-}
-
-async function readAutosaves(): Promise<AutosaveEntry[]> {
-  const entries = new Map<string, AutosaveEntry>();
-  await transact('readonly', (store) => {
-    if (!store.indexNames.contains(LISTING_INDEX)) return listUnindexed(store, entries);
     // Both cursors see one snapshot. An older tab replacing a project without
     // listing metadata automatically removes its index entry in the same write.
     const request = store.index(LISTING_INDEX).openKeyCursor();
@@ -153,7 +100,23 @@ async function readAutosaves(): Promise<AutosaveEntry[]> {
       cursor.continue();
     };
   });
-  return [...entries.values()].sort((a, b) => b.savedAt - a.savedAt || a.key.localeCompare(b.key));
+  return offload ? null : sortEntries(entries);
+}
+
+async function readAutosaves(): Promise<AutosaveEntry[]> {
+  const db = await openDB();
+  const tryWorker = typeof Worker === 'function';
+  if (!tryWorker || !legacyConnections.has(db)) {
+    const entries = await readAutosavesOnPage(db, tryWorker);
+    if (entries) return entries;
+  }
+  const result = await runRecoveryWorker<RecoveryListingResult>(() =>
+    new Worker(new URL('./recovery-listing.worker.ts', import.meta.url), { type: 'module' }));
+  if (Array.isArray(result)) return result;
+  // A transaction error from an active scan is authoritative and should not
+  // trigger a second whole-project scan on the page.
+  if (result) throw new Error(result.error);
+  return (await readAutosavesOnPage(await openDB(), false))!;
 }
 
 function listNextSnapshot(): Promise<AutosaveEntry[]> {
@@ -175,14 +138,7 @@ export async function listAutosaves(): Promise<AutosaveEntry[]> {
 export async function loadAutosave(key = LEGACY_KEY, expectedSavedAt?: number): Promise<ProjectFile | null> {
   if (!isAutosaveKey(key)) return null;
   try {
-    let raw: unknown;
-    await transact('readonly', (store) => {
-      const request = store.get(key);
-      request.onsuccess = () => { raw = request.result; };
-    });
-    const savedAt = savedAtOf(raw);
-    if (savedAt === undefined || (expectedSavedAt !== undefined && savedAt !== expectedSavedAt)) return null;
-    return validateProjectFile(raw);
+    return await readProject(await openDB(), key, expectedSavedAt);
   } catch {
     return null;
   }

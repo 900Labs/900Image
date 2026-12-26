@@ -143,13 +143,35 @@ export function snapshotProject(
   };
 }
 
-export async function importProject(project: ProjectFile): Promise<{
-  layers: Layer[];
-  width: number;
-  height: number;
-  activeLayerId: string | null;
-}> {
-  const safeProject = validateProjectFile(project);
+export type BitmapLayer = Omit<ProjectLayerData, 'dataUrl' | 'maskDataUrl'> & {
+  paint: ImageBitmap;
+  mask: ImageBitmap | null;
+};
+export type BitmapProject = Omit<ProjectFile, 'layers'> & { layers: BitmapLayer[] };
+
+// Only the dedicated recovery worker can produce this path. Files and
+// ordinary records always pass through validateProjectFile below.
+export class BitmapRecovery {
+  constructor(readonly project: BitmapProject) {}
+
+  close(): void {
+    for (const layer of this.project.layers) {
+      layer.paint.close();
+      layer.mask?.close();
+    }
+  }
+}
+
+function drawTransferred(ctx: CanvasRenderingContext2D, bitmap: ImageBitmap): void {
+  if (bitmap.width !== ctx.canvas.width || bitmap.height !== ctx.canvas.height) {
+    throw new UserFacingError('Project contains an invalid layer image.');
+  }
+  ctx.drawImage(bitmap, 0, 0);
+  bitmap.close();
+}
+
+export async function importProject(project: ProjectFile | BitmapRecovery) {
+  const safeProject = project instanceof BitmapRecovery ? project.project : validateProjectFile(project);
   const layers: Layer[] = [];
   const pngMode = await projectPngMode();
 
@@ -160,7 +182,9 @@ export async function importProject(project: ProjectFile): Promise<{
       const layer = createLayer(ld.width, ld.height, ld.name, ld.x, ld.y);
       layers.push(layer);
       // Avoid holding two full decoded copies of a large layer on affected engines.
-      if (pngMode === 'native' || !await restoreRgbaPng(layer.ctx, ld.dataUrl, pngMode)) {
+      if ('paint' in ld) {
+        drawTransferred(layer.ctx, ld.paint);
+      } else if (pngMode === 'native' || !await restoreRgbaPng(layer.ctx, ld.dataUrl, pngMode)) {
         await drawNativeProjectPng(layer.ctx, ld.dataUrl);
       }
       layer.opacity = ld.opacity;
@@ -175,17 +199,22 @@ export async function importProject(project: ProjectFile): Promise<{
       layer.adjustmentVersion = ld.adjustmentVersion ??
         (layer.isAdjustment && usesVersionSensitiveControls(ld.adjustmentValues) ? 1 : 2);
 
-      if (ld.maskDataUrl) {
+      const mask = 'mask' in ld ? ld.mask : ld.maskDataUrl;
+      if (mask) {
         const maskCanvas = document.createElement('canvas');
         layer.mask = maskCanvas;
         maskCanvas.width = ld.width;
         maskCanvas.height = ld.height;
         const maskCtx = maskCanvas.getContext('2d')!;
-        await drawNativeProjectPng(maskCtx, ld.maskDataUrl);
+        if (typeof mask === 'string') await drawNativeProjectPng(maskCtx, mask);
+        else drawTransferred(maskCtx, mask);
         layer.maskCtx = maskCtx;
         layer.maskEnabled = ld.maskEnabled === true;
       }
 
+      if (layer.ctx.isContextLost?.() || layer.maskCtx?.isContextLost?.()) {
+        throw new UserFacingError('Project contains an invalid layer image.');
+      }
       updateThumbnail(layer);
     }
   } catch (error) {
@@ -372,7 +401,7 @@ function canvasToPngDataUrl(canvas: HTMLCanvasElement): string {
 // alpha. Probe the actual read/write path once, without relying on a user agent.
 type PngMode = 'native' | RgbaWriteMode;
 let straightAlphaProbe: Promise<PngMode> | undefined;
-function projectPngMode(): Promise<PngMode> {
+export function projectPngMode(): Promise<PngMode> {
   return straightAlphaProbe ??= probePngRoundTrip().catch(() => 'native' as const);
 }
 
@@ -409,10 +438,10 @@ function readProjectDataUrl(value: unknown, label: string, expectedWidth: number
 }
 
 function readPngDataUrlDimensions(dataUrl: string, label: string): { width: number; height: number } {
-  const base64 = dataUrl.slice(PROJECT_DATA_URL_PREFIX.length);
+  const prefix = PROJECT_DATA_URL_PREFIX.length;
   let binary: string;
   try {
-    binary = atob(base64.slice(0, 64));
+    binary = atob(dataUrl.slice(prefix, prefix + 64));
   } catch {
     throw new UserFacingError(`${label} is not valid base64 PNG data.`);
   }

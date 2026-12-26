@@ -1,6 +1,7 @@
 import { IDBDatabase, IDBFactory, IDBIndex, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectFile } from '../utils/project';
+import type { RecoveryListingResult } from '../utils/recovery-db';
 import { bytesToDataUrl, RASTER_FIXTURES } from './binary-fixtures';
 
 let factory: IDBFactory;
@@ -66,11 +67,13 @@ beforeEach(async () => {
   factory = new IDBFactory();
   vi.stubGlobal('indexedDB', factory);
   vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+  vi.stubGlobal('Worker', undefined);
   vi.resetModules();
   storage = await import('../utils/storage');
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -432,5 +435,169 @@ describe('IndexedDB recovery', () => {
     abortNext = true;
     await expect(storage.listAutosaves()).rejects.toBeInstanceOf(Error);
     await expect(storage.loadAutosave(key, 100)).resolves.toMatchObject(project(100));
+  });
+});
+
+describe('legacy recovery listing worker', () => {
+  const entry = { key: 'autosave', savedAt: 100, canvasWidth: 2, canvasHeight: 2, layerCount: 1 };
+
+  function installWorkers() {
+    const workers: ListingWorker[] = [];
+    class ListingWorker {
+      onmessage?: (event: { data: RecoveryListingResult }) => void;
+      onerror?: (event: ErrorEvent) => void;
+      onmessageerror?: () => void;
+      terminate = vi.fn();
+
+      constructor() {
+        workers.push(this);
+      }
+
+      reply(data: RecoveryListingResult) {
+        this.onmessage?.({ data });
+      }
+    }
+
+    vi.stubGlobal('Worker', ListingWorker);
+    return workers;
+  }
+
+  it('coalesces both bursts and starts a fresh worker for calls during the first scan', async () => {
+    await writeRaw([[entry.key, project(entry.savedAt)]]);
+    const workers = installWorkers();
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const first = [storage.listAutosaves(), storage.listAutosaves()];
+    await vi.waitFor(() => expect(workers).toHaveLength(1));
+
+    const queued = [storage.listAutosaves(), storage.listAutosaves(), storage.listAutosaves()];
+    const newer = { ...entry, savedAt: 200 };
+    await writeRaw([[entry.key, project(newer.savedAt)]]);
+    expect(workers).toHaveLength(1);
+    workers[0].reply([entry]);
+    await expect(Promise.all(first)).resolves.toEqual([[entry], [entry]]);
+
+    await vi.waitFor(() => expect(workers).toHaveLength(2));
+    expect(workers[0].terminate).toHaveBeenCalledOnce();
+    workers[1].reply([newer]);
+    const results = await Promise.all(queued);
+    expect(results).toEqual([[newer], [newer], [newer]]);
+    results[0][0].savedAt = 300;
+    expect(results.slice(1)).toEqual([[newer], [newer]]);
+    expect(workers[1].terminate).toHaveBeenCalledOnce();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it.each(['unavailable', 'constructor fails'])('scans on the page if Worker is %s', async mode => {
+    await writeRaw([[entry.key, project(entry.savedAt)]]);
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    if (mode === 'constructor fails') {
+      vi.stubGlobal('Worker', class {
+        constructor() { throw new Error('Worker startup denied'); }
+      });
+    }
+    await expect(storage.listAutosaves()).resolves.toEqual([entry]);
+    expect(get.mock.calls).toEqual([[entry.key]]);
+  });
+
+  it.each(['error', 'messageerror', 'no result'])('terminates before falling back on %s', async mode => {
+    await writeRaw([[entry.key, project(entry.savedAt)]]);
+    const workers = installWorkers();
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const listing = storage.listAutosaves();
+    await vi.waitFor(() => expect(workers).toHaveLength(1));
+    const [worker] = workers;
+
+    if (mode === 'error') {
+      const event = new ErrorEvent('error', { cancelable: true });
+      worker.onerror?.(event);
+      expect(event.defaultPrevented).toBe(true);
+    } else if (mode === 'messageerror') {
+      worker.onmessageerror?.();
+    } else {
+      worker.reply(null);
+    }
+
+    await expect(listing).resolves.toEqual([entry]);
+    expect(get.mock.calls).toEqual([[entry.key]]);
+    expect(worker.terminate).toHaveBeenCalledOnce();
+    expect(worker.terminate.mock.invocationCallOrder[0]).toBeLessThan(get.mock.invocationCallOrder[0]);
+  });
+
+  it('terminates a stalled worker, clears its timeout and falls back once', async () => {
+    await writeRaw([[entry.key, project(entry.savedAt)]]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const workers = installWorkers();
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const listing = storage.listAutosaves();
+    await vi.waitFor(() => expect(workers).toHaveLength(1));
+    await vi.advanceTimersToNextTimerAsync();
+
+    await expect(listing).resolves.toEqual([entry]);
+    expect(workers[0].terminate).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(get.mock.calls).toEqual([[entry.key]]);
+  });
+
+  it('clears a completed worker timeout and propagates transaction errors without a second scan', async () => {
+    await writeRaw([[entry.key, project(entry.savedAt)]]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const workers = installWorkers();
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const rejected = expect(storage.listAutosaves()).rejects.toThrow('Read transaction aborted');
+    await vi.waitFor(() => expect(workers).toHaveLength(1));
+    const next = storage.listAutosaves();
+    workers[0].reply({ error: 'Read transaction aborted' });
+    await rejected;
+    await vi.waitFor(() => expect(workers).toHaveLength(2));
+    expect(workers[0].terminate).toHaveBeenCalledOnce();
+
+    workers[1].reply([entry]);
+    await expect(next).resolves.toEqual([entry]);
+    expect(workers[1].terminate).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('keeps indexed profiles on the page, including mixed records', async () => {
+    const indexed = { ...entry, key: 'autosave:indexed', savedAt: 200 };
+    expect(await storage.saveAutosave(maskedProject(indexed.savedAt), indexed.key)).toBe(true);
+    await writeRaw([[entry.key, project(entry.savedAt)]]);
+    const workers = installWorkers();
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const transaction = vi.spyOn(IDBDatabase.prototype, 'transaction');
+
+    await expect(storage.listAutosaves()).resolves.toEqual([indexed, entry]);
+    expect(workers).toHaveLength(0);
+    expect(transaction.mock.calls).toEqual([['projects', 'readonly']]);
+    expect(get.mock.calls).toEqual([[entry.key]]);
+  });
+
+  it('reads legacy projects in one transaction, returns only valid metadata and closes before posting', async () => {
+    const newer = { ...entry, key: 'autosave:new', savedAt: 200 };
+    await writeRaw([
+      [entry.key, project(entry.savedAt)],
+      [newer.key, project(newer.savedAt)],
+      ['autosave:invalid', { ...project(300), version: 99 }],
+      ['autosave:', project(400)],
+      ['manual-project', project(500)],
+    ]);
+    const transaction = vi.spyOn(IDBDatabase.prototype, 'transaction');
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const close = vi.spyOn(IDBDatabase.prototype, 'close');
+    const postMessage = vi.fn<(result: RecoveryListingResult) => void>();
+    const workerClose = vi.fn();
+    const done = new Promise<void>(resolve => workerClose.mockImplementation(resolve));
+    vi.stubGlobal('self', { postMessage, close: workerClose });
+
+    await import('../utils/recovery-listing.worker');
+    await done;
+
+    expect(transaction.mock.calls).toEqual([['projects', 'readonly']]);
+    expect(get.mock.calls).toEqual([[entry.key], ['autosave:invalid'], [newer.key]]);
+    expect(postMessage.mock.calls).toEqual([[[newer, entry]]]);
+    expect(close).toHaveBeenCalledOnce();
+    expect(workerClose).toHaveBeenCalledOnce();
+    expect(close.mock.invocationCallOrder[0]).toBeLessThan(postMessage.mock.invocationCallOrder[0]);
+    expect(postMessage.mock.invocationCallOrder[0]).toBeLessThan(workerClose.mock.invocationCallOrder[0]);
   });
 });
