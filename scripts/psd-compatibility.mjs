@@ -534,6 +534,18 @@ function patternStrokeFixture(stale = false, overlap = false) {
   return buffer;
 }
 
+// Analytic colors can round during canvas readback. Only translucent RGB
+// gets one premultiplied step. Opacity and same-engine controls stay exact.
+function checkRasterPixel(actual, expected, label) {
+  const alpha = expected[3];
+  assert.equal(actual[3], alpha, label + ' alpha');
+  if (alpha === 0 || alpha === 255) return assert.deepEqual(actual, expected, label);
+  for (let i = 0; i < 3; i++) {
+    const delta = Math.round(actual[i] * alpha / 255) - Math.round(expected[i] * alpha / 255);
+    assert(Math.abs(delta) <= 1, label + ' premultiplied color');
+  }
+}
+
 function fadingRasterStrokeFixture(shape) {
   const name = `Fading raster ${shape}`;
   const left = 6, top = 6, width = 13, height = 9, radius = 3;
@@ -1327,8 +1339,16 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
       });
       for (const shape of ['rectangle', 'ellipse']) {
         const { buffer, name, left, top: paintTop, paint, samples } = fadingRasterStrokeFixture(shape);
+        const plain = writePsdBuffer({ width: 25, height: 21, children: [
+          { name: 'Plain raster', left, top: paintTop, imageData: paint },
+        ] });
+        await pick('Open', { name: 'plain.psd', mimeType: psdMimeType, buffer: plain });
+        await page.getByText('Plain raster', { exact: true }).waitFor();
+        const control = await decodePng(page, (await save()).layers[0].dataUrl);
+        for (let i = 0; i < paint.data.length; i += 4) {
+          checkRasterPixel(control.pixels.slice(i, i + 4), [...paint.data.subarray(i, i + 4)], 'Plain raster');
+        }
         await checkAdvanced(`fading-raster-${shape}`, buffer, [`${name} / Stroke`, name], 1, [
-          ...samples,
           [12, 10, [138, 0, 117, 255], 'original paint over the stroke', 1],
           [3, 3, [0, 0, 0, 0], 'diagonal gap outside the stroke'],
           [22, 18, [0, 0, 0, 0], 'unrelated transparent margin'],
@@ -1339,12 +1359,15 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
           assert.equal(stroke.opacity, 1);
           assert.deepEqual([source.x, source.y, source.width, source.height], [left, paintTop, paint.width, paint.height]);
           const paintPixels = await decodePng(page, source.dataUrl);
-          assert.deepEqual(paintPixels.pixels, [...paint.data], 'The editable raster preserves all original RGBA');
+          assert.deepEqual(paintPixels, control, 'The stroke leaves the original raster unchanged');
           const strokePixels = await decodePng(page, stroke.dataUrl);
           for (const [x, y, rgba] of samples) {
             if (rgba[3] === 0) continue;
-            assert.deepEqual(pixelAt(strokePixels, x - stroke.x, y - stroke.y), rgba, 'Editable outside stroke');
+            checkRasterPixel(pixelAt(strokePixels, x - stroke.x, y - stroke.y), rgba, 'Editable outside stroke');
           }
+        }, exported => {
+          assert.equal(pixelAt(exported, 12, 10)[3], 255, 'Center remains opaque');
+          for (const [x, y, rgba, label] of samples) checkRasterPixel(pixelAt(exported, x, y), rgba, label);
         });
       }
       await checkAdvanced('gradient-shape-outset', gradientShapeOutsetFixture(), [

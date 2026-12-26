@@ -136,7 +136,9 @@ On 26 December 2026 we ran the [18-file comparison](#translucent-strokes-group-o
 
 Across the whole mixed-stroke file, the maximum channel difference per pixel fell at 1,508 pixels and increased at none. Alpha differences of at least 128 fell from 832 to 220 in each engine. Total alpha mismatches fell from 3,679 to 2,171 in Chromium and from 3,657 to 2,149 in WebKit. Centered raster strokes and complex shapes can still differ by up to 244 levels. The other 17 imports and the earlier gradient and pattern row were unchanged.
 
-The 32-layer project retained both edits after a two-tab interruption in Chromium and WebKit. Separate generated rectangle and ellipse cases use no saved preview. They check the original raster pixels, the editable stroke, coverage along all four axes and the result after Save and Load. The new calculation is limited to isolated fading paint with a single three-pixel solid Normal outside stroke at full opacity.
+An offline Linux Firefox repeat of all 18 files also found 1,508 improved pixels, none worse and the other 17 imports unchanged. The 32-layer project retained both edits after a two-tab interruption in Chromium, WebKit, Firefox and installed Chrome. In Chromium and WebKit the same check passed with workers disabled.
+
+The new calculation is limited to isolated fading paint with a single three-pixel solid Normal outside stroke at full opacity. Separate generated rectangle and ellipse cases use no saved preview. They compare the editable paint with an unstyled copy in the same browser and verify the stroke along all four axes. Firefox can read a translucent red value of 255 back as 254. The analytic edge checks require exact alpha and allow one premultiplied color level at partial opacity. The unstyled comparison and the Save and Load checks require exact decoded pixels.
 
 ### Editing and reopening all 31 files
 
