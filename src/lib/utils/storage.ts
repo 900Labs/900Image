@@ -3,7 +3,7 @@ import type { ProjectFile } from './project';
 import { runRecoveryWorker } from './recovery-worker';
 import {
   DB_NAME, DB_VERSION, STORE_NAME, LEGACY_KEY, LISTING_INDEX, LARGE_CHECKPOINT_CHARS, LISTING_BATCH_KEYS,
-  isAutosaveKey, savedAtOf, projectEntry, readProject, projectTransaction, listUnindexed, sortEntries,
+  isAutosaveKey, savedAtOf, inspectProject, readProject, projectTransaction, listUnindexed, sortEntries,
   type AutosaveEntry, type RecoveryListingResult,
 } from './recovery-db';
 
@@ -174,17 +174,18 @@ export async function saveAutosave(project: ProjectFile, key: string, expectedSa
 export async function writeAutosave(project: ProjectFile, key: string, expectedSavedAt?: number): Promise<AutosaveWriteResult> {
   if (!Number.isFinite(project.savedAt) || (expectedSavedAt !== undefined && !Number.isFinite(expectedSavedAt))) return 'failed';
   return changeAutosave(key, expectedSavedAt, (store) => {
-    const chars = project.layers.reduce((n, layer) => n + layer.dataUrl.length + (layer.maskDataUrl?.length ?? 0), 0);
+    // A canvas encoder can return an empty data URL instead of throwing.
+    // Validate before put even on a legacy database or a small replacement.
+    const candidate = inspectProject(key, project);
+    if (!candidate) throw new Error('Invalid recovery snapshot');
+    const { entry, chars } = candidate;
     const large = chars >= LARGE_CHECKPOINT_CHARS;
     // Only the storage layer supplies the listing. Restore still validates
     // the selected project and its timestamp against the actual record.
     const record: ProjectFile & { recoveryListing?: number[] } = { ...project };
     delete record.recoveryListing;
     if (large && key !== LEGACY_KEY && store.indexNames.contains(LISTING_INDEX)) {
-      const entry = projectEntry(key, record);
-      if (entry) {
-        record.recoveryListing = [LISTING_VERSION, entry.savedAt, entry.canvasWidth, entry.canvasHeight, entry.layerCount];
-      }
+      record.recoveryListing = [LISTING_VERSION, entry.savedAt, entry.canvasWidth, entry.canvasHeight, entry.layerCount];
     }
     store.put(record, key);
     // In a temporary Chromium profile a large value can become unreadable if the

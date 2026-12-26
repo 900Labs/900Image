@@ -70,7 +70,7 @@ Some nested groups open with a visible **/ Composite** layer. The original paint
 
 Editing happens on your device. 900Image has no image upload service, analytics or telemetry. The browser downloads the app files and checks for updates. Project files embed layer images and reject external image URLs.
 
-The editor periodically saves [recovery copies](docs/user-guide.md#recover-a-project) in this browser profile for this site. **Restore** opens a checkpoint that may be older than your last edit. Private browsing, clearing site data or running out of storage can prevent recovery. Use **Save** to download a project file after an autosave warning or before switching browsers.
+The editor periodically saves [recovery copies](docs/user-guide.md#recover-a-project) in this browser profile for this site. **Restore** opens a checkpoint that may be older than your last edit. The development build [keeps the previous copy](docs/release/project-compatibility.md#interrupted-editing-and-color-profiles) if the browser returns an empty image while saving a layer or mask. Private browsing, clearing site data or running out of storage can prevent recovery. Use **Save** to download a project file after an autosave warning or before switching browsers.
 
 ## Performance and limits
 

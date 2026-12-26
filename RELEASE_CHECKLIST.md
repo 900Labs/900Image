@@ -44,6 +44,8 @@ Repeat the [desktop and language checks](docs/release/desktop-accessibility-lang
 
 Repeat the [real-project comparisons and installed RC2 upgrade](docs/release/project-compatibility.md). Record import fidelity separately from save and reload results. Check that the old build still opens offline after an interrupted update and that the retry preserves the recovery copies.
 
+Repeat the [interrupted edits and Display P3 checks](docs/release/project-compatibility.md#interrupted-editing-and-color-profiles). Verify the earlier edit after rollback and the new mask after retry. Compare converted pixels with the same browser’s reference with and without workers.
+
 Check a version 3 project with translucent clipping and a separate raster mask. Verify Save, Load, undo, recovery, export and safe rejection in the published RC2 editor. Repeat with Lighter Color and Darker Color alone, including hidden layers. Expect version 3. Remove all clips and switch back to Normal. Confirm the editor chooses version 1 or 2 according to the adjustment settings.
 
 For changes to PSD loading, filtering, rendering or memory limits, use the [full-size reliability checks](docs/release/large-image-and-psd.md) to compare the worker and fallback, verify recovery and check layered exports. Repeat 16 MP JPEG recovery in both modes at 1536 MiB. Repeat with `--sessions` to alternate between two large recovery copies four times in the same page, then check Undo and Redo. Run `--concurrent` separately to verify that both projects survive when their timers are due together. Use a fresh container per attempt. Run with and without `--memory` and record the browser, sampled phase peaks, total peak memory, out-of-memory kills and every failure alongside the passes.

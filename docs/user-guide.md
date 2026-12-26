@@ -96,7 +96,7 @@ If you used this site before the update, the list may take longer to appear beca
 
 **Save** downloads the current project. **Restore** opens a browser copy that may be missing edits made since the last automatic save. Before switching large projects, check that the download finished. Use **Load** to reopen the downloaded file.
 
-If autosave fails, use **Save** right away and check that the project file downloaded. The editor leaves any previous copy in place and retries at the next automatic save. Keep the tab open until you have a backup.
+If autosave fails, keep the tab open. Use **Save** and check that the project file downloaded. If the browser could not encode a layer or mask, the unsaved dot stays visible. Close other unused tabs and try **Save** again. The editor keeps the previous recovery copy and retries at the next automatic save. **Restore** can only bring back the last successful checkpoint.
 
 Recovery copies stay in IndexedDB even after a project download. Private browsing, clearing site data or a full storage quota can prevent recovery. A final save when closing the tab is never guaranteed. Keep a project file for important work.
 

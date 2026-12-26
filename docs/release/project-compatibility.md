@@ -117,15 +117,41 @@ The following comparisons used eleven additional [psd-tools files](https://githu
 
 In Chromium and WebKit, a masked translucent stack and a separate pass-through stack with Lighter Color both saved as version 3. Advancing the browser clock by 30 seconds, waiting for the IndexedDB write, reloading and choosing **Restore** recovered each project except for its save time. Loading either file in the verified RC2 distribution produced an unsupported-version message. Saving the existing document again confirmed that its layers and active ID were unchanged.
 
+## Interrupted editing and color profiles
+
+On 26 December 2026, the development build (`48e5aff5336e` service worker) recovered two versions of each of seven public PSDs in Chromium and WebKit. All 14 runs preserved the imported layer order, active layer, settings, decoded paint and mask pixels, and exported composite at each recovery point. Only the save time could change.
+
+The [pinned projects](#what-the-public-files-showed) were the nine-layer and eighteen-layer designs, `masks.psd`, `masks2.psd`, `clipping-mask2.psd`, `hidden-groups.psd` and [nested adjustment composition 1](#nested-and-isolated-adjustments). They imported as 3 to 23 layers. The comparisons start from what 900Image imported. The source fidelity differences above still apply.
+
+1. Save a visible brush edit on a new layer. Load that project in a fresh browser context and wait for a committed recovery copy.
+2. Hide part of the edit with a mask. Trigger a page exit checkpoint and abort the IndexedDB transaction after the write request succeeds. Check for an autosave warning and unsaved changes. Close the tab and restore the previous brush edit.
+3. Paint the mask again and make the browser return an empty image for that mask. Check for a warning and no write. Retry successfully, close the tab and restore the updated mask. Compare each restored version against its own downloaded project and rendered PNG.
+
+The injected cases suspend the periodic timer in those tabs. The regular recovery suite exercises the real timer. Earlier code could replace the good copy with an unreadable record when the encoder returned `data:,`. Separate Chromium checks on databases with and without a listing index now preserve the previous timestamp and project after that failure.
+
+In a separate local check, Chromium reported a renderer crash after a visible mask stroke on the 23-layer input with its new brush layer. The test deliberately ended only that tab before a second checkpoint. A fresh tab restored the committed brush edit without the unsaved stroke. Repainting and retrying saved the new mask, which survived a second reopen. This check covered one renderer failure on desktop.
+
+Two additional Chromium runs used a generated 2900 × 2900 PSD with two full-size layers and a mask. Adding paint and a mask brought the total to 33.64 and then 42.05 million pixels, above the 32 million pixel worker budget. Both versions recovered with workers available and with the Worker API removed. These desktop runs used no imposed memory cap.
+
+### Embedded Display P3
+
+A separate test seeded two translucent masked layers at 2900 × 2900 and 1800 × 1800 directly in a fresh recovery store. All four PNGs contained an `iCCP` chunk and exceeded the bitmap size threshold. Their combined 23.3 million pixels fit the worker budget. Chromium and WebKit each returned a fallback from the recovery worker and terminated it. Both also passed with the Worker API removed.
+
+In all four runs the downloaded layer metadata and all four decoded pixel hashes matched the same browser’s native image decode, canvas draw and PNG round trip with equivalent readback settings. This verifies recovery after browser color conversion. It does not establish preservation of the original ICC bytes, agreement between browsers or PSD color management.
+
 ## Repeat a project check
 
 After a production build, use a local file and optionally an independent reference PNG. Supply the paths through environment variables. The command below uses the repository fixture.
 
 ```sh
 npm run fixtures:release
-PROJECT_INPUT=release-fixtures/layered-12x10.psd npm run test:project -- --browser=chromium --width=12 --height=10 --layers=3
+PROJECT_INPUT=release-fixtures/layered-12x10.psd npm run test:project -- --browser=chromium --width=12 --height=10 --layers=3 --recovery
+npm run test:profile -- chromium
+npm run test:profile -- webkit --no-workers
 ```
 
+- `--recovery` adds the interrupted edits above. Allow room for the new layer and its mask. Add `--no-workers` to remove the Worker API during recovery. Omit `--recovery` for the two ordinary round trips.
+- Run `test:profile` in Chromium and WebKit with and without `--no-workers`. It generates its own inputs and requires embedded Display P3 support. CI uses the repository PSD in all four browser jobs and checks the synthetic profile in Chromium.
 - `PROJECT_INPUT` accepts PSD, PNG, JPEG or WebP. `PROJECT_REFERENCE` accepts a raster reference. With no reference, raster images use the browser decoder and PSDs only get round-trip checks. The edit step requires room for one more full-size layer.
 - `--tolerance=N` applies only to the initial comparison and defaults to zero. A mismatch produces a nonzero exit after the round trips. A report of accurate persistence can accompany a failed reference check.
 - `PROJECT_EXPECTED` optionally supplies JSON with `width`, `height`, `layerCount` or a bottom-to-top `layers` array. Use one object per layer. For example, `{"layers":[{},{"hasMask":true,"clipped":false},{"visible":false}]}` checks the mask, clipping state and hidden marker in the fixture.
@@ -145,6 +171,7 @@ npm run test:upgrade -- chromium --rc2
 
 The `--rc2` option selects the installed version 2 workflow. CI verifies the pinned archive before running this check in Chromium and Edge. The existing RC1 tests continue to check version 1 compatibility.
 
+- **Installed Chrome 159 on macOS.** On 26 December 2026, an interrupted upgrade kept the shipped offline app available. After a successful retry to `48e5aff5336e` and a cold offline restart, Restore and Load preserved the version 2 PSD project, including masks, adjustments and composite pixels.
 - **Installed Chrome 158 on macOS.** On 14 December 2026, the test upgraded worker `310ff87847cb` to `452452060eeb` and, in a separate run, to `481214dc1911`. Both runs simulated an interrupted install before retrying. A cold offline launch transferred zero bytes over the network. Restore and manual Load preserved the four-layer RC2 project.
 - **Earlier installed Chromium 151 and Chrome 158 runs on macOS.** RC2 saved a masked PSD with four layers including an adjustment. A forced HTTP 503 during precaching left the old worker active, the old shell usable offline and the recovery record unchanged. Retrying replaced worker `310ff87847cb` with `64b416a081a6` (SHA-256 prefixes). After the server and browser stopped, a cold standalone launch used the service worker with zero network transfer. Restore and a separate JSON reload preserved the active layer, adjustment, masks, 12 × 10 flattened output and 6 × 5 active export.
 - **Two projects in one installed Chromium profile.** A separate local run also opened the nine-layer design in another RC2 window and added a visible brush edit. Two independent recovery records survived the same interruption and retry. Both reopened offline. The ten-layer project matched its RC2 download and exported pixels.

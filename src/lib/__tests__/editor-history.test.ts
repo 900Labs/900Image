@@ -7,6 +7,7 @@ import { i18n } from '../utils/i18n.svelte';
 import type { Layer } from '../types';
 import * as limits from '../utils/limits';
 import * as projects from '../utils/project';
+import { bytesToDataUrl, RASTER_FIXTURES } from './binary-fixtures';
 
 function expectHistoryFailure(action: () => void): void {
   const report = vi.spyOn(toast, 'error').mockImplementation(() => {});
@@ -107,8 +108,13 @@ describe('editor history', () => {
     resetEditor();
   });
 
+  afterEach(() => vi.restoreAllMocks());
+
   function addClippingStack() {
-    editor.newCanvas(8, 8);
+    // The default canvas stub has no PNG bytes. Use a matching 2x2 image
+    // for the snapshots that exercise clipping and recovery metadata.
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(bytesToDataUrl(RASTER_FIXTURES[0].bytes, 'image/png'));
+    editor.newCanvas(2, 2);
     editor.addBlankLayer();
     editor.addBlankLayer();
     editor.toggleLayerClipping();

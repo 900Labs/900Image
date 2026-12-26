@@ -496,6 +496,27 @@ describe('project clipping', () => {
   });
 });
 
+describe('project encoding failures', () => {
+  it.each(['data:,', 'data:image/png;base64,'])('keeps unsaved work when the mask encoder returns %s', async invalid => {
+    editor.newCanvas(2, 2);
+    editor.addBlankLayer();
+    editor.addLayerMask();
+    const layer = editor.activeLayer!;
+    vi.spyOn(layer.canvas, 'toDataURL').mockReturnValue(pngFixture);
+    const encode = vi.spyOn(layer.mask!, 'toDataURL').mockReturnValue(invalid);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    await expect(editor.saveProject()).rejects.toThrow('The browser could not encode this image.');
+    expect(click).not.toHaveBeenCalled();
+    expect(editor.isDirty).toBe(true);
+    await expect(editor.recoverySnapshot()).rejects.toThrow('The browser could not encode this image.');
+    encode.mockReturnValue(pngFixture);
+    await expect(editor.recoverySnapshot()).resolves.toMatchObject({
+      layers: [{ dataUrl: pngFixture, maskDataUrl: pngFixture }],
+    });
+  });
+});
+
 describe('project validation', () => {
   it('accepts an embedded PNG project layer', () => {
     const project = validateProjectFile(validProject());

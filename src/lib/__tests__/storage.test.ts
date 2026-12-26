@@ -250,7 +250,7 @@ describe('IndexedDB recovery', () => {
     const file = { ...maskedProject(100), recoveryListing: [1, 999, 3, 3, 3] };
     await storage.saveAutosave(file, 'autosave:good');
     await storage.saveAutosave(file, 'autosave');
-    await storage.saveAutosave({ ...file, version: 99 }, 'autosave:bad');
+    await writeRaw([['autosave:bad', { ...maskedProject(100), version: 99 }]]);
     expect(await readRaw('autosave:good')).toHaveProperty('recoveryListing', [1, 100, 2, 2, 1]);
     expect(await readRaw('autosave')).not.toHaveProperty('recoveryListing');
     expect(await readRaw('autosave:bad')).not.toHaveProperty('recoveryListing');
@@ -309,9 +309,7 @@ describe('IndexedDB recovery', () => {
 
   it('queues a blind read after large writes in the same transaction, but skips it for small or stale writes', async () => {
     const key = 'autosave:large';
-    const large = project(200);
-    large.layers[0].dataUrl = 'x'.repeat(512 * 1024);
-    large.layers[0].maskDataUrl = 'y'.repeat(512 * 1024);
+    const large = maskedProject(200);
     const operations: { op: string; key: unknown; tx: IDBTransaction }[] = [];
     const put = IDBObjectStore.prototype.put;
     const get = IDBObjectStore.prototype.get;
@@ -347,7 +345,7 @@ describe('IndexedDB recovery', () => {
     const key = 'autosave:read-failure';
     const previous = project(100);
     const large = project(200);
-    large.layers[0].dataUrl = 'x'.repeat(1024 * 1024);
+    large.layers[0].dataUrl = png.padEnd(1024 * 1024);
     await writeRaw([[key, previous]]);
     const get = IDBObjectStore.prototype.get;
     let reads = 0;
@@ -365,6 +363,42 @@ describe('IndexedDB recovery', () => {
     expect(await readRaw(key)).toEqual(previous);
     expect(await storage.writeAutosave(large, key, 100)).toBe('written');
     expect(await readRaw(key)).toEqual(large);
+  });
+
+  it.each([
+    { database: 'indexed', image: 'paint', field: 'dataUrl' },
+    { database: 'indexed', image: 'mask', field: 'maskDataUrl' },
+    { database: 'legacy', image: 'paint', field: 'dataUrl' },
+    { database: 'legacy', image: 'mask', field: 'maskDataUrl' },
+  ] as const)('rejects failed $image encoding before writing to a $database database', async ({ database, field }) => {
+    if (database === 'legacy') (await openExistingDatabase()).close();
+    const key = 'autosave:existing';
+    const newKey = 'autosave:new';
+    const previous = maskedProject(100);
+    expect(await storage.saveAutosave(previous, key)).toBe(true);
+    const previousRecord = await readRaw(key);
+    expect(previousRecord).toEqual(database === 'indexed'
+      ? { ...previous, recoveryListing: [1, 100, 2, 2, 1] }
+      : previous);
+
+    const retry = field === 'maskDataUrl' ? maskedProject(200) : project(200);
+    const secondLayer = { ...project(200).layers[0], id: 'layer-2', name: 'Layer 2', maskDataUrl: png, maskEnabled: true };
+    retry.layers.push(secondLayer);
+    const failed = { ...retry, layers: [retry.layers[0], { ...secondLayer, [field]: 'data:,' }] };
+
+    const put = vi.spyOn(IDBObjectStore.prototype, 'put');
+    await expect(storage.writeAutosave(failed, newKey)).resolves.toBe('failed');
+    await expect(storage.writeAutosave(failed, key, previous.savedAt)).resolves.toBe('failed');
+    expect(put).not.toHaveBeenCalled();
+    expect(await readRaw(newKey)).toBeUndefined();
+    expect(await readRaw(key)).toEqual(previousRecord);
+    await expect(storage.loadAutosave(key, previous.savedAt)).resolves.toMatchObject(previous);
+
+    await expect(storage.writeAutosave(retry, key, previous.savedAt)).resolves.toBe('written');
+    await expect(storage.loadAutosave(key, retry.savedAt)).resolves.toMatchObject(retry);
+    await expect(storage.listAutosaves()).resolves.toEqual([
+      { key, savedAt: retry.savedAt, canvasWidth: 2, canvasHeight: 2, layerCount: 2 },
+    ]);
   });
 
   it('distinguishes invalid write metadata from a stale revision', async () => {

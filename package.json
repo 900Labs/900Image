@@ -39,6 +39,7 @@
     "test:recovery": "node scripts/recovery-smoke.mjs",
     "test:layers": "node scripts/layered-output.mjs",
     "test:psd": "node scripts/psd-compatibility.mjs",
+    "test:profile": "node scripts/recovery-profile.mjs",
     "test:project": "node scripts/project-compatibility.mjs",
     "test:large-image": "node scripts/large-image.mjs",
     "test:chooser": "node scripts/recovery-chooser.mjs",

@@ -394,7 +394,11 @@ function readAdjustmentVersion(value: unknown, layerName: string): AdjustmentVer
 }
 
 function canvasToPngDataUrl(canvas: HTMLCanvasElement): string {
-  return canvas.toDataURL('image/png');
+  const url = canvas.toDataURL('image/png');
+  if (!url.startsWith(PROJECT_DATA_URL_PREFIX) || url.length === PROJECT_DATA_URL_PREFIX.length) {
+    throw new UserFacingError('The browser could not encode this image.');
+  }
+  return url;
 }
 
 // Some canvas implementations shift color on each PNG reload at partial
