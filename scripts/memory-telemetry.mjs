@@ -9,7 +9,7 @@ const profileSampleLimit = 20_000;
 // Sample only an isolated cgroup v2 root, as used in the constrained runs.
 // The kernel peak includes file caches and all earlier phases of this run.
 export function memoryTelemetry(runMode, memoryEnabled) {
-  const disabled = { phase() {}, stop() {}, startProfile() {}, finishProfile() {} };
+  const disabled = { phase() {}, stop() {}, startProfile() {}, finishProfile() {}, anonymousBytes() { return NaN; } };
   if (!memoryEnabled) return disabled;
   const read = (name, pattern) => {
     try {
@@ -56,6 +56,7 @@ export function memoryTelemetry(runMode, memoryEnabled) {
     startKills = endKills;
   }
   return {
+    anonymousBytes() { return read('stat', /^anon (\d+)$/m); },
     phase(next) {
       stop();
       label = next;
@@ -90,4 +91,16 @@ export function reportSaveProfile(runMode, label, intervals, profile) {
   }
   console.log(runMode, 'save-profile', label, 'missed_subintervals=' + (profile ? missed : 'unavailable'),
     'dropped_samples=' + (profile?.dropped ?? 'unavailable'));
+}
+
+// These counters overlap: report each boundary and delta separately, never a sum.
+export function reportSaveRetention(runMode, before, after) {
+  for (const [name, key] of [['cgroup_anon_bytes', 'anonymousBytes'], ['reader_backing_bytes', 'backingStorageSize']]) {
+    const start = before[key], end = after[key];
+    const available = Number.isFinite(start) && Number.isFinite(end);
+    console.log(runMode, 'save-retention', name,
+      'undo_draw=' + (Number.isFinite(start) ? start : 'unavailable'),
+      'save_verified=' + (Number.isFinite(end) ? end : 'unavailable'),
+      'delta=' + (available ? end - start : 'unavailable'));
+  }
 }

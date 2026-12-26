@@ -80,6 +80,10 @@ Use **Save** or Ctrl+S on Windows and Linux, or Command+S on macOS, to download 
 
 The dot beside **Save** marks unsaved changes. Finish or reset an active edit first. The editor asks before replacing unsaved work with a new canvas, a PSD, a project file or a recovered project. Your browser may also warn when you leave. The dot clears when the editor starts the project download. If you cancel the browser's save dialog, download the file again before leaving.
 
+While the editor prepares a download, wait for **Save**, **Undo** and **Redo** to become available again. The file captures the project when you pressed **Save**. If you make another edit while waiting, save again to include it.
+
+On a slow device the browser can withdraw permission to start a download while a large project is being prepared. If Save reports an encoding error and no download starts, keep the tab open and press **Save** again. After that timeout the editor uses its ordinary saving method for the rest of the tab session.
+
 ### Recover a project
 
 The editor checks for changes about every 30 seconds and tries again when the page becomes hidden. Each open project with layers gets its own recovery copy in this browser profile on this site. A second tab can edit independently. If two tabs edit the same recovered copy, the editor saves each version separately. When both tabs are due to save at once, one may wait briefly for the other to finish.

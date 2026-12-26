@@ -65,7 +65,7 @@ Use `--paint` to advance the paused clock by 40 ms after each Restore, Undo and 
 
 Normally, `save-N` starts before clicking Save and ends when Playwright has completed the click and observed the download event. The separate `verify-N` phase includes waiting for the completed file and comparing its hash. A download event alone cannot establish that the saved file is complete.
 
-Add `--profile-save` to time the layer and mask PNGs, JSON assembly and download separately. The test expects one layer followed by one mask. Chromium timestamps the calls independently of the paused page clock. Assembly includes metadata and size checks after the second PNG. The final window runs from the object URL request until Playwright reports a completed file. It includes browser and test overhead. With profiling enabled, the test waits for the file before starting `verify-N`. It hashes the downloaded JSON, excluding only the save timestamp.
+Add `--profile-save` to time a download. The ordinary path reports the layer PNG, mask PNG and JSON assembly separately. The worker path reports bitmap capture, combined PNG and JSON encoding, Blob handoff and download completion. Chromium timestamps the calls independently of the paused page clock. The final window runs from the object URL request until Playwright reports a completed file. It includes browser and test overhead. With profiling enabled, the test waits for the file before starting `verify-N`. It hashes the downloaded JSON, excluding only the save timestamp.
 
 With both profiling and memory counters enabled, the sampler requests a reading every 5 ms during Save and download, compared with 25 ms otherwise. It excludes readings that could cross a stage boundary. Check `missed_subintervals` and `dropped_samples`. A short stage can have no usable samples. Timings still work without memory counters.
 
@@ -81,9 +81,24 @@ For phase measurements, add `--memory` to the chooser test or a single-mode JPEG
 
 For small PSD fixtures, the advanced cases start in a fresh browser profile. Use `--single-session` to repeat the original continuous sequence. Both modes check that the Export button is ready before the 20-second download wait begins. On failure, record the browser, fixture, stage, click, download and dialog status. Keep the first failure even if a repeat passes.
 
+## Save after Undo in a worker
+
+**26 December 2026.** We repeated the nine 1536 MiB cases below on `ed516d93`. Five completed. Chromium lost Redo twice without sampling, once with sampling and once after five recovery clicks. The earlier series completed eight of nine. Use the same input and record each failure. A passing run alone gives little evidence about reliability under this limit.
+
+The updated build (service worker `e558b6c2c696`) moves bitmap encoding and JSON assembly into a short-lived worker for eligible manual saves. The page receives the finished file. In Chromium 151 and WebKit 26.5, a separate 3000 × 3000 test compared the decoded download to ordinary PNGs of the live paint and mask at capture. Both surfaces included partial opacity. Every byte matched on both engines. Installed Chrome 159 also completed five worker downloads at 4000 × 4000 with the fourth reply held while the test tried Save and history commands.
+
+```bash
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --expect-save-worker --hold-save
+npm run test:chooser -- --full --existing --history --late-alpha --paint --repeat --memory --save-retention --expect-save-worker
+```
+
+The first command verifies that one worker per Save receives both bitmaps, returns a JSON Blob and terminates. The second runs separately in an isolated Linux container. Repeat it with `--persistent` for a disk-backed profile. Omit `--expect-save-worker` on the earlier build. Compare anonymous memory immediately after the Undo draw with the reading after the fourth download has been verified and removed. The reader's backing storage overlaps the container measurement. Do not add them. Neither measurement forces collection.
+
+Keep those diagnostics separate from the [ordinary runs on draft #36](https://github.com/900Labs/900Image/pull/36). The stress test waits for each download, with no worker interception. It checks all five files, viewport draws and recovery reads. The total container peak includes file cache. A low reading after Save can still hide a large temporary allocation during encoding or reconstruction.
+
 ## Mask reconstruction after Save
 
-**26 December 2026.** The selected build (worker `9410b8b8135f`) stages one large mask before reading the current document or allocating new paint. This changes when the editor needs memory. A 4000 × 4000 RGBA mask still requires 64,000,000 bytes, and now overlaps the outgoing reads. Any additional masks wait until their layers are restored. The manual Save writer and the 80 MiB project limit are unchanged.
+**26 December 2026.** The selected build in this earlier comparison (`ed516d93`, worker `9410b8b8135f`) stages one large mask before reading the current document or allocating new paint. This changes when the editor needs memory. A 4000 × 4000 RGBA mask still requires 64,000,000 bytes, and now overlaps the outgoing reads. Any additional masks wait until their layers are restored. The manual Save writer and the 80 MiB project limit are unchanged.
 
 **Recovery from a failed Redo.** Run the `--retry-redo` check above with `--noise-rgb` and again with `--wide-rgb`. On each 2048 × 2048 project we refused the first mask allocation, interrupted a paint upload on the next attempt, then simulated a mask context reporting loss after upload. The first failure made no outgoing pixel reads and allocated no new paint. The other failures released both temporary canvases. We verified a new alert, both history controls and a matching download each time. The fourth Redo succeeded without reloading. All eight downloads per session matched. The test injects the reported loss and does not reproduce an actual GPU failure.
 

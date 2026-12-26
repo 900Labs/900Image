@@ -1,6 +1,8 @@
 import { UserFacingError } from './limits';
+import { PROJECT_DATA_URL_PREFIX } from './project-blob';
 
-export const PROJECT_DATA_URL_PREFIX = 'data:image/png;base64,';
+export { PROJECT_DATA_URL_PREFIX };
+
 const BLOB_URL_THRESHOLD = 4 * 1024 * 1024;
 const BASE64_CHUNK_CHARS = 256 * 1024;
 

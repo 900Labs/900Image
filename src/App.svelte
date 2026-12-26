@@ -46,6 +46,7 @@
   const recovery = new RecoverySession();
   let entries = $state.raw<AutosaveEntry[] | null>(null);
   let recoveryBusy = $state(false);
+  let pendingSave = $state.raw<Promise<number> | null>(null);
   let returning = $state(false);
   let checkId = 0;
   const activeDialog = $derived(entries ? 'autosave' : dialog);
@@ -142,6 +143,10 @@
     if (activeDialog || e.defaultPrevented || e.isComposing || e.altKey || editingField(e.target)) return;
     const key = shortcutKey(e);
     if (e.metaKey || e.ctrlKey) {
+      if (pendingSave && (key === 'z' || key === 'y' || key === 's')) {
+        e.preventDefault();
+        return;
+      }
       if (key === 'z' && !e.shiftKey) editor.undo();
       else if (key === 'y' || (key === 'z' && e.shiftKey)) editor.redo();
       else if (key === 'e') openDialog('export');
@@ -174,10 +179,20 @@
     }
   }
 
-  function handleSaveProject() {
-    editor.saveProject()
-      .then(version => toast.success(i18n.t(version === 3 ? 'toast.projectSavedV3' : version === 2 ? 'toast.projectSavedV2' : 'toast.projectSaved')))
-      .catch((error) => toast.error(`${i18n.t('toast.saveFailed')}: ${getErrorMessage(error)}`));
+  async function handleSaveProject() {
+    if (pendingSave) return;
+    const version = editor.changeVersion;
+    try {
+      pendingSave = editor.saveProject();
+      const format = await pendingSave;
+      if (version === editor.changeVersion) {
+        toast.success(i18n.t(format === 3 ? 'toast.projectSavedV3' : format === 2 ? 'toast.projectSavedV2' : 'toast.projectSaved'));
+      }
+    } catch (error) {
+      toast.error(`${i18n.t('toast.saveFailed')}: ${getErrorMessage(error)}`);
+    } finally {
+      pendingSave = null;
+    }
   }
 
   function confirmReplacement(): boolean {
@@ -296,8 +311,13 @@
   onMount(() => {
     void checkRecovery();
     const autosave = new PeriodicAutosave(checkpoint);
-    const timer = setInterval(() => {
+    const periodic = () => {
       if (!entries && editor.layers.length) void autosave.periodic();
+    };
+    const timer = setInterval(() => {
+      // Only periodic work waits. Page hide still checkpoints immediately.
+      if (pendingSave) void pendingSave.then(periodic, periodic);
+      else periodic();
     }, 30000);
     function saveOnExit() {
       void autosave.immediate();
@@ -332,6 +352,7 @@
       onrotate={(trigger) => openDialog('rotate', trigger)}
       onbatch={(trigger) => openDialog('batch', trigger)}
       onprint={(trigger) => openDialog('print', trigger)}
+      savingProject={pendingSave !== null}
       onsaveproject={handleSaveProject}
       onloadproject={handleLoadProject}
       onrecover={(trigger) => checkRecovery(true, trigger)}

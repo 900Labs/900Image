@@ -10,7 +10,8 @@ import { magicWandSelect } from '../canvas/magic-wand';
 import { getGradientAxis, getGradientBounds } from '../canvas/gradient';
 import { loadImageFromFile } from '../utils/image';
 import { importPsdFromFile } from '../utils/psd-import';
-import { exportProject, importProject, downloadProject, loadProjectFile, type ProjectFile } from '../utils/project';
+import { startProjectSave } from '../utils/project-save';
+import { exportProject, importProject, downloadProject, downloadProjectBlob, loadProjectFile, type ProjectFile } from '../utils/project';
 import { i18n } from '../utils/i18n.svelte';
 import { toast } from './toast.svelte';
 import {
@@ -1983,10 +1984,23 @@ class EditorStore {
     if (this.isDocumentEditPending) throw new Error(i18n.t('autosave.finishEdit'));
     const version = this.changeVersion;
     const document = this.documentVersion;
-    const project = await exportProject(this.layers, this.width, this.height, this.activeLayerId);
-    downloadProject(project);
+    const activeLayerId = this.activeLayerId;
+    const job = startProjectSave(this.layers, this.width, this.height, activeLayerId);
+    const saved = job && await job;
+    let format: number;
+    if (saved) {
+      downloadProjectBlob(saved.blob);
+      format = saved.version;
+    } else {
+      // A failed worker may have yielded to edits. Never silently recapture
+      // newer pixels (or a different document) for the original Save click.
+      if (job) this.assertUnchanged(version);
+      const project = await exportProject(this.layers, this.width, this.height, activeLayerId);
+      downloadProject(project);
+      format = project.version;
+    }
     if (version === this.changeVersion && document === this.documentVersion) this.isDirty = false;
-    return project.version;
+    return format;
   }
 
   async loadProject(file: File): Promise<void> {
