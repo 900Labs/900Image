@@ -12,6 +12,7 @@ interface Knot {
 }
 
 export interface PsdVectorPlan extends Rect {
+  rectangle?: boolean;
   draw(ctx: CanvasRenderingContext2D): void;
 }
 
@@ -66,6 +67,7 @@ export function planPsdVector(
 
   return {
     x, y, width: right - x, height: bottom - y,
+    rectangle: isRectangle(knots, x, y, right, bottom),
     draw(ctx) {
       ctx.save();
       ctx.fillStyle = `rgb(${rgb.join(', ')})`;
@@ -87,6 +89,21 @@ export function planPsdVector(
       ctx.restore();
     },
   };
+}
+
+// Only straight, pixel-aligned sides can be checked against a pattern tile.
+function isRectangle(knots: Knot[], left: number, top: number, right: number, bottom: number) {
+  if (knots.length !== 4) return false;
+  const corners = new Set<number>();
+  for (const [i, { incoming, anchor, outgoing }] of knots.entries()) {
+    const { x, y } = anchor;
+    if ((x !== left && x !== right) || (y !== top && y !== bottom) ||
+        incoming.x !== x || outgoing.x !== x || incoming.y !== y || outgoing.y !== y) return false;
+    const next = knots[(i + 1) % 4].anchor;
+    if (x !== next.x && y !== next.y) return false;
+    corners.add((x === left ? 0 : 1) + (y === top ? 0 : 2));
+  }
+  return corners.size === 4;
 }
 
 function readPoint(x: number, y: number, width: number, height: number): Point | undefined {

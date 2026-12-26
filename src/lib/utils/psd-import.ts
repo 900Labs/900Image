@@ -8,7 +8,7 @@ import { createPsdAdjustmentPlan, planPsdBrightness, type PsdAdjustmentPlan } fr
 import { planPsdColorAdjustment } from './psd-color-adjustments';
 import { drawPsdGroup } from './psd-group-composite';
 import { planPsdGroup, type PsdGroupPlan } from './psd-group-plan';
-import { hasDefaultBlendRanges, MAX_LAYER_EFFECT_WORK_PIXELS, planPsdClippedStrokes, planPsdEffects, type PsdEffectPlan } from './psd-effects';
+import { hasDefaultBlendRanges, isolatedStrokeFrame, MAX_LAYER_EFFECT_WORK_PIXELS, planPsdClippedStrokes, planPsdEffects, type PsdEffectPlan } from './psd-effects';
 import { planPsdGradient, type PsdGradientPlan } from './psd-gradient';
 import {
   applyNestedGroupMask, applyPsdMaskIntersection, balanceGroupMask, decodeZipMask, hasSoftPsdMask, projectPsdMask, validPsdMaskRle,
@@ -62,7 +62,7 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
   const width = psd.width;
   const height = psd.height;
   validateCanvasSize(width, height, 'PSD canvas');
-  const { items, groupMaskUsage, documentAdjustments, approximate: approximateStructure } = collectPsdLayers(psd);
+  const { items, groupMaskUsage, documentAdjustments, approximate: approximateStructure } = collectPsdLayers(psd, getCompositeImageData);
   let approximate = approximateStructure;
   const layers: Layer[] = [];
   const groupPixels = new Map<PsdRasterMask, PixelData>();
@@ -556,13 +556,19 @@ export function validatePsdStructure(psd: Psd): void {
   collectPsdLayers(psd);
 }
 
-function collectPsdLayers(psd: Psd) {
+type ReadComposite = (psd: Psd) => PixelData | undefined;
+
+function collectPsdLayers(psd: Psd, readComposite?: ReadComposite) {
   const result: ImportablePsdLayer[] = [];
   const runs: DocumentAdjustmentRun[] = [];
   let remainingAdjustments = LIMITS.maxLayers;
   let approximate = false;
-  let decodedBytes = 0;
-  let retainedBytes = 0;
+  // ag-psd has already decoded these shared tiles, even if a style is skipped.
+  const patternBytes = (owner: Psd | PsdLayer) =>
+    owner.patterns?.reduce((sum, tile) => sum + tile.data.byteLength, 0) ?? 0;
+  let tileBytes = patternBytes(psd);
+  let decodedBytes = tileBytes;
+  let retainedBytes = tileBytes;
   let lastSkipped = 0;
 
   function visit(
@@ -580,6 +586,10 @@ function collectPsdLayers(psd: Psd) {
     let passThroughBase: ImportablePsdLayer | undefined;
     let runEnd = 0;
     for (const [index, psdLayer] of psdLayers.entries()) {
+      const localTiles = patternBytes(psdLayer);
+      tileBytes += localTiles;
+      decodedBytes += localTiles;
+      retainedBytes += localTiles;
       if (!psdLayer.clipping) {
         hasBase = false;
         passThroughBase = undefined;
@@ -740,7 +750,7 @@ function collectPsdLayers(psd: Psd) {
       psd.children?.length === 1 && psd.children[0] === result[0].source &&
       psd.imageResources?.versionInfo?.hasRealMergedData && psd.rawCompositeData?.length) {
     result.length = 0;
-    decodedBytes = 0;
+    decodedBytes = tileBytes;
   }
   if (result.length === 0) {
     const bytesPerPixel = psdDecodedBytesPerPixel(psd.bitsPerChannel, psd.colorMode);
@@ -748,7 +758,7 @@ function collectPsdLayers(psd: Psd) {
   }
   const bytes = Math.max(decodedBytes, retainedBytes);
   const maskWork = planTranslucentGroupMasks(psd, groupMaskUsage, bytes, planNestedMasks(result, groupMaskUsage, bytes));
-  const styles = planStyles(psd, result, bytes, runs, maskWork);
+  const styles = planStyles(psd, result, bytes, runs, maskWork, readComposite);
   for (const item of result) {
     if (item.composite) {
       for (const [mask, step] of item.composite.groupMasks) groupMaskUsage.get(mask)!.compositeMask = step;
@@ -867,7 +877,11 @@ function canPairStrokes(layer: ImportablePsdLayer, base?: ImportablePsdLayer): b
 
 // Reserve all original layers and masks first. Optional paint is rendered one
 // layer at a time, so only the largest temporary working set needs to fit.
-function planStyles(psd: Psd, items: ImportablePsdLayer[], bytes: number, runs: DocumentAdjustmentRun[], maskWork: number) {
+function planStyles(
+  psd: Psd, items: ImportablePsdLayer[], bytes: number, runs: DocumentAdjustmentRun[], maskWork: number,
+  readComposite?: ReadComposite,
+) {
+  const sampled: { layer: ImportablePsdLayer; effect: PsdEffectPlan }[] = [];
   let count = items.length;
   let scratch = 0;
   let work = maskWork;
@@ -954,6 +968,11 @@ function planStyles(psd: Psd, items: ImportablePsdLayer[], bytes: number, runs: 
     const effects = eligible ? planPsdEffects(layer.source, layer, psd.imageResources?.globalAngle, psd, layer.layerOpacity)
       : canPairStrokes(layer, items[index - 1]) ? planPsdClippedStrokes(layer.source, layer) : [];
     if (!effects.length) continue;
+    // A new fill must not displace a later existing stroke or adjustment.
+    if (effects.length === 1 && effects[0].sampledStroke) {
+      sampled.push({ layer, effect: effects[0] });
+      continue;
+    }
     // The pair and vector contour cost more than the original raster outline.
     // A failed reservation consumes no work, bytes or layer slots.
     const fallback = effects[0].fallback;
@@ -973,7 +992,68 @@ function planStyles(psd: Psd, items: ImportablePsdLayer[], bytes: number, runs: 
   }
   const documentAdjustments = runs.filter(run => !items[run.index]?.clipped &&
     reserveStack(run.adjustments, estimatePixelBytes(psd.width, psd.height), true));
+  // Check optional pattern placement before allocating style layers. The
+  // composite is shared for verification only and released after planning.
+  let reference: PixelData | undefined;
+  let triedReference = false;
+  const pixels = psd.width * psd.height;
+  for (const { layer, effect } of sampled) {
+    const { rampBytes, patternFrame, verify } = effect.sampledStroke!;
+    const area = effect.width * effect.height;
+    const retained = 4 * area + rampBytes;
+    if (count >= LIMITS.maxLayers || bytes + retained + Math.max(scratch, effect.transientBytes) > LIMITS.maxDecodedDocumentBytes ||
+        work + effect.workPixels > MAX_LAYER_EFFECT_WORK_PIXELS) continue;
+    if (verify) {
+      if (!layer.visible || !patternFrame || !psd.children) continue;
+      if (!triedReference) {
+        triedReference = true;
+        if (readComposite && psd.channels === 4 &&
+            psd.imageResources?.versionInfo?.hasRealMergedData && psd.rawCompositeData?.length &&
+            pixels <= 1_048_576 && bytes + 4 * pixels + 512 * 1024 <= LIMITS.maxDecodedDocumentBytes &&
+            work + pixels <= MAX_LAYER_EFFECT_WORK_PIXELS) {
+          work += pixels;
+          try { reference = readComposite(psd); } catch { /* Optional evidence. Keep the original paint. */ }
+        }
+      }
+      if (!reference || work + 2 * area + effect.workPixels > MAX_LAYER_EFFECT_WORK_PIXELS) continue;
+      work += 2 * area;
+      if (!verify(reference)) continue;
+      const preview = reference;
+      let compared = false;
+      if (!isolatedStrokeFrame(psd.children, layer.source, patternFrame, other => {
+        if (compared) return false;
+        compared = true;
+        const behind = items.find(item => item.source === other)?.effects?.[0];
+        return !!behind && differentGradient(behind, patternFrame, preview);
+      })) continue;
+    }
+    if (reserve(retained, effect.transientBytes)) {
+      layer.effects = [effect];
+      work += effect.workPixels;
+    }
+  }
   return { approximate, bytes, documentAdjustments };
+}
+
+// Adjacent outlines can touch even when the underlying paint is separate.
+// Only a previously admitted gradient below the tile can be ruled out by
+// color. Reject it as ambiguous if it could have supplied a saved pixel.
+function differentGradient(effect: PsdEffectPlan, frame: Rect, preview: PixelData): boolean {
+  const gradient = effect.sampledStroke?.gradient;
+  if (!gradient || effect.blendMode !== 'normal' || effect.opacity !== 1) return false;
+  const pixel = new Uint8ClampedArray(4);
+  const right = Math.min(effect.x + effect.width, frame.x + frame.width);
+  const bottom = Math.min(effect.y + effect.height, frame.y + frame.height);
+  for (let y = Math.max(frame.y, effect.y); y < bottom; y++) {
+    for (let x = Math.max(frame.x, effect.x); x < right; x++) {
+      const at = (y * preview.width + x) * 4;
+      if (preview.data[at + 3] !== 255) continue;
+      gradient.sample(x, y, pixel, 0);
+      if (Math.abs(pixel[0] - preview.data[at]) <= 1 && Math.abs(pixel[1] - preview.data[at + 1]) <= 1 &&
+          Math.abs(pixel[2] - preview.data[at + 2]) <= 1) return false;
+    }
+  }
+  return true;
 }
 
 function planTextChecks(psd: Psd, items: ImportablePsdLayer[], bytes: number, lastSkipped: number) {

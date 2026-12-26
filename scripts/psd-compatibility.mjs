@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { writePsdBuffer } from 'ag-psd';
+import { initializeCanvas, readPsd, writePsdBuffer } from 'ag-psd';
 import { chromium, firefox, webkit } from 'playwright';
 import { preview } from 'vite';
 
@@ -401,26 +401,133 @@ function reducedOpacityStrokePairFixture() {
   ] });
 }
 
+const outsideStroke = {
+  enabled: true, position: 'outside', blendMode: 'normal', opacity: 1, size: { units: 'Pixels', value: 1 },
+};
+
+function fadingVectorLayer(name, stroke) {
+  return { name, left: 3, top: 2,
+    imageData: imageData(6, 6, (x, y) => [255, 0, 0, y > 0 && y < 5 ? [0, 255, 128, 64, 0, 0][x] : 0]),
+    vectorMask: { paths: [{ open: false, operation: 'combine', fillRule: 'non-zero',
+      knots: [[4, 3], [8, 3], [8, 7], [4, 7]].map(([x, y]) => ({ linked: false, points: [x, y, x, y, x, y] })),
+    }] },
+    vectorFill: {
+      type: 'solid', name: 'Fading paint', smoothness: 1,
+      colorStops: [
+        { color: { r: 255, g: 0, b: 0 }, location: 0, midpoint: 0.5 },
+        { color: { r: 255, g: 0, b: 0 }, location: 1, midpoint: 0.5 },
+      ],
+      opacityStops: [
+        { opacity: 1, location: 0, midpoint: 0.5 }, { opacity: 0, location: 1, midpoint: 0.5 },
+      ],
+    },
+    effects: { scale: 1, stroke: [{ ...outsideStroke, ...stroke }] },
+  };
+}
+
 function gradientShapeOutsetFixture() {
   return writePsdBuffer({ width: 12, height: 10, children: [
-    { name: 'Fading vector fill', left: 3, top: 2,
-      imageData: imageData(6, 6, (x, y) => [255, 0, 0, y > 0 && y < 5 ? [0, 255, 128, 64, 0, 0][x] : 0]),
-      vectorMask: { paths: [{ open: false, operation: 'combine', fillRule: 'non-zero',
-        knots: [[4, 3], [8, 3], [8, 7], [4, 7]].map(([x, y]) => ({ linked: false, points: [x, y, x, y, x, y] })),
-      }] },
-      vectorFill: {
-        type: 'solid', name: 'Fading paint', smoothness: 1,
-        colorStops: [
-          { color: { r: 255, g: 0, b: 0 }, location: 0, midpoint: 0.5 },
-          { color: { r: 255, g: 0, b: 0 }, location: 1, midpoint: 0.5 },
-        ],
-        opacityStops: [
-          { opacity: 1, location: 0, midpoint: 0.5 }, { opacity: 0, location: 1, midpoint: 0.5 },
-        ],
-      },
-      effects: { stroke: [{ enabled: true, position: 'outside', fillType: 'color', blendMode: 'normal',
-        color: { r: 0, g: 255, b: 0 }, opacity: 1, size: { units: 'Pixels', value: 1 } }] } },
+    fadingVectorLayer('Fading vector fill', { fillType: 'color', color: { r: 0, g: 255, b: 0 } }),
   ] });
+}
+
+function gradientStrokeFixture() {
+  const gradient = {
+    name: 'Opaque RGB ramp', type: 'solid', style: 'linear', smoothness: 1,
+    angle: 0, align: true, scale: 1, dither: false, reverse: false, offset: { x: 0, y: 0 },
+    colorStops: [
+      { color: { r: 24, g: 176, b: 232 }, location: 0, midpoint: 0.5 },
+      { color: { r: 240, g: 48, b: 16 }, location: 1, midpoint: 0.5 },
+    ],
+    opacityStops: [
+      { opacity: 1, location: 0, midpoint: 0.5 }, { opacity: 1, location: 1, midpoint: 0.5 },
+    ],
+  };
+  const stroke = { fillType: 'gradient', gradient };
+  const source = fadingVectorLayer('Gradient stroke source', stroke);
+  const buffer = writePsdBuffer({ width: 12, height: 10, children: [source] });
+  const [parsed] = readPsd(buffer, { skipLayerImageData: true, skipCompositeImageData: true }).children;
+  assert.equal(parsed.effects.scale, 1);
+  assert.deepEqual(parsed.effects.stroke, [{ ...outsideStroke, ...stroke }]);
+  return buffer;
+}
+
+const patternColors = [[17, 43, 199, 255], [203, 22, 57, 255], [12, 216, 103, 255], [220, 166, 35, 255]];
+const patternReference = { x: 5, y: 3 };
+const strokeSides = [
+  ...[4, 5, 6, 7].flatMap(x => [[x, 2], [x, 7]]),
+  ...[3, 4, 5, 6].flatMap(y => [[3, y], [8, y]]),
+];
+
+function patternColorAt(x, y) {
+  const column = ((x - patternReference.x) % 2 + 2) % 2;
+  const row = ((y - patternReference.y) % 2 + 2) % 2;
+  return patternColors[row * 2 + column];
+}
+
+function linkFixturePattern(buffer) {
+  // ag-psd 31.0.2 reads a boolean Lnkd but cannot serialize it. Replace the
+  // fixture's optional present flag in its sole effects block, keeping the
+  // declared section length and descriptor item count intact.
+  const section = buffer.indexOf('8BIMlfx2');
+  assert(section >= 0 && buffer.indexOf('8BIMlfx2', section + 8) === -1);
+  const start = section + 12;
+  const end = start + buffer.readUInt32BE(section + 8);
+  const placeholder = Buffer.from('\0\0\0\x07presentbool\x01');
+  const linked = Buffer.from('\0\0\0\0Lnkdbool\x01');
+  const offset = buffer.indexOf(placeholder, start);
+  assert(offset >= start && offset + placeholder.length <= end && end <= buffer.length);
+  buffer.copyWithin(offset + linked.length, offset + placeholder.length, end);
+  buffer.set(linked, offset);
+  buffer.fill(0, end - (placeholder.length - linked.length), end);
+}
+
+function patternStrokeFixture(stale = false, overlap = false) {
+  const label = stale ? 'Stale tile' : 'Linked tile';
+  const tile = {
+    name: 'Four opaque colors', id: 'outside-stroke-tile', x: 2, y: 2,
+    bounds: { x: 0, y: 0, w: 2, h: 2 }, data: new Uint8Array(patternColors.flat()),
+  };
+  const placement = { name: tile.name, id: tile.id, phase: { x: 0, y: 0 } };
+  const stroke = { fillType: 'pattern', present: true, pattern: placement };
+  const stalePixel = [94, 73, 52, 255];
+  const sideColor = (x, y) => stale && x === 8 && y === 5 ? stalePixel : patternColorAt(x, y);
+  const composite = imageData(12, 10, (x, y) => {
+    if (strokeSides.some(([sideX, sideY]) => sideX === x && sideY === y)) return sideColor(x, y);
+    if (x >= 4 && x < 8 && y >= 3 && y < 7) return [255, 0, 0, [255, 128, 64, 0][x - 4]];
+    if ((x === 3 || x === 8) && (y === 2 || y === 7)) {
+      return [...patternColorAt(x, y).slice(0, 3), Math.round(255 * Math.PI / 4)];
+    }
+    return [0, 0, 0, 0];
+  });
+  const buffer = writePsdBuffer({
+    width: 12, height: 10, imageData: composite, patterns: [tile],
+    imageResources: { versionInfo: { hasRealMergedData: true, writerName: '', readerName: '', fileVersion: 1 } },
+    children: [
+      { ...fadingVectorLayer(`${label} source`, stroke), referencePoint: patternReference },
+      ...(overlap ? [{ name: 'Cover', imageData: composite }] : []),
+    ],
+  });
+  linkFixturePattern(buffer);
+  initializeCanvas(() => { throw new Error('Expected only pixel data for the pattern fixture'); }, (width, height) => ({
+    width, height, data: new Uint8ClampedArray(width * height * 4),
+  }));
+  const parsed = readPsd(buffer, { useImageData: true, skipLayerImageData: true });
+  assert.equal(parsed.imageResources.versionInfo.hasRealMergedData, true);
+  assert.equal(parsed.channels, 4);
+  assert.deepEqual(parsed.patterns, [tile]);
+  assert.deepEqual(parsed.children[0].referencePoint, patternReference);
+  assert.equal(parsed.children[0].effects.scale, 1);
+  assert.deepEqual(parsed.children[0].effects.stroke, [{
+    ...outsideStroke, fillType: 'pattern', pattern: { ...placement, linked: true },
+  }]);
+  const merged = parsed.imageData;
+  assert.equal(merged.data[3], 0, 'Saved composite outside the stroke is transparent');
+  for (const [x, y] of strokeSides) {
+    const offset = (y * merged.width + x) * 4;
+    assert.deepEqual([...merged.data.subarray(offset, offset + 4)], sideColor(x, y), 'Serialized stroke witness');
+  }
+  return buffer;
 }
 
 function rasterTextFixture() {
@@ -1185,6 +1292,66 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         assert(!outside.clipped && !base.clipped);
         const paint = await decodePng(page, base.dataUrl);
         assert.deepEqual(pixelAt(paint, 2, 2), [255, 0, 0, 128]);
+      });
+      // The expanded contour runs from x=3 to x=9. With two stops, classic
+      // cubic interpolation between repeated endpoints is t/2 + 3t²/2 − t³.
+      const gradientSamples = [
+        [3, 4, [24, 176, 232, 255], 'first stop on the left side'],
+        [5, 2, [88, 138, 168, 255], 'one third across the top side'],
+        [6, 2, [132, 112, 124, 255], 'integer midpoint on the top side'],
+        [6, 7, [132, 112, 124, 255], 'horizontal midpoint on the bottom side'],
+        [8, 4, [214, 63, 42, 255], 'gradient reaches the transparent edge'],
+      ];
+      await checkAdvanced('gradient-outside-stroke', gradientStrokeFixture(), [
+        'Gradient stroke source / Stroke', 'Gradient stroke source',
+      ], 1, [
+        ...gradientSamples,
+        [5, 4, [255, 0, 0, 128], 'partly transparent paint stays unchanged'],
+        [7, 4, [0, 0, 0, 0], 'the stroke does not cover transparent paint inside the contour'],
+        [9, 4, [0, 0, 0, 0], 'outside the stroke'],
+      ], async project => {
+        const [stroke, paint] = project.layers;
+        assert(stroke.visible && !stroke.isAdjustment && !stroke.clipped && !stroke.maskDataUrl);
+        assert.equal(stroke.blendMode, 'normal');
+        assert.equal(stroke.opacity, 1);
+        const pixels = await decodePng(page, stroke.dataUrl);
+        for (const [x, y, rgba] of gradientSamples) {
+          assert.deepEqual(pixelAt(pixels, x - stroke.x, y - stroke.y), rgba, 'Editable gradient stroke');
+        }
+        assert.deepEqual(pixelAt(await decodePng(page, paint.dataUrl), 2, 2), [255, 0, 0, 128]);
+      });
+      await checkAdvanced('linked-pattern-outside-stroke', patternStrokeFixture(), [
+        'Linked tile source / Stroke', 'Linked tile source',
+      ], 1, [
+        ...strokeSides.map(([x, y]) => [x, y, patternColorAt(x, y), 'opaque pattern witness']),
+        [4, 4, [255, 0, 0, 255], 'paint remains above the linked stroke'],
+        [7, 4, [0, 0, 0, 0], 'transparent paint inside the contour'],
+        [9, 4, [0, 0, 0, 0], 'transparency beyond the pattern stroke'],
+      ], async project => {
+        const [stroke, paint] = project.layers;
+        assert(stroke.visible && !stroke.isAdjustment && !stroke.clipped && !stroke.maskDataUrl);
+        assert.equal(stroke.blendMode, 'normal');
+        assert.equal(stroke.opacity, 1);
+        const pixels = await decodePng(page, stroke.dataUrl);
+        for (const [x, y] of strokeSides) {
+          assert.deepEqual(pixelAt(pixels, x - stroke.x, y - stroke.y), patternColorAt(x, y), 'Editable pattern stroke');
+        }
+        assert.deepEqual(pixelAt(await decodePng(page, paint.dataUrl), 2, 2), [255, 0, 0, 128]);
+      });
+      await checkAdvanced('stale-pattern-witness', patternStrokeFixture(true), [
+        'Stale tile source',
+      ], 1, [
+        ...strokeSides.map(([x, y]) => [x, y, [0, 0, 0, 0], 'stale saved witness prevents the stroke']),
+        [4, 4, [255, 0, 0, 255], 'paint remains when the stroke is rejected'],
+      ], async project => {
+        assert.deepEqual(pixelAt(await decodePng(page, project.layers[0].dataUrl), 2, 2), [255, 0, 0, 128]);
+      });
+      await checkAdvanced('obscured-pattern', patternStrokeFixture(false, true), [
+        'Linked tile source', 'Cover',
+      ], 1, [
+        ...strokeSides.map(([x, y]) => [x, y, patternColorAt(x, y), 'cover supplies matching colors']),
+      ], async project => {
+        assert.deepEqual(pixelAt(await decodePng(page, project.layers[0].dataUrl), 2, 2), [255, 0, 0, 128]);
       });
       await checkAdvanced('raster-text', rasterTextFixture(), ['Text backing', 'Verified glyph', 'Stale reference'], 1, [
         [2, 0, [236, 165, 190, 255], 'verified partial text coverage', 2],

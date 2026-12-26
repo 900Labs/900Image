@@ -1,8 +1,8 @@
-import type { Layer, LayerEffectGradientOverlay } from 'ag-psd';
+import type { Layer, LayerEffectGradientOverlay, LayerEffectStroke } from 'ag-psd';
 import { describe, expect, it, vi } from 'vitest';
 import type { Rect } from '../types';
 import { LIMITS } from '../utils/limits';
-import { planPsdGradient } from '../utils/psd-gradient';
+import { planPsdGradient, planStrokeGradient } from '../utils/psd-gradient';
 
 const plainGradient = {
   type: 'solid', name: 'Test gradient', smoothness: 0,
@@ -149,5 +149,87 @@ describe('PSD gradient layer effects', () => {
       [0, 0, 0, 0, width, 64], [0, 64, 0, 0, width, 2],
     ]);
     expect(pixels.at(0, height - 1)).toEqual([253, 0, 2, 255]);
+  });
+});
+
+describe('PSD outside stroke gradient', () => {
+  const frame: Rect = { x: 10, y: 20, width: 8, height: 8 };
+  const gradient = { ...plainGradient, colorStops: [...plainGradient.colorStops], opacityStops: [] };
+  function stroke(overrides: Partial<LayerEffectStroke> = {}): LayerEffectStroke {
+    return { position: 'outside', fillType: 'gradient', gradient, ...overrides };
+  }
+
+  it('samples the expanded contour frame in document pixels and writes only the requested RGBA', () => {
+    const sampler = planStrokeGradient(stroke(), frame)!;
+    const target = new Uint8ClampedArray(8).fill(42);
+    sampler.sample(12, 24, target, 4);
+    expect([...target]).toEqual([42, 42, 42, 42, 191, 0, 64, 255]);
+    sampler.sample(14, 24, target, 0);
+    expect([...target.slice(0, 4)]).toEqual([128, 0, 128, 255]);
+    sampler.sample(25, 24, target, 0);
+    expect([...target.slice(0, 4)]).toEqual([0, 0, 255, 255]);
+  });
+
+  it('uses the upward positive y-axis angle, scale and reverse', () => {
+    const sampler = planStrokeGradient(stroke({ gradient: { ...gradient, angle: 90 } }), frame)!;
+    const target = new Uint8ClampedArray(4);
+    sampler.sample(10, 22, target, 0);
+    expect([...target]).toEqual([64, 0, 191, 255]);
+    sampler.sample(17, 26, target, 0);
+    expect([...target]).toEqual([191, 0, 64, 255]);
+
+    const reversed = planStrokeGradient(stroke({ gradient: { ...gradient, scale: 0.5, reverse: true } }), frame)!;
+    reversed.sample(12, 24, target, 0);
+    expect([...target]).toEqual([0, 0, 255, 255]);
+  });
+
+  it('smooths a two-stop gradient with half-strength endpoint tangents', () => {
+    const sampler = planStrokeGradient(stroke({ gradient: { ...gradient, smoothness: 1 } }), frame)!;
+    const target = new Uint8ClampedArray(4);
+    sampler.sample(12, 24, target, 0);
+    expect([...target]).toEqual([203, 0, 52, 255]);
+    sampler.sample(16, 24, target, 0);
+    expect([...target]).toEqual([52, 0, 203, 255]);
+  });
+
+  it('uses the adjacent color stops to carry the tangent through an interior stop', () => {
+    const sampler = planStrokeGradient(stroke({ gradient: {
+      ...gradient, smoothness: 1, colorStops: [
+        { location: 0, midpoint: 0.5, color: { r: 0, g: 20, b: 120 } },
+        { location: 0.5, midpoint: 0.5, color: { r: 240, g: 200, b: 30 } },
+        { location: 1, midpoint: 0.5, color: { r: 0, g: 40, b: 80 } },
+      ],
+    } }), frame)!;
+    const target = new Uint8ClampedArray(4);
+    sampler.sample(12, 24, target, 0);
+    expect([...target]).toEqual([135, 120, 72, 255]);
+    sampler.sample(14, 24, target, 0);
+    expect([...target]).toEqual([240, 200, 30, 255]);
+    sampler.sample(16, 24, target, 0);
+    expect([...target]).toEqual([135, 131, 49, 255]);
+  });
+
+  it.each([
+    { opacity: 0.5 },
+    { blendMode: 'multiply' },
+    { position: 'inside' },
+    { overprint: true },
+    { gradient: { ...gradient, angle: 45 } },
+    { gradient: { ...gradient, align: false } },
+    { gradient: { ...gradient, dither: true } },
+    { gradient: { ...gradient, scale: 0 } },
+    { gradient: { ...gradient, offset: { x: 0.5, y: 0 } } },
+    { gradient: { ...gradient, style: 'radial' } },
+    { gradient: { ...gradient, opacityStops: [{ opacity: 0.5, location: 0, midpoint: 0.5 }] } },
+    { gradient: { ...gradient, colorStops: [gradient.colorStops[0], gradient.colorStops[0]] } },
+    { gradient: { ...gradient, colorStops: [{ ...gradient.colorStops[0], midpoint: 0.4 }, gradient.colorStops[1]] } },
+    { gradient: { ...gradient, colorStops: [...gradient.colorStops, { ...gradient.colorStops[1], location: 0.25 }] } },
+  ] satisfies Partial<LayerEffectStroke>[])('skips unsupported stroke gradient metadata %#', overrides => {
+    expect(planStrokeGradient(stroke(overrides), frame)).toBeUndefined();
+  });
+
+  it('rejects invalid frames before sampling', () => {
+    expect(planStrokeGradient(stroke(), { ...frame, width: LIMITS.maxCanvasDimension + 1 })).toBeUndefined();
+    expect(planStrokeGradient(stroke(), { ...frame, y: Infinity })).toBeUndefined();
   });
 });
