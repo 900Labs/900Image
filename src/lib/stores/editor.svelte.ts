@@ -35,7 +35,13 @@ interface AlphaHistoryMask {
   readonly rgb: 0 | 255;
 }
 
-type PaintChannel = number | Uint8Array;
+interface PackedPaintChannel {
+  readonly minimum: number;
+  readonly bits: number;
+  readonly bytes: Uint8Array;
+}
+
+type PaintChannel = number | Uint8Array | PackedPaintChannel;
 
 interface ChannelPaintStrip {
   readonly red: PaintChannel;
@@ -234,41 +240,121 @@ function compactHistoryPaint(
   return { width, height, colorSpace, strips };
 }
 
-function channelAt(channel: PaintChannel, pixel: number): number {
-  return typeof channel === 'number' ? channel : channel[pixel];
+function releasePaintBuffer(buffer: ArrayBufferLike): void {
+  try {
+    if (buffer instanceof ArrayBuffer && typeof buffer.transferToFixedLength === 'function') {
+      buffer.transferToFixedLength(0);
+    }
+  } catch {
+    // The browser can reject a transfer. Let it collect the buffer normally.
+  }
 }
 
-function captureChannel(data: Uint8ClampedArray, offset: number, varies: boolean): PaintChannel {
-  if (!varies) return data[offset];
-  const channel = new Uint8Array(data.length / 4);
-  for (let i = 0; i < channel.length; i++) channel[i] = data[i * 4 + offset];
-  return channel;
+// Compact paint arrays are allocated here. Raw ImageData, retained RGBA and
+// subviews of an older plane are never candidates for early release.
+function visitCompactPaint(snapshot: HistorySnapshot, visit: (bytes: Uint8Array) => void): void {
+  function visitChannel(channel: PaintChannel) {
+    if (typeof channel !== 'number') visit(channel instanceof Uint8Array ? channel : channel.bytes);
+  }
+  for (const { data } of snapshot.layers) {
+    if (!('strips' in data)) continue;
+    for (const strip of data.strips) {
+      if (strip instanceof Uint8Array) visit(strip);
+      else if ('red' in strip) {
+        visitChannel(strip.red);
+        visitChannel(strip.green);
+        visitChannel(strip.blue);
+      }
+    }
+  }
+}
+
+function releaseConsumedPaint(consumed: HistorySnapshot, history: HistorySnapshot[], redo: HistorySnapshot[]): void {
+  // A match can share a whole plane or just its prefix, including with the
+  // Redo entry we just captured. Finish the ownership check before detaching.
+  try {
+    if (typeof ArrayBuffer.prototype.transferToFixedLength !== 'function') return;
+    const unused = new Set<ArrayBufferLike>();
+    visitCompactPaint(consumed, bytes => {
+      if (bytes.byteLength === bytes.buffer.byteLength) unused.add(bytes.buffer);
+    });
+    const keep = (bytes: Uint8Array) => unused.delete(bytes.buffer);
+    for (const stack of [history, redo]) {
+      for (const entry of stack) {
+        if (!unused.size) return;
+        visitCompactPaint(entry, keep);
+      }
+    }
+    for (const buffer of unused) releasePaintBuffer(buffer);
+  } catch {
+    // Cleanup is optional and happens only after the history commit.
+  }
+}
+
+function channelAt(channel: PaintChannel, pixel: number): number {
+  if (typeof channel === 'number') return channel;
+  if (channel instanceof Uint8Array) return channel[pixel];
+  const bit = pixel * channel.bits;
+  const byte = bit >> 3;
+  const shift = bit & 7;
+  const word = channel.bytes[byte] | ((channel.bytes[byte + 1] ?? 0) << 8);
+  return channel.minimum + ((word >> shift) & ((1 << channel.bits) - 1));
+}
+
+function captureChannel(data: Uint8ClampedArray, offset: number, minimum: number, maximum: number): PaintChannel {
+  if (minimum === maximum) return minimum;
+  const pixels = data.length / 4;
+  const bits = 32 - Math.clz32(maximum - minimum);
+  const length = Math.ceil(pixels * bits / 8);
+  if (length === pixels) {
+    const channel = new Uint8Array(pixels);
+    for (let i = 0; i < pixels; i++) channel[i] = data[i * 4 + offset];
+    return channel;
+  }
+  const bytes = new Uint8Array(length);
+  for (let i = 0; i < pixels; i++) {
+    const value = data[i * 4 + offset] - minimum;
+    const bit = i * bits;
+    const byte = bit >> 3;
+    const shift = bit & 7;
+    bytes[byte] |= value << shift;
+    if (shift + bits > 8) bytes[byte + 1] = value >> (8 - shift);
+  }
+  return { minimum, bits, bytes };
 }
 
 function compactPaintStrip(data: Uint8ClampedArray): Uint8Array | ChannelPaintStrip | undefined {
-  // Keep the interleaved RGB path for photographs. For opaque fills and
-  // gradients, a constant channel needs only its first value per strip.
-  let redVaries = false, greenVaries = false, blueVaries = false;
+  let redMin = data[0], redMax = redMin;
+  let greenMin = data[1], greenMax = greenMin;
+  let blueMin = data[2], blueMax = blueMin;
   for (let byte = 0; byte < data.length; byte += 4) {
     if (data[byte + 3] !== 255) return undefined;
-    redVaries ||= data[byte] !== data[0];
-    greenVaries ||= data[byte + 1] !== data[1];
-    blueVaries ||= data[byte + 2] !== data[2];
+    const red = data[byte], green = data[byte + 1], blue = data[byte + 2];
+    redMin = Math.min(redMin, red);
+    redMax = Math.max(redMax, red);
+    greenMin = Math.min(greenMin, green);
+    greenMax = Math.max(greenMax, green);
+    blueMin = Math.min(blueMin, blue);
+    blueMax = Math.max(blueMax, blue);
+    if (redMax - redMin < 128 || greenMax - greenMin < 128 || blueMax - blueMin < 128) continue;
+
+    // All channels need eight bits. For the rest of the strip, only check alpha.
+    for (let alpha = byte + 7; alpha < data.length; alpha += 4) {
+      if (data[alpha] !== 255) return undefined;
+    }
+    const rgb = new Uint8Array(data.length / 4 * 3);
+    for (let source = 0, target = 0; source < data.length; source += 4, target += 3) {
+      rgb[target] = data[source];
+      rgb[target + 1] = data[source + 1];
+      rgb[target + 2] = data[source + 2];
+    }
+    return rgb;
   }
-  if (!redVaries || !greenVaries || !blueVaries) {
-    return {
-      red: captureChannel(data, 0, redVaries),
-      green: captureChannel(data, 1, greenVaries),
-      blue: captureChannel(data, 2, blueVaries),
-    };
-  }
-  const rgb = new Uint8Array(data.length / 4 * 3);
-  for (let byte = 0, i = 0; byte < data.length; byte += 4, i += 3) {
-    rgb[i] = data[byte];
-    rgb[i + 1] = data[byte + 1];
-    rgb[i + 2] = data[byte + 2];
-  }
-  return rgb;
+  return {
+    red: captureChannel(data, 0, redMin, redMax),
+    green: captureChannel(data, 1, greenMin, greenMax),
+    blue: captureChannel(data, 2, blueMin, blueMax),
+  };
 }
 
 // Only Undo of a project switch uses these fresh, validated mask readbacks.
@@ -1877,6 +1963,7 @@ class EditorStore {
     this.trimRedo();
     this.markDocumentChanged();
     this.updateHistoryFlags();
+    if (previous.projectReplacement) releaseConsumedPaint(previous, this.history, this.redoStack);
   }
 
   redo(): void {

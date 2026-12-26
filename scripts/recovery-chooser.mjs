@@ -9,7 +9,7 @@ import { memoryTelemetry, reportSaveProfile } from './memory-telemetry.mjs';
 const args = new Set(process.argv.slice(2));
 const flags = ['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent',
   '--history', '--profile-save', '--profile-switch', '--expect-bitmaps', '--paint', '--heap', '--direct', '--repeat',
-  '--late-alpha', '--binary-mask', '--vary-rgb'];
+  '--late-alpha', '--binary-mask', '--vary-rgb', '--wide-rgb'];
 for (const flag of args) assert(flags.includes(flag), 'Unexpected flag ' + flag);
 const existing = args.has('--existing');
 const history = args.has('--history');
@@ -24,6 +24,7 @@ const heap = args.has('--heap');
 const lateAlpha = args.has('--late-alpha');
 const binaryMask = args.has('--binary-mask');
 const varyRgb = args.has('--vary-rgb');
+const wideRgb = args.has('--wide-rgb');
 const direct = args.has('--direct');
 const repeat = args.has('--repeat');
 assert(!heap || !(sampled || profileSave || profileSwitch), 'Forced collection must run separately from memory and timing measurements');
@@ -32,6 +33,7 @@ assert(!profileSwitch || !sampled, 'Run the switch profile separately from conta
 assert(!(direct && repeat), 'Use either --direct or --repeat');
 assert(!repeat || existing, 'Use --repeat with --existing');
 assert(!binaryMask || (history && !args.has('--full')), 'Use --binary-mask with --history and without --full');
+assert(!(varyRgb && wideRgb), 'Use either --vary-rgb or --wide-rgb');
 const trace = sampled || args.has('--check-reads') || direct || repeat;
 const mode = existing ? 'existing' : 'indexed';
 const button = (page, name) => page.getByRole('button', { name, exact: true });
@@ -55,7 +57,7 @@ async function projectHash(path) {
 // periodic save. No test code inserts a project or an index entry into storage.
 async function generate(page, number) {
   const download = page.waitForEvent('download');
-  const chars = await page.evaluate(({ size, number, lateAlpha, binaryMask, varyRgb }) => {
+  const chars = await page.evaluate(({ size, number, lateAlpha, binaryMask, varyRgb, wideRgb }) => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext('2d');
@@ -73,9 +75,19 @@ async function generate(page, number) {
         pixels.data[i] = mask ? maskRgb : seed & 255;
         pixels.data[i + 1] = mask ? maskRgb : (seed >>> 8) & 255;
         // The original benchmark has constant blue. Vary it across columns
-        // for an interleaved RGB control that still fits the project limit.
+        // to cover 32 blue values while staying below the project limit.
         pixels.data[i + 2] = mask ? maskRgb : number * 53 + (varyRgb ? (i >> 2) & 31 : 0);
         pixels.data[i + 3] = mask && graded ? seed & 255 : mask && seed < 0 ? 0 : 255;
+        if (wideRgb && !mask) {
+          // A repeating ramp compresses well, while every row covers 0–255
+          // in blue and has both endpoints in the other two channels.
+          const blue = (i >> 2) & 255;
+          pixels.data[i + 2] = blue;
+          if (blue === 0 || blue === 255) {
+            pixels.data[i] = blue;
+            pixels.data[i + 1] = blue;
+          }
+        }
       }
       // Exercise a mostly opaque photo that needs alpha only in its last strip.
       if (!mask && lateAlpha) pixels.data.set([200, 67, 37, 128], pixels.data.length - 4);
@@ -100,7 +112,7 @@ async function generate(page, number) {
     link.href = URL.createObjectURL(file);
     link.click();
     return layer.dataUrl.length + layer.maskDataUrl.length;
-  }, { size, number, lateAlpha, binaryMask, varyRgb });
+  }, { size, number, lateAlpha, binaryMask, varyRgb, wideRgb });
   assert(chars >= 1024 * 1024);
   return { path: await (await download).path(), chars };
 }
