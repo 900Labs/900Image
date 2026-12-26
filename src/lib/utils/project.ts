@@ -189,9 +189,10 @@ export async function importProject(project: ProjectFile): Promise<{
 // Keep the embedded PNGs out of a second, project-sized JSON string. Build
 // the two object levels in property order and let JSON escape all metadata.
 function projectBlob(project: ProjectFile): Blob {
-  const chunkSize = 256 * 1024;
+  const threshold = 256 * 1024;
+  const chunkSize = 48 * 1024;
   const type = 'application/json';
-  if (project.layers.every(layer => layer.dataUrl.length < chunkSize && (layer.maskDataUrl?.length ?? 0) < chunkSize)) {
+  if (project.layers.every(layer => layer.dataUrl.length < threshold && (layer.maskDataUrl?.length ?? 0) < threshold)) {
     return new Blob([JSON.stringify(project)], { type });
   }
 
@@ -222,7 +223,7 @@ function projectBlob(project: ProjectFile): Blob {
         });
         parts.push(']');
       } else if ((key === 'dataUrl' || key === 'maskDataUrl') && typeof value === 'string' &&
-          value.length >= chunkSize && value.startsWith(PROJECT_DATA_URL_PREFIX) && !/[^A-Za-z0-9+/=;:,]/.test(value)) {
+          value.length >= threshold && value.startsWith(PROJECT_DATA_URL_PREFIX) && !/[^A-Za-z0-9+/=;:,]/.test(value)) {
         // The checked ASCII text needs one byte per character and no JSON escapes.
         // Each Blob snapshots its bytes before the next slice reuses the buffer.
         parts.push('"');

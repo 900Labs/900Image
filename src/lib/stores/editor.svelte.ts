@@ -41,6 +41,7 @@ interface PackedPaintChannel {
   readonly bytes: Uint8Array;
 }
 
+// A byte array shorter than the strip holds one exact repeating pattern.
 type PaintChannel = number | Uint8Array | PackedPaintChannel;
 
 interface ChannelPaintStrip {
@@ -97,6 +98,8 @@ interface LayerWithOriginal extends Layer {
 const PROJECT_HISTORY_MIN_PLANE_BYTES = 16 * 1024 * 1024;
 const PROJECT_HISTORY_STRIP_BYTES = 512 * 1024;
 const PROJECT_HISTORY_LOOKBACK = 4;
+// Native RGBA byte order for a solid black mask pixel.
+const MASK_ALPHA_WORD = new Uint32Array(Uint8Array.of(0, 0, 0, 255).buffer)[0];
 
 function historyStripRows(width: number): number {
   return Math.max(1, Math.floor(PROJECT_HISTORY_STRIP_BYTES / estimatePixelBytes(width, 1)));
@@ -124,10 +127,14 @@ function matchesHistoryStrip(
   }
   const saved = 'strips' in plane ? plane.strips[stripIndex] : plane.data;
   if ('red' in saved) {
-    for (let i = 0; i < words.length; i++) {
-      const byte = i * 4;
-      if (data[byte + 3] !== 255 || data[byte] !== channelAt(saved.red, i) ||
-          data[byte + 1] !== channelAt(saved.green, i) || data[byte + 2] !== channelAt(saved.blue, i)) return false;
+    // Reject a different starting pixel before scanning the separate channels.
+    if (data[3] !== 255 || data[0] !== firstPaintChannelValue(saved.red) ||
+        data[1] !== firstPaintChannelValue(saved.green) || data[2] !== firstPaintChannelValue(saved.blue)) return false;
+    if (!matchesPaintChannel(data, 0, words.length, saved.red) ||
+        !matchesPaintChannel(data, 1, words.length, saved.green) ||
+        !matchesPaintChannel(data, 2, words.length, saved.blue)) return false;
+    for (let byte = 7; byte < data.length; byte += 4) {
+      if (data[byte] !== 255) return false;
     }
     return true;
   }
@@ -291,70 +298,169 @@ function releaseConsumedPaint(consumed: HistorySnapshot, history: HistorySnapsho
   }
 }
 
-function channelAt(channel: PaintChannel, pixel: number): number {
+function firstPaintChannelValue(channel: PaintChannel): number {
   if (typeof channel === 'number') return channel;
-  if (channel instanceof Uint8Array) return channel[pixel];
-  const bit = pixel * channel.bits;
-  const byte = bit >> 3;
-  const shift = bit & 7;
-  const word = channel.bytes[byte] | ((channel.bytes[byte + 1] ?? 0) << 8);
-  return channel.minimum + ((word >> shift) & ((1 << channel.bits) - 1));
+  if (channel instanceof Uint8Array) return channel[0];
+  return channel.minimum + (channel.bytes[0] & ((1 << channel.bits) - 1));
 }
 
-function captureChannel(data: Uint8ClampedArray, offset: number, minimum: number, maximum: number): PaintChannel {
+function matchesPaintChannel(data: Uint8ClampedArray, offset: number, pixels: number, channel: PaintChannel): boolean {
+  if (typeof channel === 'number') {
+    for (let i = 0, byte = offset; i < pixels; i++, byte += 4) {
+      if (data[byte] !== channel) return false;
+    }
+    return true;
+  }
+  if (channel instanceof Uint8Array) {
+    if (channel.length < pixels) {
+      for (let i = 0, byte = offset, repeat = 0; i < pixels; i++, byte += 4) {
+        if (data[byte] !== channel[repeat]) return false;
+        if (++repeat === channel.length) repeat = 0;
+      }
+      return true;
+    }
+    for (let i = 0, byte = offset; i < pixels; i++, byte += 4) {
+      if (data[byte] !== channel[i]) return false;
+    }
+    return true;
+  }
+  const { minimum, bits, bytes } = channel;
+  const mask = (1 << bits) - 1;
+  for (let i = 0, byte = offset, bit = 0; i < pixels; i++, byte += 4, bit += bits) {
+    const index = bit >> 3;
+    const word = bytes[index] | ((bytes[index + 1] ?? 0) << 8);
+    if (data[byte] !== minimum + ((word >>> (bit & 7)) & mask)) return false;
+  }
+  return true;
+}
+
+function writePaintChannel(data: Uint8ClampedArray, offset: number, pixels: number, channel: PaintChannel): void {
+  if (typeof channel === 'number') {
+    for (let i = 0, byte = offset; i < pixels; i++, byte += 4) data[byte] = channel;
+    return;
+  }
+  if (channel instanceof Uint8Array) {
+    if (channel.length < pixels) {
+      for (let i = 0, byte = offset, repeat = 0; i < pixels; i++, byte += 4) {
+        data[byte] = channel[repeat];
+        if (++repeat === channel.length) repeat = 0;
+      }
+      return;
+    }
+    for (let i = 0, byte = offset; i < pixels; i++, byte += 4) data[byte] = channel[i];
+    return;
+  }
+  const { minimum, bits, bytes } = channel;
+  const mask = (1 << bits) - 1;
+  for (let i = 0, byte = offset, bit = 0; i < pixels; i++, byte += 4, bit += bits) {
+    const index = bit >> 3;
+    const word = bytes[index] | ((bytes[index + 1] ?? 0) << 8);
+    data[byte] = minimum + ((word >>> (bit & 7)) & mask);
+  }
+}
+
+// A spread of 128 already needs a full byte. Wide channels can stop scanning
+// as soon as they hit that bound, even if a different channel stays narrow.
+function findPaintChannelRange(data: Uint8ClampedArray, offset: number): [number, number] | undefined {
+  let minimum = data[offset], maximum = minimum;
+  for (let byte = offset + 4; byte < data.length; byte += 4) {
+    const value = data[byte];
+    if (value < minimum) minimum = value;
+    else if (value > maximum) maximum = value;
+    if (maximum - minimum >= 128) return undefined;
+  }
+  return [minimum, maximum];
+}
+
+function captureRepeatingChannel(data: Uint8ClampedArray, offset: number): Uint8Array | undefined {
+  const pixels = data.length / 4;
+  if (pixels < 64) return undefined;
+  const maxPeriod = Math.min(1_024, Math.floor(pixels / 2));
+
+  // Skip the prefix table unless the first four values recur. On a noisy
+  // strip this is just a bounded scan, usually with no allocations.
+  let probe = offset + 8;
+  const last = offset + maxPeriod * 4;
+  for (; probe <= last; probe += 4) {
+    if (data[probe] === data[offset] && data[probe + 4] === data[offset + 4] &&
+        data[probe + 8] === data[offset + 8] && data[probe + 12] === data[offset + 12]) break;
+  }
+  if (probe > last) return undefined;
+
+  // Find the shortest period in two maximum periods of input. A shorter
+  // recurrence inside the real pattern must not hide that pattern.
+  const sample = maxPeriod * 2;
+  const prefix = new Uint16Array(sample);
+  for (let i = 1, match = 0; i < sample; i++) {
+    const value = data[offset + i * 4];
+    while (match > 0 && value !== data[offset + match * 4]) match = prefix[match - 1];
+    if (value === data[offset + match * 4]) match++;
+    prefix[i] = match;
+  }
+  const period = sample - prefix[sample - 1];
+  if (period > maxPeriod) return undefined;
+
+  // Verify the whole strip, including its partial final cycle, before keeping
+  // a short byte array. Matching and writing use the strip length to repeat it.
+  for (let byte = offset + sample * 4, prior = byte - period * 4; byte < data.length; byte += 4, prior += 4) {
+    if (data[byte] !== data[prior]) return undefined;
+  }
+  const channel = new Uint8Array(period);
+  for (let i = 0, byte = offset; i < period; i++, byte += 4) channel[i] = data[byte];
+  return channel;
+}
+
+function captureChannel(data: Uint8ClampedArray, offset: number, range?: [number, number]): PaintChannel {
+  const minimum = range?.[0] ?? 0;
+  const maximum = range?.[1] ?? 255;
   if (minimum === maximum) return minimum;
   const pixels = data.length / 4;
   const bits = 32 - Math.clz32(maximum - minimum);
   const length = Math.ceil(pixels * bits / 8);
   if (length === pixels) {
     const channel = new Uint8Array(pixels);
-    for (let i = 0; i < pixels; i++) channel[i] = data[i * 4 + offset];
+    for (let i = 0, byte = offset; i < pixels; i++, byte += 4) channel[i] = data[byte];
     return channel;
   }
   const bytes = new Uint8Array(length);
-  for (let i = 0; i < pixels; i++) {
-    const value = data[i * 4 + offset] - minimum;
-    const bit = i * bits;
-    const byte = bit >> 3;
-    const shift = bit & 7;
-    bytes[byte] |= value << shift;
-    if (shift + bits > 8) bytes[byte + 1] = value >> (8 - shift);
+  let output = 0, pending = 0, available = 0;
+  for (let i = 0, byte = offset; i < pixels; i++, byte += 4) {
+    pending |= (data[byte] - minimum) << available;
+    available += bits;
+    if (available >= 8) {
+      bytes[output++] = pending;
+      pending >>>= 8;
+      available -= 8;
+    }
   }
+  if (available > 0) bytes[output] = pending;
   return { minimum, bits, bytes };
 }
 
 function compactPaintStrip(data: Uint8ClampedArray): Uint8Array | ChannelPaintStrip | undefined {
-  let redMin = data[0], redMax = redMin;
-  let greenMin = data[1], greenMax = greenMin;
-  let blueMin = data[2], blueMax = blueMin;
-  for (let byte = 0; byte < data.length; byte += 4) {
-    if (data[byte + 3] !== 255) return undefined;
-    const red = data[byte], green = data[byte + 1], blue = data[byte + 2];
-    redMin = Math.min(redMin, red);
-    redMax = Math.max(redMax, red);
-    greenMin = Math.min(greenMin, green);
-    greenMax = Math.max(greenMax, green);
-    blueMin = Math.min(blueMin, blue);
-    blueMax = Math.max(blueMax, blue);
-    if (redMax - redMin < 128 || greenMax - greenMin < 128 || blueMax - blueMin < 128) continue;
-
-    // All channels need eight bits. For the rest of the strip, only check alpha.
-    for (let alpha = byte + 7; alpha < data.length; alpha += 4) {
-      if (data[alpha] !== 255) return undefined;
-    }
-    const rgb = new Uint8Array(data.length / 4 * 3);
-    for (let source = 0, target = 0; source < data.length; source += 4, target += 3) {
-      rgb[target] = data[source];
-      rgb[target + 1] = data[source + 1];
-      rgb[target + 2] = data[source + 2];
-    }
-    return rgb;
+  for (let byte = 3; byte < data.length; byte += 4) {
+    if (data[byte] !== 255) return undefined;
   }
-  return {
-    red: captureChannel(data, 0, redMin, redMax),
-    green: captureChannel(data, 1, greenMin, greenMax),
-    blue: captureChannel(data, 2, blueMin, blueMax),
-  };
+  const red = findPaintChannelRange(data, 0);
+  const green = findPaintChannelRange(data, 1);
+  const blue = findPaintChannelRange(data, 2);
+  const redRepeat = red ? undefined : captureRepeatingChannel(data, 0);
+  const greenRepeat = green ? undefined : captureRepeatingChannel(data, 1);
+  const blueRepeat = blue ? undefined : captureRepeatingChannel(data, 2);
+  if (red || green || blue || redRepeat || greenRepeat || blueRepeat) {
+    return {
+      red: redRepeat ?? captureChannel(data, 0, red),
+      green: greenRepeat ?? captureChannel(data, 1, green),
+      blue: blueRepeat ?? captureChannel(data, 2, blue),
+    };
+  }
+  const rgb = new Uint8Array(data.length / 4 * 3);
+  for (let source = 0, target = 0; source < data.length; source += 4, target += 3) {
+    rgb[target] = data[source];
+    rgb[target + 1] = data[source + 1];
+    rgb[target + 2] = data[source + 2];
+  }
+  return rgb;
 }
 
 // Only Undo of a project switch uses these fresh, validated mask readbacks.
@@ -395,6 +501,39 @@ function captureHistoryMask(
     ?? (first.height === height ? first : ctx.getImageData(0, 0, width, height));
 }
 
+// Zero means transparent black, so even hidden RGB prevents this fast path.
+function binaryMaskColor(data: Uint8ClampedArray, color: 0 | 255 | undefined): 0 | 255 | undefined | null {
+  if ((data.byteOffset & 3) !== 0) return null;
+  const words = new Uint32Array(data.buffer, data.byteOffset, data.length / 4);
+  let i = 0;
+  if (color === undefined) {
+    while (i < words.length && words[i] === 0) i++;
+    if (i === words.length) return undefined;
+    const first = words[i++];
+    if (first === 0xffffffff) color = 255;
+    else if (first === MASK_ALPHA_WORD) color = 0;
+    else return null;
+  }
+  const visible = color === 255 ? 0xffffffff : MASK_ALPHA_WORD;
+  for (; i < words.length; i++) {
+    const pixel = words[i];
+    // Random binary masks are common. Compare the whole pixel at once.
+    if (pixel !== ((-(data[i * 4 + 3] & 1) & visible) >>> 0)) return null;
+  }
+  return color;
+}
+
+function packBinaryMask(data: Uint8ClampedArray, bytes: Uint8Array): void {
+  for (let i = 0, alpha = 3; i < bytes.length; i++) {
+    // Read the whole group before writing, even when output aliases data.
+    let bits = 0;
+    for (let bit = 0; bit < 8 && alpha < data.length; bit++, alpha += 4) {
+      bits |= (data[alpha] & 1) << bit;
+    }
+    bytes[i] = bits;
+  }
+}
+
 function compactHistoryMask(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -411,6 +550,14 @@ function compactHistoryMask(
     const strip = y === 0 ? first : ctx.getImageData(0, y, width, Math.min(stripRows, height - y));
     const { data } = strip;
     if (!(data instanceof Uint8ClampedArray) || strip.colorSpace !== colorSpace) return undefined;
+    const binaryColor = binaryMaskColor(data, rgb);
+    if (binaryColor !== null) {
+      rgb = binaryColor;
+      const bytes = maskStripBuffer(data, Math.ceil(data.length / 32), reuse);
+      packBinaryMask(data, bytes);
+      alpha.push({ packed: true, bytes: finishMaskStrip(bytes) });
+      continue;
+    }
     let packed = true;
     for (let byte = 0; byte < data.length; byte += 4) {
       const opacity = data[byte + 3];
@@ -427,11 +574,7 @@ function compactHistoryMask(
     const pixels = data.length / 4;
     const bytes = maskStripBuffer(data, packed ? Math.ceil(pixels / 8) : pixels, reuse);
     if (packed) {
-      for (let i = 0; i < pixels; i++) {
-        // Clear each output byte only after its old pixel values are no longer needed.
-        if ((i & 7) === 0) bytes[i >> 3] = 0;
-        bytes[i >> 3] |= (data[i * 4 + 3] & 1) << (i & 7);
-      }
+      packBinaryMask(data, bytes);
     } else {
       for (let i = 0; i < pixels; i++) bytes[i] = data[i * 4 + 3];
     }
@@ -454,30 +597,38 @@ function putHistoryPlane(ctx: CanvasRenderingContext2D, plane: HistoryMask | His
   const stripRows = Math.min(historyStripRows(width), height);
   const strip = new ImageData(width, stripRows, { colorSpace });
   const { data } = strip;
+  const maskWords = 'alpha' in plane && (data.byteOffset & 3) === 0
+    ? new Uint32Array(data.buffer, data.byteOffset, data.length / 4)
+    : undefined;
   for (let y = 0, index = 0; y < height; y += stripRows, index++) {
     const rows = Math.min(stripRows, height - y);
     const length = width * rows;
     if ('alpha' in plane) {
       const saved = plane.alpha[index];
-      for (let i = 0; i < length; i++) {
-        const opacity = maskOpacity(saved, i);
-        const rgb = opacity ? plane.rgb : 0;
-        const byte = i * 4;
-        data[byte] = data[byte + 1] = data[byte + 2] = rgb;
-        data[byte + 3] = opacity;
+      if (saved.packed && maskWords) {
+        const visible = plane.rgb ? 0xffffffff : MASK_ALPHA_WORD;
+        for (let i = 0; i < length; i++) {
+          const bit = (saved.bytes[i >> 3] >> (i & 7)) & 1;
+          maskWords[i] = -bit & visible;
+        }
+      } else {
+        for (let i = 0; i < length; i++) {
+          const opacity = maskOpacity(saved, i);
+          const rgb = opacity ? plane.rgb : 0;
+          const byte = i * 4;
+          data[byte] = data[byte + 1] = data[byte + 2] = rgb;
+          data[byte + 3] = opacity;
+        }
       }
     } else {
       const saved = plane.strips[index];
       if (saved instanceof Uint8ClampedArray) {
         data.set(saved);
       } else if ('red' in saved) {
-        for (let i = 0; i < length; i++) {
-          const byte = i * 4;
-          data[byte] = channelAt(saved.red, i);
-          data[byte + 1] = channelAt(saved.green, i);
-          data[byte + 2] = channelAt(saved.blue, i);
-          data[byte + 3] = 255;
-        }
+        writePaintChannel(data, 0, length, saved.red);
+        writePaintChannel(data, 1, length, saved.green);
+        writePaintChannel(data, 2, length, saved.blue);
+        for (let byte = 3; byte < length * 4; byte += 4) data[byte] = 255;
       } else {
         for (let i = 0, rgb = 0; i < length; i++, rgb += 3) {
           const byte = i * 4;
@@ -1954,8 +2105,8 @@ class EditorStore {
     const previous = this.history.at(-1);
     if (!previous) return;
     if (!this.prepareHistoryCapture()) return;
-    const current = this.captureSnapshot(previous.projectReplacement, { forRedo: true });
-    this.restoreSnapshot(previous);
+    const current = this.swapHistorySnapshot(previous, true);
+    if (!current) return;
     this.history.pop();
     this.historyBytes -= this.estimateSnapshotBytes(previous);
     this.redoStack.push(current);
@@ -1973,8 +2124,8 @@ class EditorStore {
     if (!next) return;
     if (!this.prepareHistoryCapture()) return;
 
-    const beforeRedo = this.captureSnapshot(next.projectReplacement);
-    this.restoreSnapshot(next);
+    const beforeRedo = this.swapHistorySnapshot(next, false);
+    if (!beforeRedo) return;
     this.redoStack.pop();
     this.redoBytes -= this.estimateSnapshotBytes(next);
     this.history.push(beforeRedo);
@@ -1982,11 +2133,14 @@ class EditorStore {
     this.markDocumentChanged();
     this.trimHistory();
     this.updateHistoryFlags();
+    if (next.projectReplacement) releaseConsumedPaint(next, this.history, this.redoStack);
   }
 
-  private restoreSnapshot(snap: HistorySnapshot): void {
+  private swapHistorySnapshot(snap: HistorySnapshot, forRedo: boolean): HistorySnapshot | undefined {
     const restored: Layer[] = [];
+    let outgoing: HistorySnapshot;
     try {
+      outgoing = this.captureSnapshot(snap.projectReplacement, { forRedo });
       for (const s of snap.layers) {
         const layer = createLayer(s.width, s.height, s.name, s.x, s.y);
         restored.push(layer);
@@ -2014,9 +2168,12 @@ class EditorStore {
         }
         updateThumbnail(layer);
       }
-    } catch (error) {
+    } catch {
+      // Only staging can be retried safely. Keep the live document and both
+      // stacks in place instead of sending a canvas failure to the reload screen.
       releaseLayerCanvases(restored);
-      throw error;
+      toast.error(i18n.t('toast.historyFailed'));
+      return;
     }
     if (this.documentId !== snap.documentId) {
       this.documentId = snap.documentId;
@@ -2031,6 +2188,7 @@ class EditorStore {
     this.viewport.fitToScreen();
     this.zoom = this.viewport.zoom;
     this.triggerRender();
+    return outgoing;
   }
 
   private updateHistoryFlags(): void {

@@ -21,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
 
 ### Fixed
-- Release unused paint history after undoing a large project switch and shrink temporary mask buffers in supported browsers. Keep soft edges and partial transparency exact when switching projects, undoing or redoing.
+- Keep the editor open after a failed Undo or Redo allocation. Save the current project or retry the step without reloading. Release unused paint history after a successful project switch.
+- Speed up Undo for large masked projects and store exact repeating color patterns once per strip. Keep the saved pixels and file format unchanged.
 - Release temporary images sooner when loading or restoring large projects with plain RGBA layers and masks. Keep the existing loader for PNGs with embedded color profiles.
 - Reuse temporary buffers when decoding large project images and assembling project downloads. Preserve the existing file format and browser fallbacks.
 - Avoid scanning every recovery copy several times when you click **Recover projects** repeatedly. The next scan still picks up changes from other tabs.

@@ -199,6 +199,7 @@ export const ar: Record<string, string> = {
   'toast.touchStrokeTooLarge': 'المستند كبير جدًا لبدء الرسم باللمس بأمان.',
   'toast.textLimit': 'الحد الأقصى للنص هو {characters} حرفًا و{lines} سطرًا.',
   'toast.historyCleared': 'مُسح سجل التراجع لأن المستند كبير جدًا لحفظ نسخة منه بأمان.',
+  'toast.historyFailed': 'تعذّر استعادة هذه الخطوة. احفظ عملك وحاول مرة أخرى.',
 
   'language.label': 'اللغة',
 

@@ -9,12 +9,14 @@ import { memoryTelemetry, reportSaveProfile } from './memory-telemetry.mjs';
 const args = new Set(process.argv.slice(2));
 const flags = ['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent',
   '--history', '--profile-save', '--profile-switch', '--expect-bitmaps', '--paint', '--heap', '--direct', '--repeat',
-  '--late-alpha', '--binary-mask', '--vary-rgb', '--wide-rgb'];
+  '--late-alpha', '--binary-mask', '--vary-rgb', '--wide-rgb', '--noise-rgb', '--retry-redo'];
 for (const flag of args) assert(flags.includes(flag), 'Unexpected flag ' + flag);
 const existing = args.has('--existing');
 const history = args.has('--history');
 // A 2048-square mask reaches the 16 MiB history threshold.
-const size = args.has('--full') ? 4000 : history ? 2048 : 768;
+// The extra noise in all three channels can exceed 80 MiB at 4000 square.
+const noiseRgb = args.has('--noise-rgb');
+const size = args.has('--full') ? (noiseRgb ? 3600 : 4000) : history ? 2048 : 768;
 const sampled = args.has('--memory');
 const profileSave = args.has('--profile-save');
 const profileSwitch = args.has('--profile-switch');
@@ -27,13 +29,16 @@ const varyRgb = args.has('--vary-rgb');
 const wideRgb = args.has('--wide-rgb');
 const direct = args.has('--direct');
 const repeat = args.has('--repeat');
+const retryRedo = args.has('--retry-redo');
+assert(!retryRedo || (history && !binaryMask && !sampled && !heap && !profileSwitch && !profileSave),
+  'Use --retry-redo with ordinary --history and no profiles');
 assert(!heap || !(sampled || profileSave || profileSwitch), 'Forced collection must run separately from memory and timing measurements');
 assert(!expectBitmaps || profileSwitch, 'Use --expect-bitmaps with --profile-switch');
 assert(!profileSwitch || !sampled, 'Run the switch profile separately from container memory measurements');
 assert(!(direct && repeat), 'Use either --direct or --repeat');
 assert(!repeat || existing, 'Use --repeat with --existing');
 assert(!binaryMask || (history && !args.has('--full')), 'Use --binary-mask with --history and without --full');
-assert(!(varyRgb && wideRgb), 'Use either --vary-rgb or --wide-rgb');
+assert([varyRgb, wideRgb, noiseRgb].filter(Boolean).length <= 1, 'Choose one RGB fixture');
 const trace = sampled || args.has('--check-reads') || direct || repeat;
 const mode = existing ? 'existing' : 'indexed';
 const button = (page, name) => page.getByRole('button', { name, exact: true });
@@ -56,8 +61,7 @@ async function projectHash(path) {
 // Build each fixture in its own tab. The editor sees a normal Load and a
 // periodic save. No test code inserts a project or an index entry into storage.
 async function generate(page, number) {
-  const download = page.waitForEvent('download');
-  const chars = await page.evaluate(({ size, number, lateAlpha, binaryMask, varyRgb, wideRgb }) => {
+  const [download, chars] = await Promise.all([page.waitForEvent('download'), page.evaluate(({ size, number, lateAlpha, binaryMask, varyRgb, wideRgb, noiseRgb }) => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext('2d');
@@ -78,6 +82,8 @@ async function generate(page, number) {
         // to cover 32 blue values while staying below the project limit.
         pixels.data[i + 2] = mask ? maskRgb : number * 53 + (varyRgb ? (i >> 2) & 31 : 0);
         pixels.data[i + 3] = mask && graded ? seed & 255 : mask && seed < 0 ? 0 : 255;
+        // Unlike the ramp, the third channel here has no short repeated pattern.
+        if (noiseRgb && !mask) pixels.data[i + 2] = (seed >>> 16) & 255;
         if (wideRgb && !mask) {
           // A repeating ramp compresses well, while every row covers 0–255
           // in blue and has both endpoints in the other two channels.
@@ -112,9 +118,9 @@ async function generate(page, number) {
     link.href = URL.createObjectURL(file);
     link.click();
     return layer.dataUrl.length + layer.maskDataUrl.length;
-  }, { size, number, lateAlpha, binaryMask, varyRgb, wideRgb });
+  }, { size, number, lateAlpha, binaryMask, varyRgb, wideRgb, noiseRgb })]);
   assert(chars >= 1024 * 1024);
-  return { path: await (await download).path(), chars };
+  return { path: await download.path(), chars };
 }
 
 async function waitForSave(page, count) {
@@ -241,6 +247,28 @@ async function profileProbe(reader, label) {
     },
     detach: () => session.detach(),
   };
+}
+
+// Fail the first restored mask allocation once. The project that Undo
+// restored must remain editable and downloadable without reloading the page.
+async function verifyRedoRetry(reader, project) {
+  await reader.evaluate(size => {
+    const proto = HTMLCanvasElement.prototype;
+    const getContext = proto.getContext;
+    proto.getContext = function (type, options) {
+      if (type === '2d' && this.width === size && this.height === size && options?.colorSpace && !options.willReadFrequently) {
+        proto.getContext = getContext;
+        return null;
+      }
+      return getContext.apply(this, arguments);
+    };
+  }, size);
+  await button(reader, 'Redo').click();
+  await reader.getByRole('alert').filter({ hasText: 'Could not restore this step.' }).waitFor({ timeout: 5000 });
+  assert(await button(reader, 'Undo').isEnabled());
+  assert(await button(reader, 'Redo').isEnabled());
+  await verifySave(reader, project, 'failed-Redo');
+  console.log(mode, 'failed Redo kept both controls and the previous download intact');
 }
 
 async function verifySave(reader, project, label) {
@@ -374,6 +402,7 @@ async function run(context, url) {
     steps.push(['Redo', projects[2]]);
     for (const [index, [action, project]] of steps.entries()) {
       const label = binaryMask ? action + '-' + (index + 1) : action;
+      if (retryRedo && action === 'Redo') await verifyRedoRetry(reader, projects[1]);
       memory.phase(label);
       await button(reader, action).click();
       await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();

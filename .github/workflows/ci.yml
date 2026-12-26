@@ -74,6 +74,7 @@ jobs:
           npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint
           npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --vary-rgb
           npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --wide-rgb
+          npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --noise-rgb --retry-redo
       - run: npm run test:adjustments -- ${{ matrix.browser }}
       - run: npm run test:history -- ${{ matrix.browser }}
       - run: npm run test:accessibility -- ${{ matrix.browser }}
