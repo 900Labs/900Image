@@ -21,7 +21,7 @@ function optionsFrom(argv) {
   const allowed = new Set(['browser', 'width', 'height', 'layers', 'tolerance']);
   const result = {};
   for (const arg of argv) {
-    if (arg === '--recovery' || arg === '--no-workers') {
+    if (['--recovery', '--no-workers', '--fork', '--quota'].includes(arg)) {
       const key = arg.slice(2);
       check(!result[key]);
       result[key] = true;
@@ -31,8 +31,9 @@ function optionsFrom(argv) {
     check(match && allowed.has(match[1]) && !(match[1] in result));
     result[match[1]] = match[2];
   }
-  check(!result['no-workers'] || result.recovery);
+  check(result.recovery || !(result['no-workers'] || result.fork || result.quota));
   result.browser ??= 'chromium';
+  check(!result.quota || (result.browser === 'chromium' && !result.fork));
   result.tolerance ??= '0';
   check(Object.hasOwn(engines, result.browser));
   for (const key of ['width', 'height', 'layers']) {
@@ -347,7 +348,8 @@ try {
       if (typeof window.Worker !== 'undefined') throw new Error('Worker API remained available');
     });
     await verifyInterruptedEditing(context, url, edited, editedPng, {
-      projectEditor, projectMatches, pairPixels, setStage(name) { stage = name; },
+      fork: options.fork, quota: options.quota,
+      projectEditor, projectMatches, pairPixels, sampleCenter, setStage(name) { stage = name; },
     });
   }
   check(pageErrors === 0 && blockedRequests === 0);
