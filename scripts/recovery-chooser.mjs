@@ -10,7 +10,8 @@ const args = new Set(process.argv.slice(2));
 const flags = ['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent',
   '--history', '--profile-save', '--profile-switch', '--expect-bitmaps', '--paint', '--heap', '--direct', '--repeat',
   '--late-alpha', '--binary-mask', '--vary-rgb', '--wide-rgb', '--noise-rgb', '--retry-redo', '--save-retention',
-  '--expect-save-worker', '--hold-save', '--no-list-worker', '--no-restore-worker'];
+  '--expect-save-worker', '--expect-page-save', '--hold-save', '--no-list-worker', '--no-restore-worker',
+  '--no-save-worker', '--no-workers'];
 for (const flag of args) assert(flags.includes(flag), 'Unexpected flag ' + flag);
 const existing = args.has('--existing');
 const history = args.has('--history');
@@ -18,8 +19,9 @@ const history = args.has('--history');
 // The extra noise in all three channels can exceed 80 MiB at 4000 square.
 const noiseRgb = args.has('--noise-rgb');
 const expectSaveWorker = args.has('--expect-save-worker');
+const expectPageSave = args.has('--expect-page-save');
 // Exercise the large-save threshold in CI without the 16 MP stress fixture.
-const size = args.has('--full') ? (noiseRgb ? 3600 : 4000) : expectSaveWorker ? 3000 : history ? 2048 : 768;
+const size = args.has('--full') ? (noiseRgb ? 3600 : 4000) : expectSaveWorker || expectPageSave ? 3000 : history ? 2048 : 768;
 const sampled = args.has('--memory');
 const profileSave = args.has('--profile-save');
 const profileSwitch = args.has('--profile-switch');
@@ -37,8 +39,14 @@ const saveRetention = args.has('--save-retention');
 const holdSave = args.has('--hold-save');
 const noListWorker = args.has('--no-list-worker');
 const noRestoreWorker = args.has('--no-restore-worker');
+const noSaveWorker = args.has('--no-save-worker');
+const noWorkers = args.has('--no-workers');
 const largeRestore = size * size >= 8_000_000;
+const restoreInWorker = largeRestore && !noRestoreWorker && !noWorkers;
 assert(!expectSaveWorker || (history && !profileSave && !binaryMask), 'Use --expect-save-worker with --history and without --profile-save or --binary-mask');
+assert(!expectPageSave || ((noWorkers || noSaveWorker) && !expectSaveWorker && !profileSave && !binaryMask),
+  'Use --expect-page-save with --no-workers or --no-save-worker and without --expect-save-worker, --profile-save or --binary-mask');
+assert(!noSaveWorker || (expectPageSave && !noWorkers), 'Use --no-save-worker with --expect-page-save and without --no-workers');
 assert(!holdSave || (expectSaveWorker && !sampled && !heap && !profileSwitch),
   'Use --hold-save with --expect-save-worker and no memory or profiling flags');
 assert(!saveRetention || (sampled && history && paint && !heap && !profileSave && !profileSwitch && !retryRedo),
@@ -53,8 +61,10 @@ assert(!repeat || existing, 'Use --repeat with --existing');
 assert(!noListWorker || existing, 'Use --no-list-worker with --existing');
 assert(!binaryMask || (history && !args.has('--full')), 'Use --binary-mask with --history and without --full');
 assert([varyRgb, wideRgb, noiseRgb].filter(Boolean).length <= 1, 'Choose one RGB fixture');
-assert(!noRestoreWorker || largeRestore, 'Use --no-restore-worker with --full or --expect-save-worker');
-const trace = sampled || args.has('--check-reads') || direct || repeat || noListWorker || noRestoreWorker;
+assert(!noRestoreWorker || largeRestore, 'Use --no-restore-worker with --full or a large Save check');
+assert(!noWorkers || !(noListWorker || noRestoreWorker || expectSaveWorker || profileSave || profileSwitch),
+  'Use --no-workers separately from worker-specific checks, --profile-save and --profile-switch');
+const trace = sampled || args.has('--check-reads') || direct || repeat || noListWorker || noRestoreWorker || noWorkers;
 const mode = existing ? 'existing' : 'indexed';
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const memory = memoryTelemetry(mode, sampled);
@@ -178,11 +188,17 @@ function observeReads() {
   }
 }
 
-// Store only counts and shape checks. Let the usual application handlers
-// receive messages and terminate the worker without test-side delays.
+// Use local ordinals to compare keys without returning them to Node. Let
+// application handlers receive messages and terminate workers without delays.
 function observeListWorker({ disabled, size }) {
   const NativeWorker = window.Worker;
   const records = [];
+  const keyOrdinals = new Map();
+  let activeWorkers = 0;
+  function keyOrdinal(key) {
+    if (!keyOrdinals.has(key)) keyOrdinals.set(key, keyOrdinals.size);
+    return keyOrdinals.get(key);
+  }
   window.Worker = class extends NativeWorker {
     constructor(url, options) {
       const listing = /\/recovery-listing\.worker-[^/]+\.js$/.test(new URL(url, location.href).pathname);
@@ -192,25 +208,44 @@ function observeListWorker({ disabled, size }) {
       }
       super(url, options);
       if (!listing) return;
-      const record = { blocked: false, replies: [], terminated: 0 };
+      const record = { overlapped: activeWorkers !== 0, events: [] };
+      activeWorkers++;
       records.push(record);
+      const postMessage = this.postMessage;
+      this.postMessage = function (keys) {
+        const valid = Array.isArray(keys) && keys.length >= 1 && keys.length <= 64 &&
+          keys.every(key => typeof key === 'string');
+        record.events.push({ request: valid ? keys.map(keyOrdinal) : null });
+        return postMessage.apply(this, arguments);
+      };
       this.addEventListener('message', ({ data }) => {
-        const entries = Array.isArray(data) ? data.length : null;
-        const metadataOnly = entries !== null && data.every(entry => entry && typeof entry === 'object' &&
-          Object.keys(entry).sort().join(',') === 'canvasHeight,canvasWidth,key,layerCount,savedAt' &&
-          typeof entry.key === 'string' && Number.isFinite(entry.savedAt) && entry.layerCount === 1 &&
-          entry.canvasWidth === size && entry.canvasHeight === size);
-        record.replies.push({ entries, metadataOnly });
+        const entries = data?.entries;
+        const metadataOnly = Array.isArray(entries) && entries.length <= 64 &&
+          Object.keys(data).sort().join(',') === 'entries,readCount' &&
+          entries.every(entry => entry && typeof entry === 'object' &&
+            Object.keys(entry).sort().join(',') === 'canvasHeight,canvasWidth,key,layerCount,savedAt' &&
+            typeof entry.key === 'string' && Number.isFinite(entry.savedAt) && entry.layerCount === 1 &&
+            entry.canvasWidth === size && entry.canvasHeight === size);
+        record.events.push({
+          reply: metadataOnly ? entries.map(({ key }) => keyOrdinal(key)) : null,
+          readCount: Number.isSafeInteger(data?.readCount) ? data.readCount : null,
+        });
       });
       const terminate = this.terminate;
+      let terminated = false;
       this.terminate = function () {
         const result = terminate.apply(this, arguments);
-        record.terminated++;
+        if (!terminated) activeWorkers--;
+        terminated = true;
+        record.events.push('terminated');
         return result;
       };
     }
   };
-  window.takeListWorkerRecords = () => records.splice(0);
+  window.takeListWorkerRecords = () => {
+    keyOrdinals.clear();
+    return records.splice(0);
+  };
 }
 
 function observeRestoreWorker({ disabled, size }) {
@@ -249,12 +284,18 @@ function observeRestoreWorker({ disabled, size }) {
 
 async function checkReads(page, phase, expected, checkList = false) {
   if (!trace) return;
-  const { reads, workers } = await page.evaluate(checkList => ({
+  const { reads, workers, workerPresent } = await page.evaluate(({ checkList, noWorkers }) => ({
     reads: window.reads.splice(0),
-    workers: checkList ? window.takeListWorkerRecords() : window.takeRestoreWorkerRecords(),
-  }), checkList);
+    workers: noWorkers ? undefined : checkList ? window.takeListWorkerRecords() : window.takeRestoreWorkerRecords(),
+    workerPresent: 'Worker' in window,
+  }), { checkList, noWorkers });
   console.log(phase, 'projects_read=' + reads.length, 'png_chars=' + reads.reduce((a, b) => a + b, 0));
   assert.deepEqual(reads.sort(), [...expected].sort(), phase);
+  if (noWorkers) {
+    assert(!workerPresent, 'Worker API must be absent during ' + phase);
+    console.log(phase, checkList ? 'list_worker=api-unavailable' : 'restore_worker=api-unavailable');
+    return;
+  }
   if (!checkList) {
     const expectedWorker = noRestoreWorker ? { blocked: true } :
       { requests: 1, replies: ['paint-and-mask'], terminated: 1 };
@@ -262,11 +303,18 @@ async function checkReads(page, phase, expected, checkList = false) {
     if (largeRestore) console.log(phase, 'restore_worker=' + (noRestoreWorker ? 'constructor-fallback' : 'bitmaps-terminated'));
     return;
   }
-  const expectedWorkers = existing ? [noListWorker
-    ? { blocked: true, replies: [], terminated: 0 }
-    : { blocked: false, replies: [{ entries: 3, metadataOnly: true }], terminated: 1 }] : [];
+  let expectedWorkers = [];
+  if (noListWorker) expectedWorkers = [{ blocked: true, replies: [], terminated: 0 }];
+  else if (existing) {
+    // Each worker reads the first remaining key in this all-large fixture.
+    expectedWorkers = [[0, 1, 2], [1, 2], [2]].map(request => ({
+      overlapped: false,
+      events: [{ request }, { reply: [request[0]], readCount: 1 }, 'terminated'],
+    }));
+  }
   assert.deepEqual(workers, expectedWorkers, 'Recovery listing worker lifecycle for ' + phase);
   console.log(phase, 'list_worker=' + (noListWorker ? 'constructor-fallback' : existing ? 'metadata-terminated' : 'unused'));
+  if (existing && !noListWorker) console.log(phase, 'list_worker_batches=3', 'list_worker_records_read=3');
 }
 
 // Chromium reports ArrayBuffers and external strings separately from the JS
@@ -324,6 +372,45 @@ function observeSaveWorker() {
     }
   };
   window.takeSaveWorkerRecords = () => records.splice(0);
+}
+
+function observePageSave({ size, blockSaveWorker }) {
+  let record;
+  window.startPageSaveTrace = () => { record = { encodes: [], dataUrlEncodes: 0, blockedWorkers: 0 }; };
+  window.takePageSaveTrace = () => {
+    const finished = record;
+    record = undefined;
+    return finished;
+  };
+  const convertToBlob = OffscreenCanvas.prototype.convertToBlob;
+  OffscreenCanvas.prototype.convertToBlob = function (options) {
+    const attempt = record;
+    if (!attempt) return convertToBlob.apply(this, arguments);
+    const fullPng = this.width === size && this.height === size && options?.type === 'image/png';
+    attempt.encodes.push(fullPng && navigator.userActivation?.isActive ? 'active-png-start' : 'unexpected-start');
+    const encoded = convertToBlob.apply(this, arguments);
+    encoded.then(
+      blob => attempt.encodes.push(blob.type === 'image/png' && blob.size > 0 ? 'png-complete' : 'unexpected-blob'),
+      () => attempt.encodes.push('encode-failed'),
+    );
+    return encoded;
+  };
+  const toDataURL = HTMLCanvasElement.prototype.toDataURL;
+  HTMLCanvasElement.prototype.toDataURL = function () {
+    if (record && this.width === size && this.height === size) record.dataUrlEncodes++;
+    return toDataURL.apply(this, arguments);
+  };
+  if (!blockSaveWorker) return;
+  const NativeWorker = window.Worker;
+  window.Worker = class extends NativeWorker {
+    constructor(url, options) {
+      if (/\/project-save\.worker-[^/]+\.js$/.test(new URL(url, location.href).pathname)) {
+        if (record) record.blockedWorkers++;
+        throw new DOMException('Save worker disabled for this test', 'NotSupportedError');
+      }
+      super(url, options);
+    }
+  };
 }
 
 const expectedEvents = ['png-1-start', 'png-1-end', 'png-2-start', 'png-2-end', 'download-start'];
@@ -501,6 +588,7 @@ async function checkPendingSave(reader) {
 
 async function verifySave(reader, project, label, afterVerification) {
   const probe = profileSave ? await profileProbe(reader, label) : undefined;
+  if (expectPageSave) await reader.evaluate(() => window.startPageSaveTrace());
   if (probe) memory.startProfile();
   // Keep the ordinary save/download-event boundary for matched runs.
   memory.phase('save-' + label);
@@ -531,6 +619,15 @@ async function verifySave(reader, project, label, afterVerification) {
         'Each Save must transfer two ImageBitmaps to a save worker, receive a JSON Blob and terminate it');
       console.log(mode, 'save-worker', label, 'two ImageBitmaps transferred, JSON Blob returned, worker terminated');
     }
+    if (expectPageSave) {
+      const record = await reader.evaluate(() => window.takePageSaveTrace());
+      assert.deepEqual(record, {
+        encodes: ['active-png-start', 'png-complete', 'active-png-start', 'png-complete'],
+        dataUrlEncodes: 0,
+        blockedWorkers: noSaveWorker ? 1 : 0,
+      }, 'Expected two sequential page PNG encodes under user activation for Save ' + label);
+      console.log(mode, 'page-save', label, 'png_encodes=2', 'data_url_encodes=0', 'blocked_workers=' + record.blockedWorkers);
+    }
   } finally {
     if (probe) {
       memory.finishProfile();
@@ -541,8 +638,17 @@ async function verifySave(reader, project, label, afterVerification) {
 
 async function run(context, url) {
   const errors = [];
-  context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
+  context.on('page', page => {
+    page.on('pageerror', error => errors.push(error.message));
+    if (noWorkers) page.on('worker', () => errors.push('Unexpected Worker in no-worker run'));
+  });
   context.setDefaultTimeout(90000);
+  if (noWorkers) {
+    await context.addInitScript(() => {
+      delete window.Worker;
+      if ('Worker' in window) throw new Error('Worker API must be absent before page scripts');
+    });
+  }
   await context.route('**/*', route => {
     const request = new URL(route.request().url());
     if (request.origin !== new URL(url).origin) {
@@ -587,12 +693,13 @@ async function run(context, url) {
   assert.equal(new Set(projects.map(p => p.hash)).size, 3);
 
   const reader = await context.newPage();
-  if (trace) {
-    await reader.addInitScript(observeReads);
+  if (trace) await reader.addInitScript(observeReads);
+  if (trace && !noWorkers) {
     await reader.addInitScript(observeListWorker, { disabled: noListWorker, size });
     await reader.addInitScript(observeRestoreWorker, { disabled: noRestoreWorker, size });
   }
   if (expectSaveWorker) await reader.addInitScript(observeSaveWorker);
+  if (expectPageSave) await reader.addInitScript(observePageSave, { size, blockSaveWorker: noSaveWorker });
   const session = heap || saveRetention ? await context.newCDPSession(reader) : undefined;
   let switchProfile;
   const dialog = reader.getByRole('dialog', { name: 'Recover Previous Session?' });
@@ -610,7 +717,7 @@ async function run(context, url) {
     await picker.waitFor();
     assert.equal(await picker.locator('option').count(), 3);
     await picker.selectOption({ index });
-    await checkReads(reader, label, noListWorker ? projects.map(p => p.chars) : [], true);
+    await checkReads(reader, label, existing && (noWorkers || noListWorker) ? projects.map(p => p.chars) : [], true);
     await inspectReader(heap ? session : undefined, label);
     if (switchProfile) {
       await switchProfile.snapshot('third-list-ready');
@@ -621,12 +728,12 @@ async function run(context, url) {
     await button(dialog, 'Restore').click();
     await dialog.waitFor({ state: 'hidden' });
     await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();
-    await checkReads(reader, 'restore-' + (index + 1), largeRestore && !noRestoreWorker ? [] : [project.chars]);
+    await checkReads(reader, 'restore-' + (index + 1), restoreInWorker ? [] : [project.chars]);
     if (paint) await paintReader(reader, 'restore-' + (index + 1), mode, size);
     await inspectReader(heap ? session : undefined, 'restore-' + (index + 1));
     if (switchProfile) {
       await switchProfile.snapshot('third-restore-ready');
-      await switchProfile.reportRestore(expectBitmaps, largeRestore && !noRestoreWorker);
+      await switchProfile.reportRestore(expectBitmaps, restoreInWorker);
       switchProfile = undefined;
     }
 

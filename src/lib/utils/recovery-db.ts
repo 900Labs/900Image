@@ -15,7 +15,9 @@ export interface AutosaveEntry {
   layerCount: number;
 }
 
-export type RecoveryListingResult = AutosaveEntry[] | { error: string } | null;
+export const LISTING_BATCH_KEYS = 64;
+export const LARGE_CHECKPOINT_CHARS = 1024 * 1024;
+export type RecoveryListingResult = { entries: AutosaveEntry[]; readCount: number } | { error: string } | null;
 
 export function projectTransaction(
   db: IDBDatabase, mode: 'readonly' | 'readwrite', start: (store: IDBObjectStore) => void,
@@ -44,16 +46,22 @@ export function savedAtOf(record: unknown): number | undefined {
   if (typeof record.savedAt === 'number' && Number.isFinite(record.savedAt)) return record.savedAt;
 }
 
-export function projectEntry(key: string, raw: unknown): AutosaveEntry | undefined {
+export function inspectProject(key: string, raw: unknown) {
   const savedAt = savedAtOf(raw);
   if (savedAt === undefined) return;
   try {
     const { canvasWidth, canvasHeight, layers } = validateProjectFile(raw);
-    return { key, savedAt, canvasWidth, canvasHeight, layerCount: layers.length };
+    const entry = { key, savedAt, canvasWidth, canvasHeight, layerCount: layers.length };
+    const chars = layers.reduce((size, layer) => size + layer.dataUrl.length + (layer.maskDataUrl?.length ?? 0), 0);
+    return { entry, chars };
   } catch {
     // Keep invalid records in storage without offering them for recovery.
     return;
   }
+}
+
+export function projectEntry(key: string, raw: unknown): AutosaveEntry | undefined {
+  return inspectProject(key, raw)?.entry;
 }
 
 export function listUnindexed(store: IDBObjectStore, entries: Map<string, AutosaveEntry>): void {

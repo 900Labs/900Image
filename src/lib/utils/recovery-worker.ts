@@ -1,7 +1,7 @@
 // Startup and transport errors use the regular IndexedDB path. A completed
 // worker read (including a stale selection) is authoritative.
 export async function runRecoveryWorker<T>(
-  create: () => Worker, selection?: { key: string; savedAt: number },
+  create: () => Worker, request: { key: string; savedAt: number } | string[], timeoutMs = 30_000,
 ): Promise<T | undefined> {
   let worker: Worker | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -12,8 +12,8 @@ export async function runRecoveryWorker<T>(
       active.onmessage = event => resolve(event.data);
       active.onerror = event => { event.preventDefault(); resolve(undefined); };
       active.onmessageerror = () => resolve(undefined);
-      timeout = setTimeout(() => resolve(undefined), 30_000);
-      if (selection) active.postMessage(selection);
+      timeout = setTimeout(() => resolve(undefined), timeoutMs);
+      active.postMessage(request);
     });
   } catch {
     return;

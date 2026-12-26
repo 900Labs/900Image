@@ -22,6 +22,8 @@ npm run test:chooser -- --check-reads --existing --history --late-alpha --direct
 npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --noise-rgb --retry-redo
 npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --expect-save-worker --hold-save
 npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat --paint --expect-save-worker --no-list-worker --no-restore-worker
+npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat --paint --no-workers --expect-page-save
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --no-save-worker --expect-page-save
 npm run test:psd -- chromium firefox webkit
 ```
 
@@ -51,9 +53,9 @@ npm run test:psd -- --large chromium firefox webkit
 
 Use `--browser=chrome` for the installed Chrome raster test. The PSD script also accepts `chrome` or `msedge` when installed. To measure worker and fallback separately, add `--mode=worker` or `--mode=fallback` to the raster command. Compare the two printed `filtered_sha256` values from the same browser and input. The default comparison checks this automatically.
 
-The chooser test uses Chromium. Add `--chrome` for installed Chrome, `--existing` for an earlier version 1 database without the index, or `--persistent` for a disposable disk-backed profile. The default profile is temporary. Omit `--memory`, `--heap`, `--profile-save`, `--profile-switch`, `--expect-bitmaps`, `--paint`, `--repeat`, `--direct` and `--check-reads` for a run without instrumentation. Both `--memory` and `--check-reads` check page reads and recovery worker messages. For an older database, require one metadata reply per scan. For eligible large masked restores, require the selected key and timestamp, two bitmap transfers and worker termination. Neither operation should read the project on the page.
+The chooser test uses Chromium. Add `--chrome` for installed Chrome, `--existing` for an earlier version 1 database without the index, or `--persistent` for a disposable disk-backed profile. The default profile is temporary. Omit `--memory`, `--heap`, `--profile-save`, `--profile-switch`, `--expect-bitmaps`, `--paint`, `--repeat`, `--direct` and `--check-reads` for a run without instrumentation. Both `--memory` and `--check-reads` check page reads and recovery worker messages. For an older database with three large records, require three consecutive workers to finish, one per record. Each reply contains metadata and a count. For eligible large masked restores, require the selected key and timestamp, two bitmap transfers and worker termination. Neither operation should read the project on the page.
 
-Use `--history` for two additional Save checks after Undo and Redo. The graded-mask CI checks use 2048 × 2048 projects to reach the 16 MiB history threshold and check black and white masks with partial transparency. On the existing database, `--repeat` clicks **Recover projects** five times in the same task each time the list reopens. Use `--direct` in place of `--repeat` for one immediate in-page click. Both options check read counts. Omitting both uses a normal Playwright click, which waits for the button to be ready. The `--late-alpha` flag makes the last paint pixel in each project translucent with midrange color values. Use `--full --history` to repeat the five downloads with 4000 × 4000 projects. The two CI commands with `--expect-save-worker` use 3000 × 3000. Blocking both recovery workers with `--no-list-worker --no-restore-worker` should restore the three page reads per older list and one per selection.
+Use `--history` for two additional Save checks after Undo and Redo. The graded-mask CI checks use 2048 × 2048 projects to reach the 16 MiB history threshold and check black and white masks with partial transparency. On the existing database, `--repeat` clicks **Recover projects** five times in the same task each time the list reopens. Use `--direct` in place of `--repeat` for one immediate in-page click. Both options check read counts. Omitting both uses a normal Playwright click, which waits for the button to be ready. The `--late-alpha` flag makes the last paint pixel in each project translucent with midrange color values. Use `--full --history` to repeat the five downloads with 4000 × 4000 projects. The four CI commands with `--expect-save-worker` or `--expect-page-save` use 3000 × 3000. The latter requires two sequential PNG conversions on the page and no full-size data URL conversion. Use `--no-workers` to remove the Worker API from every page or `--no-save-worker` to block only the Save constructor. Blocking both recovery workers with `--no-list-worker --no-restore-worker` should restore the three page reads per older list and one per selection.
 
 The standard paint fixture has constant blue in its opaque strips. With `--vary-rgb`, red and green span a wide range and blue takes 32 distinct values. Use `--wide-rgb` separately to span 0 through 255 in every channel of every opaque strip. The repeating blue ramp keeps these synthetic textures below the 80 MiB project limit. Use `--noise-rgb` separately for pseudorandom values in all three channels. The 4000 × 4000 noise fixture exceeded the file limit before the first Load. With `--full` this control alone uses 3600 × 3600 pixels. CI uses 2048 × 2048 for all three variants.
 
@@ -83,11 +85,39 @@ For phase measurements, add `--memory` to the chooser test or a single-mode JPEG
 
 For small PSD fixtures, the advanced cases start in a fresh browser profile. Use `--single-session` to repeat the original continuous sequence. Both modes check that the Export button is ready before the 20-second download wait begins. On failure, record the browser, fixture, stage, click, download and dialog status. Keep the first failure even if a repeat passes.
 
+## Older recovery lists and Save without workers
+
+**26 December 2026.** The previous draft at `2298791b` lost Chromium four times in twelve attempts. Blocking both recovery workers lost one third Restore. Removing the Worker API from every page lost three Redos, one with memory sampling off. The first build with smaller listing batches and sequential page encoding (service worker `b03078b4a1a2`) completed all twelve attempts with 60 matching files and 60 viewport checks. Eight of nine fallback runs still reached the container limit. A later guard (service worker `9fd54612f58c`) rejects sparse worker replies and unexplained gaps in the key list. See [draft #36](https://github.com/900Labs/900Image/pull/36) for the separate repeats.
+
+Run each case three times in a fresh Linux Chromium container with two CPUs, a 1536 MiB memory limit, no extra swap and networking disabled. Seed three 4000 × 4000 masked projects in an older database. Reopen the list with five immediate clicks. Save and compare each restored project, then do the same after Undo and Redo.
+
+```sh
+npm run test:chooser -- --full --existing --paint --history --late-alpha --repeat --memory
+npm run test:chooser -- --full --existing --paint --history --late-alpha --repeat --memory --no-list-worker --no-restore-worker
+npm run test:chooser -- --full --existing --paint --history --late-alpha --repeat --memory --no-workers
+npm run test:chooser -- --full --existing --paint --history --late-alpha --repeat --no-workers
+```
+
+The phase columns show median sampled peak anonymous memory in MiB across attempts that reached that phase. A sample taken before a crash can miss the true peak. The total is the median kernel peak for the entire container, including file cache. The last command skips sampling and still checks reads and draws.
+
+| Build and case | Finished | List 3 | Restore 3 | Save 3 | Undo | Save after Undo | Redo | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous, workers available | 3/3 | 1157 | 1041 | 901 | 1030 | 899 | 1031 | 1468 |
+| Updated, workers available | 3/3 | 905 | 1037 | 892 | 1027 | 897 | 1029 | 1314 |
+| Previous, recovery workers blocked | 2/3 | 1132 | 1422 | 1124 | 1266 | 1218 | 1211 | 1536 |
+| Updated, recovery workers blocked | 3/3 | 1222 | 1295 | 1038 | 1168 | 1014 | 1145 | 1536 |
+| Previous, Worker API absent | 1/3 | 1166 | 1433 | 1004 | 1262 | 1277 | 1482 | 1536 |
+| Updated, Worker API absent | 3/3 | 1025 | 1359 | 1200 | 1203 | 922 | 1187 | 1536 |
+| Previous, API absent, unsampled | 2/3 | — | — | — | — | — | — | 1536 |
+| Updated, API absent, unsampled | 3/3 | — | — | — | — | — | — | 1536 |
+
+With workers, releasing the listing worker after each large record cut the third list by 252 MiB. Without workers, sequential PNG encoding reduced the median Save after Undo by 355 MiB, but the third Save rose by 196 MiB. The direct reader still loads each older record on the page. Its third list rose by 90 MiB with only the recovery workers blocked. Both builds used that same direct reader, so treat differences in this control as run-to-run variation. Process termination remains a risk.
+
 ## Third Restore and first Undo in recovery workers
 
 **26 December 2026.** On `591d7f53`, Chromium previously lost one third Restore and one first Undo in three unsampled sessions with five rapid clicks. In fresh comparisons the same build completed all three. Every sampled and unsampled burst on that build reached the 1536 MiB container limit. With the new workers (service worker `e83ed3f1d708`), all six bursts completed at total peaks of 1452 to 1471 MiB. Neither build recorded a kernel kill in these repeats. The earlier crashes remain a release risk.
 
-Run each command three times in a fresh offline Linux container with two CPUs and no extra swap. Use 1536 MiB for the first two commands and 2048 MiB for the third. The fixture has three 4000 × 4000 projects with graded masks. Every run checks five project downloads and five viewport draws.
+Run each command three times in a fresh offline Linux container with two CPUs and no extra swap. Use 1536 MiB for the first two commands and 2048 MiB for the third. The fixture has three 4000 × 4000 projects with binary masks. Every run checks five project downloads and five viewport draws.
 
 ```bash
 npm run test:chooser -- --full --existing --paint --history --late-alpha --repeat

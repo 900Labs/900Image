@@ -2,20 +2,18 @@ import { validateCanvasSize, validateLayerCount } from './limits';
 import type { ProjectFile } from './project';
 import { runRecoveryWorker } from './recovery-worker';
 import {
-  DB_NAME, DB_VERSION, STORE_NAME, LEGACY_KEY, LISTING_INDEX,
+  DB_NAME, DB_VERSION, STORE_NAME, LEGACY_KEY, LISTING_INDEX, LARGE_CHECKPOINT_CHARS, LISTING_BATCH_KEYS,
   isAutosaveKey, savedAtOf, projectEntry, readProject, projectTransaction, listUnindexed, sortEntries,
   type AutosaveEntry, type RecoveryListingResult,
 } from './recovery-db';
 
 export type { AutosaveEntry } from './recovery-db';
 
-const LARGE_CHECKPOINT_CHARS = 1024 * 1024;
 const LISTING_VERSION = 1;
 
 export type AutosaveWriteResult = 'written' | 'stale' | 'failed';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
-const legacyConnections = new WeakSet<IDBDatabase>();
 let listingTail = Promise.resolve();
 let queuedListing: Promise<AutosaveEntry[]> | null = null;
 
@@ -78,15 +76,20 @@ function indexedEntry(key: IDBValidKey, fields: IDBValidKey): AutosaveEntry | un
   }
 }
 
-async function readAutosavesOnPage(db: IDBDatabase, tryWorker: boolean): Promise<AutosaveEntry[] | null> {
+async function readAutosavesOnPage(db: IDBDatabase, legacyKeys?: string[]): Promise<AutosaveEntry[]> {
   const entries = new Map<string, AutosaveEntry>();
-  let offload = false;
   await projectTransaction(db, 'readonly', (store) => {
     if (!store.indexNames.contains(LISTING_INDEX)) {
-      legacyConnections.add(db);
-      // This transaction inspects the schema only when a worker will read values.
-      if (tryWorker) offload = true;
-      else listUnindexed(store, entries);
+      if (legacyKeys) {
+        // Fix membership once, so concurrent inserts cannot extend the scan.
+        // Each worker reads its own batch. Restore and Discard recheck savedAt.
+        const keys = store.getAllKeys(IDBKeyRange.bound(LEGACY_KEY, 'autosave;', false, true));
+        keys.onsuccess = () => {
+          for (const key of keys.result) if (isAutosaveKey(key)) legacyKeys.push(key);
+        };
+      } else {
+        listUnindexed(store, entries);
+      }
       return;
     }
     // Both cursors see one snapshot. An older tab replacing a project without
@@ -100,23 +103,43 @@ async function readAutosavesOnPage(db: IDBDatabase, tryWorker: boolean): Promise
       cursor.continue();
     };
   });
-  return offload ? null : sortEntries(entries);
+  return sortEntries(entries);
 }
 
 async function readAutosaves(): Promise<AutosaveEntry[]> {
   const db = await openDB();
-  const tryWorker = typeof Worker === 'function';
-  if (!tryWorker || !legacyConnections.has(db)) {
-    const entries = await readAutosavesOnPage(db, tryWorker);
-    if (entries) return entries;
+  const keys: string[] = [];
+  const pageEntries = await readAutosavesOnPage(db, typeof Worker === 'function' ? keys : undefined);
+  if (!keys.length) return pageEntries;
+
+  const entries = new Map<string, AutosaveEntry>();
+  const deadline = performance.now() + 30_000;
+  for (let offset = 0; offset < keys.length;) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return readAutosavesOnPage(await openDB());
+    const batch = keys.slice(offset, offset + LISTING_BATCH_KEYS);
+    const result = await runRecoveryWorker<RecoveryListingResult>(() =>
+      new Worker(new URL('./recovery-listing.worker.ts', import.meta.url), { type: 'module' }), batch, remaining);
+    if (result && typeof result === 'object' && 'error' in result) throw new Error(result.error);
+    if (!result || !Number.isInteger(result.readCount) || result.readCount < 1 ||
+        result.readCount > batch.length || !Array.isArray(result.entries) || result.entries.length > result.readCount ||
+        result.entries.length < result.readCount - 1 ||
+        batch.slice(0, result.entries.length).some((key, i) =>
+          result.entries[i]?.key !== key || !Number.isFinite(result.entries[i].savedAt))) {
+      // Never combine a partial scan with a newer fallback snapshot.
+      return readAutosavesOnPage(await openDB());
+    }
+    for (const entry of result.entries) entries.set(entry.key, entry);
+    offset += result.readCount;
   }
-  const result = await runRecoveryWorker<RecoveryListingResult>(() =>
-    new Worker(new URL('./recovery-listing.worker.ts', import.meta.url), { type: 'module' }));
-  if (Array.isArray(result)) return result;
-  // A transaction error from an active scan is authoritative and should not
-  // trigger a second whole-project scan on the page.
-  if (result) throw new Error(result.error);
-  return (await readAutosavesOnPage(await openDB(), false))!;
+  // A concurrent insert or deletion could otherwise leave a mix of old and
+  // new keys. Retry once in a single transaction rather than chasing writers.
+  const currentKeys: string[] = [];
+  await readAutosavesOnPage(await openDB(), currentKeys);
+  if (currentKeys.length !== keys.length || currentKeys.some((key, index) => keys[index] !== key)) {
+    return readAutosavesOnPage(await openDB());
+  }
+  return sortEntries(entries);
 }
 
 function listNextSnapshot(): Promise<AutosaveEntry[]> {

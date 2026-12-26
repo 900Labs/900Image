@@ -15,10 +15,10 @@ import {
   validateLayerCount,
 } from './limits';
 
-export interface ProjectLayerData {
+export interface ProjectLayerData<Png = string> {
   id: string;
   name: string;
-  dataUrl: string;
+  dataUrl: Png;
   width: number;
   height: number;
   x: number;
@@ -28,19 +28,19 @@ export interface ProjectLayerData {
   blendMode: BlendMode;
   clipped?: boolean;
   clippingPassThrough?: boolean;
-  maskDataUrl?: string | null;
+  maskDataUrl?: Png | null;
   maskEnabled?: boolean;
   isAdjustment?: boolean;
   adjustmentValues?: AdjustmentValues | null;
   adjustmentVersion?: AdjustmentVersion;
 }
 
-export interface ProjectFile {
+export interface ProjectFile<Png = string> {
   version: number;
   canvasWidth: number;
   canvasHeight: number;
   activeLayerId: string | null;
-  layers: ProjectLayerData[];
+  layers: ProjectLayerData<Png>[];
   savedAt: number;
 }
 
