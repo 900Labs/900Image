@@ -1,5 +1,5 @@
 import { getLayerMaskImageData, readPsd, writePsd, type Layer as PsdLayer, type LayerMaskData } from 'ag-psd';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Layer } from '../types';
 import { createLayer } from '../canvas/layer';
 import { LIMITS } from '../utils/limits';
@@ -144,6 +144,69 @@ describe('PSD group masks', () => {
     expect(leaf.maskEnabled).toBe(disable);
     if (disable) expect(alphas(leaf)).toEqual([0, 200]);
     else expect(leaf.mask).toBeNull();
+  });
+
+  it.each([
+    { name: 'Normal', blendMode: 'normal', balances: true },
+    { name: 'Pass Through', blendMode: 'pass through', balances: true },
+    { name: 'Normal with a binary mask', blendMode: 'normal', binary: true, balances: true },
+    { name: 'Screen', blendMode: 'screen', balances: false },
+    { name: 'Pass Through with Multiply paint', blendMode: 'pass through', childMode: 'multiply', balances: false },
+    { name: 'Normal with a white default', blendMode: 'normal', defaultColor: 255, balances: false },
+  ] as const)('handles overlapping coverage and opacity in $name', async (testCase) => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    const contexts = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+      this: HTMLCanvasElement, type: string, options?: unknown,
+    ) {
+      if (type !== '2d') return getContext.call(this, type, options);
+      const existing = contexts.get(this);
+      if (existing) return existing;
+      const ctx = getContext.call(this, type, options) as CanvasRenderingContext2D;
+      ctx.drawImage = ((source: HTMLCanvasElement, ...args: number[]) => {
+        if (args.length === 2) {
+          ctx.putImageData(source.getContext('2d')!.getImageData(0, 0, source.width, source.height), args[0], args[1]);
+        }
+      }) as typeof ctx.drawImage;
+      contexts.set(this, ctx);
+      return ctx;
+    } as typeof getContext);
+    try {
+      const red = new ImageData(Uint8ClampedArray.of(255, 0, 0, 255, 255, 0, 0, 255), 2, 1);
+      const green = new ImageData(Uint8ClampedArray.of(0, 255, 0, 255, 0, 255, 0, 255), 2, 1);
+      const { blendMode, balances } = testCase;
+      const binary = 'binary' in testCase;
+      const defaultColor = 'defaultColor' in testCase ? testCase.defaultColor : 0;
+      const childMode = 'childMode' in testCase ? testCase.childMode : 'normal';
+      const bytes = writePsd({ width: 2, height: 1, children: [{
+        name: 'Group', blendMode, opacity: 128 / 255, mask: rowMask([binary ? 0 : 128, 255], { defaultColor }), children: [
+          { name: 'Bottom', imageData: red },
+          { name: 'Top', blendMode: childMode, imageData: green, mask: rowMask([128, 128]) },
+        ],
+      }] });
+      const { layers, notice } = await importPsdFromBuffer(bytes);
+      expect(notice).toBe('approximate');
+      expect(layers.map(layer => [layer.name, layer.opacity, layer.maskEnabled])).toEqual([
+        ['Group/Bottom', 128 / 255, true], ['Group/Top', 128 / 255, true],
+      ]);
+      const topCoverage = alphas(layers[1]);
+      expect(topCoverage).toEqual([binary ? 0 : 64, 128]);
+      if (!balances) {
+        expect(alphas(layers[0])).toEqual([128, 255]);
+        return;
+      }
+      const [bottom, top] = layers;
+      expect(bottom.ctx.getImageData(0, 0, 2, 1).data).toEqual(red.data);
+      expect(top.ctx.getImageData(0, 0, 2, 1).data).toEqual(green.data);
+      const composite = alphas(bottom).map((coverage, index) => {
+        const upperAlpha = top.opacity * topCoverage[index] / 255;
+        const lowerAlpha = bottom.opacity * coverage / 255 * (1 - upperAlpha);
+        return [lowerAlpha, upperAlpha, 0, lowerAlpha + upperAlpha].map(value => Math.round(value * 255));
+      });
+      expect(composite).toEqual([binary ? [0, 0, 0, 0] : [32, 32, 0, 64], [64, 64, 0, 128]]);
+    } finally {
+      canvas.mockRestore();
+    }
   });
 
   it('applies shared group alpha on the base and keeps unique subgroup alpha on external clips', async () => {

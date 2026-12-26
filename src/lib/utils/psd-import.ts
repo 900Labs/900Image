@@ -158,9 +158,10 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
           if (usage.compositeMask?.kind === 'group') {
             usage.compositeMask.mask = projectPsdMask({ x: 0, y: 0 }, mask.owner.left ?? 0, mask.owner.top ?? 0, mask.source, pixels);
           }
-          if (usage.overlaps && hasSoftPsdMask(mask.source, pixels)) {
+          // Partial group opacity also makes fully revealed mask pixels translucent.
+          if (usage.overlaps && (usage.groupOpacity !== undefined || hasSoftPsdMask(mask.source, pixels))) {
             approximate = true;
-            if (!usage.nested && canBalanceGroup(mask, usage.visibleLeaves)) usage.stack = [];
+            if (!usage.nested && canBalanceGroup(mask, usage.visibleLeaves, usage.groupOpacity)) usage.stack = [];
           }
           groupPixels.set(mask, pixels);
         }
@@ -179,7 +180,7 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
           const projection = projectPsdMask({ x: 0, y: 0 }, mask.owner.left ?? 0, mask.owner.top ?? 0,
             mask.source, groupPixels.get(mask)!);
           if (usage.nested) applyNestedGroupMask(usage.stack, projection);
-          else balanceGroupMask(usage.stack, projection);
+          else balanceGroupMask(usage.stack, projection, usage.groupOpacity);
           usage.stack = undefined;
         }
         groupPixels.delete(mask);
@@ -462,6 +463,7 @@ interface GroupMaskUsage {
   remaining: number;
   visibleLeaves: ImportablePsdLayer[];
   overlaps: boolean;
+  groupOpacity?: number;
   stack?: Layer[];
   nested?: boolean;
   compositeMask?: PsdGroupPlan['steps'][number];
@@ -470,13 +472,13 @@ interface GroupMaskUsage {
 // Only source-over subtrees can be represented by changing mask coverage
 // alone. Leave clipped, transformed or separately blended groups on the
 // ordinary intersection path, including every descendant of those groups.
-function simpleMaskTree(layer: PsdLayer, admitted: Set<PsdLayer>): boolean {
+function simpleMaskTree(layer: PsdLayer, admitted: Set<PsdLayer>, groupOpacity = 1): boolean {
   if (hasActiveRasterMaskMetadata(layer) && !admitted.has(layer)) return false;
   if (layer.clipping || layer.adjustment || (layer.effects && !layer.effects.disabled) ||
       (layer.vectorMask && !layer.vectorMask.disable)) return false;
   const mode = layer.blendMode ?? 'normal';
   if (!layer.children?.length) return mode === 'normal';
-  return (mode === 'normal' || mode === 'pass through') && (layer.opacity ?? 1) === 1 &&
+  return (mode === 'normal' || mode === 'pass through') && (layer.opacity ?? 1) === groupOpacity &&
     (layer.fillOpacity ?? 1) === 1 && layer.children.every(child => simpleMaskTree(child, admitted));
 }
 
@@ -507,17 +509,46 @@ function planNestedMasks(items: ImportablePsdLayer[], usages: Map<PsdRasterMask,
   return work;
 }
 
-function canBalanceGroup(mask: PsdRasterMask, siblings: ImportablePsdLayer[]): boolean {
+function canBalanceGroup(mask: PsdRasterMask, siblings: ImportablePsdLayer[], opacity = 1): boolean {
   const { owner, source } = mask;
   // A single, shared 8-bit mask over direct source-over children. Independent
   // blend stacks or nested groups need their own compositing boundaries.
-  return owner.rawData?.bitsPerChannel === 8 && !owner.clipping && (owner.opacity ?? 1) === 1 &&
+  return owner.rawData?.bitsPerChannel === 8 && !owner.clipping && (owner.opacity ?? 1) === opacity &&
     (owner.fillOpacity ?? 1) === 1 && (!owner.blendMode || ['normal', 'pass through'].includes(owner.blendMode)) &&
     (source.userMaskDensity ?? 1) === 1 && !source.userMaskFeather &&
     (source.defaultColor === undefined || source.defaultColor === 0 || source.defaultColor === 255) &&
     siblings.every(item => !item.clipped && item.inheritedMasks.length === 1 &&
       owner.children?.includes(item.source) && (item.source.blendMode ?? 'normal') === 'normal' &&
-      !item.gradient && !item.clippingPassThrough && item.layerOpacity === (item.source.opacity ?? 1));
+      !item.gradient && !item.clippingPassThrough && item.layerOpacity === opacity * (item.source.opacity ?? 1));
+}
+
+// Direct Normal children give the same source-over contribution in isolated
+// and Pass Through groups. Black defaults require no work outside the mask.
+function planTranslucentGroupMasks(psd: Psd, usages: Map<PsdRasterMask, GroupMaskUsage>, bytes: number, work: number): number {
+  if (psd.bitsPerChannel !== 8 || psd.colorMode !== RGB_COLOR_MODE ||
+      bytes + 768 * 1024 > LIMITS.maxDecodedDocumentBytes) return work;
+  for (const [mask, usage] of usages) {
+    const { owner, source } = mask;
+    const opacity = owner.opacity ?? 1;
+    const siblings = usage.visibleLeaves;
+    if (!usage.overlaps || usage.nested || opacity <= 0 || opacity >= 1 || (source.defaultColor ?? 0) !== 0 ||
+        owner.children?.length !== siblings.length || !canBalanceGroup(mask, siblings, opacity)) continue;
+    const root = psd.children?.indexOf(owner) ?? -1;
+    if (root < 0 || psd.children?.[root + 1]?.clipping) continue;
+    const safeSource = (layer: PsdLayer) => !layer.knockout && !layer.blendInteriorElements && !layer.layerMaskAsGlobalMask &&
+      layer.transparencyShapesLayer !== false && !layer.text && !layer.placedLayer && !layer.vectorFill &&
+      (!layer.realMask || layer.realMask.disabled) && hasDefaultBlendRanges(layer.blendingRanges);
+    if (!safeSource(owner) || siblings.some(item => item.vector || !safeSource(item.source) ||
+        (item.source.fillOpacity ?? 1) !== 1 || (item.mask && !item.mask.source.disabled &&
+          ((item.mask.source.userMaskDensity ?? 1) !== 1 || item.mask.source.userMaskFeather)))) continue;
+    const admitted = new Set([owner, ...siblings.filter(item => item.mask && !item.mask.source.disabled).map(item => item.source)]);
+    if (!simpleMaskTree(owner, admitted, opacity)) continue;
+    const cost = siblings.reduce((sum, item) => sum + item.width * item.height, mask.width * mask.height);
+    if (work + cost > LIMITS.maxAdjustmentWorkPixels) continue;
+    work += cost;
+    usage.groupOpacity = opacity;
+  }
+  return work;
 }
 
 export function validatePsdStructure(psd: Psd): void {
@@ -716,7 +747,7 @@ function collectPsdLayers(psd: Psd) {
     addPsdDecodedBytes(decodedBytes, psd.width, psd.height, bytesPerPixel, 'PSD background');
   }
   const bytes = Math.max(decodedBytes, retainedBytes);
-  const maskWork = planNestedMasks(result, groupMaskUsage, bytes);
+  const maskWork = planTranslucentGroupMasks(psd, groupMaskUsage, bytes, planNestedMasks(result, groupMaskUsage, bytes));
   const styles = planStyles(psd, result, bytes, runs, maskWork);
   for (const item of result) {
     if (item.composite) {
@@ -922,15 +953,22 @@ function planStyles(psd: Psd, items: ImportablePsdLayer[], bytes: number, runs: 
     if (layer.inheritedMasks.length || (eligible && items[index + 1]?.clipped)) continue;
     const effects = eligible ? planPsdEffects(layer.source, layer, psd.imageResources?.globalAngle, psd, layer.layerOpacity)
       : canPairStrokes(layer, items[index - 1]) ? planPsdClippedStrokes(layer.source, layer) : [];
-    if (effects.length) {
-      const retained = effects.reduce((total, effect) => total + estimatePixelBytes(effect.width, effect.height), 0);
-      const peak = Math.max(...effects.map(effect => effect.transientBytes));
-      const cost = effects.reduce((sum, effect) => sum + effect.workPixels, 0);
-      if (work + cost <= MAX_LAYER_EFFECT_WORK_PIXELS && reserve(retained, peak, effects.length)) {
-        work += cost;
-        layer.effects = effects;
-        for (const effect of effects) largest = Math.max(largest, estimatePixelBytes(effect.width, effect.height));
-      } else approximate = true;
+    if (!effects.length) continue;
+    // The pair and vector contour cost more than the original raster outline.
+    // A failed reservation consumes no work, bytes or layer slots.
+    const fallback = effects[0].fallback;
+    for (const plans of fallback ? [effects, [fallback]] : [effects]) {
+      const retained = plans.reduce((total, effect) => total + estimatePixelBytes(effect.width, effect.height), 0);
+      const peak = Math.max(...plans.map(effect => effect.transientBytes));
+      const cost = plans.reduce((sum, effect) => sum + effect.workPixels, 0);
+      if (work + cost > MAX_LAYER_EFFECT_WORK_PIXELS || !reserve(retained, peak, plans.length)) {
+        approximate = true;
+        continue;
+      }
+      work += cost;
+      layer.effects = plans;
+      for (const effect of plans) largest = Math.max(largest, estimatePixelBytes(effect.width, effect.height));
+      break;
     }
   }
   const documentAdjustments = runs.filter(run => !items[run.index]?.clipped &&

@@ -43,9 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Retry a failed autosave on the same recovery copy. If two tabs edit the same checkpoint, keep both versions.
 - Avoid an extra full-size canvas when exporting a single visible, unmasked raster layer that fills the document at full opacity with Normal blending. Keep resized exports on the original rendering path.
 - Reduce peak memory when opening or recovering large projects. Release temporary layer and mask canvases if loading fails or an edit makes the incoming project stale.
-- Improve PSD color accuracy for overlapping hue, lightness and saturation changes and for near-gray pixels at high saturation.
-- Reduce excess opacity where normal paint layers overlap under one or more soft PSD group masks.
-- Smooth corners of outside strokes and preserve partial coverage under translucent edges.
+- Reduce hue shifts when a PSD adjustment combines a targeted lightness change with a saturation boost.
+- Reduce excess opacity where Normal layers overlap under soft group masks or a supported partially transparent group mask.
+- Smooth solid stroke corners, follow fading vector outlines and keep both strokes on supported translucent raster layers.
 - Reduce color differences around rasterized text near faint shadows when the saved PSD image confirms how the text blends into a uniform background.
 - Avoid applying antialiased vector edges twice when the stored layer and mask prove that coverage is already present.
 - Preserve PSD Color Burn, Color Dodge, Hard Light and Soft Light when the file uses spaces in their names.

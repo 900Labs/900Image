@@ -153,6 +153,24 @@ function groupMasksFixture() {
   ] });
 }
 
+function translucentGroupMaskFixture() {
+  function group(name, blendMode, left) {
+    return {
+      name, blendMode, opacity: 128 / 255,
+      mask: { left, top: 1, defaultColor: 0, imageData: imageData(3, 4, x => Array(3).fill([128, 255, 0][x])) },
+      children: [
+        { name: 'Red', left, top: 1, imageData: solid(4, 4, [255, 0, 0]) },
+        { name: 'Green', left, top: 1, imageData: solid(4, 4, [0, 255, 0]),
+          mask: { left, top: 1, defaultColor: 0, imageData: solid(4, 4, [128, 128, 128]) } },
+      ],
+    };
+  }
+  return writePsdBuffer({ width: 12, height: 6, children: [
+    { name: 'Blue backdrop', top: 3, imageData: solid(12, 3, [0, 0, 255]) },
+    group('Translucent Normal', 'normal', 1), group('Translucent Pass Through', 'pass through', 7),
+  ] });
+}
+
 function colorModesFixture() {
   return writePsdBuffer({ width: 12, height: 10, children: [
     { name: 'Mode background', imageData: solid(12, 10, [200, 20, 20]) },
@@ -367,6 +385,41 @@ function clippedDoubleStrokeFixture() {
         { enabled: true, position: 'inside', fillType: 'color', blendMode: 'normal',
           color: { r: 0, g: 0, b: 255 }, opacity: 1, size: { units: 'Pixels', value: 1 } },
       ] } },
+  ] });
+}
+
+function reducedOpacityStrokePairFixture() {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Translucent rectangle', left: 3, top: 2, opacity: 128 / 255,
+      imageData: imageData(5, 5, x => [255, 0, 0, x === 0 ? 128 : 255]),
+      effects: { stroke: [
+        { enabled: true, position: 'outside', fillType: 'color', blendMode: 'normal',
+          color: { r: 0, g: 0, b: 255 }, opacity: 1, size: { units: 'Pixels', value: 1 } },
+        { enabled: true, position: 'inside', fillType: 'color', blendMode: 'normal',
+          color: { r: 0, g: 255, b: 0 }, opacity: 1, size: { units: 'Pixels', value: 1 } },
+      ] } },
+  ] });
+}
+
+function gradientShapeOutsetFixture() {
+  return writePsdBuffer({ width: 12, height: 10, children: [
+    { name: 'Fading vector fill', left: 3, top: 2,
+      imageData: imageData(6, 6, (x, y) => [255, 0, 0, y > 0 && y < 5 ? [0, 255, 128, 64, 0, 0][x] : 0]),
+      vectorMask: { paths: [{ open: false, operation: 'combine', fillRule: 'non-zero',
+        knots: [[4, 3], [8, 3], [8, 7], [4, 7]].map(([x, y]) => ({ linked: false, points: [x, y, x, y, x, y] })),
+      }] },
+      vectorFill: {
+        type: 'solid', name: 'Fading paint', smoothness: 1,
+        colorStops: [
+          { color: { r: 255, g: 0, b: 0 }, location: 0, midpoint: 0.5 },
+          { color: { r: 255, g: 0, b: 0 }, location: 1, midpoint: 0.5 },
+        ],
+        opacityStops: [
+          { opacity: 1, location: 0, midpoint: 0.5 }, { opacity: 0, location: 1, midpoint: 0.5 },
+        ],
+      },
+      effects: { stroke: [{ enabled: true, position: 'outside', fillType: 'color', blendMode: 'normal',
+        color: { r: 0, g: 255, b: 0 }, opacity: 1, size: { units: 'Pixels', value: 1 } }] } },
   ] });
 }
 
@@ -675,8 +728,9 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         page = await openEditor();
       }
       const checkAdvanced = async (fixtureName, buffer, layerNames, version, samples, checkState, checkPixels = () => {}) => {
+        const firstLayer = page.getByText(layerNames[0], { exact: true }).first();
         await pick('Open', { name: `${fixtureName}.psd`, mimeType: psdMimeType, buffer });
-        await page.getByText(layerNames[0], { exact: true }).waitFor();
+        await firstLayer.waitFor();
         const original = await save();
         assert.equal(original.version, version, `${fixtureName}: project version`);
         assert.deepEqual(original.layers.map(layer => layer.name), layerNames);
@@ -690,10 +744,10 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         await checkPixels(exported, original);
         await top('New').click();
         await button('Create', newDialog()).click();
-        await page.getByText(layerNames[0], { exact: true }).waitFor({ state: 'hidden' });
+        await firstLayer.waitFor({ state: 'hidden' });
         await pick('Load', { name: `${fixtureName}.json`, mimeType: 'application/json',
           buffer: Buffer.from(JSON.stringify(original)) });
-        await page.getByText(layerNames[0], { exact: true }).waitFor();
+        await firstLayer.waitFor();
         const reloaded = await save();
         assert.equal(reloaded.version, version);
         assert.equal(reloaded.layers.length, original.layers.length);
@@ -743,6 +797,43 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         const mask = await decodePng(page, bottom.maskDataUrl);
         assert.equal(pixelAt(mask, 5, 2)[3], 0);
         assert.deepEqual(pixelAt(await decodePng(page, bottom.dataUrl), 5, 2), [255, 0, 0, 255]);
+      });
+      await checkAdvanced('translucent-group-mask', translucentGroupMaskFixture(), [
+        'Blue backdrop', 'Translucent Normal/Red', 'Translucent Normal/Green',
+        'Translucent Pass Through/Red', 'Translucent Pass Through/Green',
+      ], 1, [], async project => {
+        for (const [red, green] of [project.layers.slice(1, 3), project.layers.slice(3, 5)]) {
+          assert([red, green].every(layer => layer.visible && layer.maskEnabled && !layer.clipped));
+          assert.equal(red.opacity, 128 / 255);
+          assert.equal(green.opacity, 128 / 255);
+          assert.deepEqual(pixelAt(await decodePng(page, red.dataUrl), 0, 0), [255, 0, 0, 255]);
+          assert.deepEqual(pixelAt(await decodePng(page, green.dataUrl), 0, 0), [0, 255, 0, 255]);
+          const lowerMask = await decodePng(page, red.maskDataUrl);
+          assert.deepEqual([0, 1, 2, 3].map(x => pixelAt(lowerMask, x, 1)[3]), [73, 170, 0, 0]);
+          const childMask = await decodePng(page, green.maskDataUrl);
+          assert.deepEqual([0, 1, 2, 3].map(x => pixelAt(childMask, x, 1)[3]), [64, 128, 0, 0]);
+        }
+      }, exported => {
+        // Composite the red and green children first. Half coverage on green
+        // yields equal red/green contributions. Attenuate once by group mask
+        // and opacity, then composite over either transparency or blue.
+        for (const left of [1, 7]) for (const [x, y, expected] of [
+          [0, 2, [32, 32, 0, 64]], [1, 2, [64, 64, 0, 128]],
+          [2, 2, [0, 0, 0, 0]], [3, 2, [0, 0, 0, 0]],
+          [0, 4, [32, 32, 191, 255]], [1, 4, [64, 64, 127, 255]],
+          [2, 4, [0, 0, 255, 255]], [3, 4, [0, 0, 255, 255]],
+        ]) {
+          const pixel = pixelAt(exported, left + x, y);
+          // Canvas can round a partial overlap by one byte between draws.
+          const tolerance = expected[3] === 0 || expected[3] === 255 ? 0 : 1;
+          assert(Math.abs(pixel[3] - expected[3]) <= tolerance,
+            `translucent group alpha at ${left + x},${y}: ${pixel[3]}, expected ${expected[3]}`);
+          const premultiplied = pixel.slice(0, 3).map(value => Math.round(value * pixel[3] / 255));
+          // At quarter coverage WebKit can lose a step on each masked draw.
+          const colorTolerance = x >= 2 ? 0 : expected[3] === 64 ? 2 : 1;
+          assert(premultiplied.every((value, i) => Math.abs(value - expected[i]) <= colorTolerance),
+            `translucent group color at ${left + x},${y}: ${premultiplied}, expected ${expected.slice(0, 3)}`);
+        }
       });
       await checkAdvanced('color-modes', colorModesFixture(), ['Mode background', 'Lighter', 'Darker'], 3, [
         [2, 4, [200, 20, 20, 255], 'lighter selects whole backdrop color'],
@@ -1059,6 +1150,41 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         assert([outside, rectangle, inside].every(layer => layer.clipped === true));
         assert.deepEqual(pixelAt(await decodePng(page, base.dataUrl), 0, 0), [180, 30, 30, 255]);
         assert.deepEqual(pixelAt(await decodePng(page, rectangle.dataUrl), 0, 2), [0, 180, 0, 255]);
+      });
+      await checkAdvanced('reduced-opacity-stroke-pair', reducedOpacityStrokePairFixture(), [
+        'Translucent rectangle / Stroke', 'Translucent rectangle', 'Translucent rectangle / Stroke',
+      ], 3, [
+        [0, 4, [0, 0, 0, 0], 'outside all paint'],
+        [5, 4, [255, 0, 0, 128], 'original fill in the interior'],
+        [8, 4, [0, 0, 255, 128], 'outside stroke at a fully covered edge'],
+      ], async project => {
+        const [outside, base, inside] = project.layers;
+        assert(!outside.clipped && !base.clipped && inside.clipped);
+        assert.deepEqual([outside.opacity, base.opacity, inside.opacity], [128 / 255, 128 / 255, 1]);
+        const paint = await decodePng(page, base.dataUrl);
+        assert.deepEqual(pixelAt(paint, 0, 2), [255, 0, 0, 128], 'original edge remains editable');
+      }, exported => {
+        // The inside color replaces the half-covered red edge. The outside
+        // stroke fills the other half. Layer opacity halves both contributions.
+        const [red, green, blue, alpha] = pixelAt(exported, 3, 4);
+        assert.equal(alpha, 128, 'paired strokes apply layer opacity once');
+        const premultiplied = [red, green, blue].map(value => Math.round(value * alpha / 255));
+        assert(premultiplied.every((value, i) => Math.abs(value - [0, 64, 64][i]) <= 1),
+          `paired stroke edge premultiplied RGB: ${premultiplied}`);
+      });
+      await checkAdvanced('gradient-shape-outset', gradientShapeOutsetFixture(), [
+        'Fading vector fill / Stroke', 'Fading vector fill',
+      ], 1, [
+        [3, 4, [0, 255, 0, 255], 'stroke outside opaque side'],
+        [5, 4, [255, 0, 0, 128], 'partially transparent fill retains coverage'],
+        [7, 4, [0, 0, 0, 0], 'transparent fill inside the same contour'],
+        [8, 4, [0, 255, 0, 255], 'stroke outside transparent side'],
+        [9, 4, [0, 0, 0, 0], 'outside the stroke'],
+      ], async project => {
+        const [outside, base] = project.layers;
+        assert(!outside.clipped && !base.clipped);
+        const paint = await decodePng(page, base.dataUrl);
+        assert.deepEqual(pixelAt(paint, 2, 2), [255, 0, 0, 128]);
       });
       await checkAdvanced('raster-text', rasterTextFixture(), ['Text backing', 'Verified glyph', 'Stale reference'], 1, [
         [2, 0, [236, 165, 190, 255], 'verified partial text coverage', 2],

@@ -156,11 +156,12 @@ function applyDefaultCoverage(coverage: Float64Array, from: number, to: number, 
 // For source-over siblings, the group mask should attenuate their composite
 // just once. The existing editable masks already contain group * child mask.
 // Lower their coverage where separately masked upper paint would expose too
-// much of the lower layer. Original paint and fully black/white masks stay put.
-export function balanceGroupMask(layers: Layer[], group: PsdMaskProjection): void {
+// much of the lower layer. Original paint stays put.
+export function balanceGroupMask(layers: Layer[], group: PsdMaskProjection, groupOpacity = 1): void {
   const { pixels, x, y } = group;
   const { width, height } = pixels;
-  if (layers.length < 2 || group.maxValue !== 255) return;
+  if (layers.length < 2 || group.maxValue !== 255 || groupOpacity <= 0 ||
+      (groupOpacity < 1 && group.defaultAlpha !== 0)) return;
   // Two RGBA readbacks plus one float strip, below the scratch cost of
   // applyPsdMaskIntersection. Black and white defaults need no outside pass.
   const rows = Math.max(1, Math.floor(65_536 / width));
@@ -169,6 +170,7 @@ export function balanceGroupMask(layers: Layer[], group: PsdMaskProjection): voi
     transmission.fill(1);
     for (let i = layers.length - 1; i >= 0; i--) {
       const layer = layers[i];
+      const childOpacity = layer.opacity / groupOpacity;
       const left = Math.max(x, layer.x);
       const top = Math.max(y + row, layer.y);
       const w = Math.min(x + width, layer.x + layer.width) - left;
@@ -181,17 +183,17 @@ export function balanceGroupMask(layers: Layer[], group: PsdMaskProjection): voi
         let index = (top - y - row + dy) * width + left - x;
         for (let dx = 0; dx < w; dx++, index++) {
           const value = pixels.data[(row * width + index) * 4];
-          if (value === 0 || value === 255) continue;
+          if (value === 0 || (value === 255 && groupOpacity === 1)) continue;
           const offset = (dy * w + dx) * 4 + 3;
           const coverage = mask.data[offset];
-          const alpha = paint[offset] * layer.opacity / 255;
+          const alpha = paint[offset] * childOpacity / 255;
           if (!coverage || !alpha) continue;
           const through = transmission[index];
-          // With g = group coverage and t = original transmission from above,
-          // the masked stack transmits 1 - g + g*t. Preserve the desired
-          // contribution (coverage * t) through that partially opaque stack.
+          // Use the original child opacity to track transmission. The flattened
+          // stack transmits 1 - g + g*t, with g = mask coverage * group opacity.
           if (through < 1) {
-            mask.data[offset] = coverage * through / (1 - (value / 255) * (1 - through));
+            const groupAlpha = value * groupOpacity / 255;
+            mask.data[offset] = coverage * through / (1 - groupAlpha * (1 - through));
             changed = true;
           }
           transmission[index] = through * (1 - alpha * coverage / value);

@@ -324,7 +324,7 @@ describe('PSD shadow and outside stroke', () => {
     expect(render(plan, 5, 5, Array(25).fill(255), mask, false).at(2, 2)[3]).toBe(0);
   });
 
-  it.each(['center', 'inside'] as const)('uses the opaque vector contour for an isolated gradient with a %s stroke', position => {
+  it.each(['center', 'inside', 'outside'] as const)('uses the opaque vector contour for an isolated gradient with a %s stroke', position => {
     const shape = gradientShape();
     shape.effects = { stroke: [stroke({ position })] };
     const frame = bounds(5, 5, 5, 5);
@@ -342,19 +342,27 @@ describe('PSD shadow and outside stroke', () => {
     const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
       .mockReturnValue(scratchContext as unknown as CanvasRenderingContext2D);
     try {
-      const result = render(plan, 5, 5, Array(25).fill(0));
+      const outside = position === 'outside';
+      const alpha = Array(25).fill(0);
+      if (outside) alpha[0] = 128;
+      const result = render(plan, 5, 5, alpha);
       expect(scratchContext.bezierCurveTo).toHaveBeenCalledTimes(4);
       expect(scratchContext.fill).toHaveBeenCalledWith('evenodd');
       expect(scratchContext.getImageData).toHaveBeenCalledWith(0, 0, 3, 3);
       expect(getContext.mock.contexts[0]).toMatchObject({ width: 0, height: 0 });
-      expect(result.sourceRead).not.toHaveBeenCalled();
+      expect(result.sourceRead).toHaveBeenCalledTimes(outside ? 1 : 0);
       expect(plan.clipToBase).toBeUndefined();
-      expect(result.at(5, 7)[3]).toBe(position === 'center' ? 128 : 0);
-      expect(result.at(9, 7)[3]).toBe(position === 'center' ? 128 : 0);
-      expect(result.at(6, 7)[3]).toBe(position === 'center' ? 128 : 255);
+      const edge = position === 'center' ? 128 : outside ? 255 : 0;
+      expect(result.at(5, 7)[3]).toBe(edge);
+      expect(result.at(9, 7)[3]).toBe(edge);
+      expect(result.at(6, 7)[3]).toBe(position === 'center' ? 128 : outside ? 0 : 255);
       expect(result.at(7, 7)[3]).toBe(0);
-      expect(plan.transientBytes).toBe(raster.transientBytes + 4 * 3 * 3);
-      expect(plan.workPixels).toBe(raster.workPixels + 2 * 3 * 3);
+      // The diagonal corner contributes 88 levels over transparency, so it
+      // needs alpha 177 behind a raster pixel that already covers half the area.
+      if (outside) expect(result.at(5, 5)[3]).toBe(177);
+      const rasterPixels = outside ? plan.width * plan.height : 0;
+      expect(plan.transientBytes).toBe(raster.transientBytes + 4 * 3 * 3 + rasterPixels);
+      expect(plan.workPixels).toBe(raster.workPixels + 2 * 3 * 3 + rasterPixels);
     } finally {
       getContext.mockRestore();
     }
@@ -428,8 +436,41 @@ describe('PSD shadow and outside stroke', () => {
     ]);
   });
 
-  it('keeps raster coverage for a competing style, raster mask, or misaligned contour', () => {
+  it('uses the source coverage for a solid stroke pair at reduced layer opacity', () => {
+    const opacity = 128 / 255;
+    const frame = bounds(5, 5);
+    const source: PsdLayer = { opacity, effects: { stroke: [
+      stroke({ color: { r: 0, g: 0, b: 255 } }),
+      stroke({ position: 'inside', color: { r: 0, g: 255, b: 0 } }),
+    ] } };
+    const [outside, inside] = planPsdEffects(source, frame);
+    expect(outside.clipToBase).toBeUndefined();
+    expect(inside).toMatchObject({ above: true, clipToBase: true, opacity: 1 });
+    const alpha = Array.from({ length: 25 }, (_, i) => i % 5 === 0 ? 128 : 255);
+    const blue = render(outside, 5, 5, alpha, undefined, true, opacity);
+    const green = render(inside, 5, 5, alpha, undefined, true, opacity);
+    expect(blue.at(0, 2)).toEqual([0, 0, 255, 170]);
+    expect(green.at(0, 2)).toEqual([0, 255, 0, 255]);
+    expect(green.at(2, 2)[3]).toBe(0);
+
+    const [outerDefinition, innerDefinition] = source.effects!.stroke!;
+    const excluded: PsdLayer[] = [
+      { ...source, clipping: true },
+      { ...source, mask: { defaultColor: 255 } },
+      { ...source, blendMode: 'multiply' },
+      { ...source, fillOpacity: 0.5 },
+      { ...source, effects: { stroke: [outerDefinition, { ...innerDefinition, blendMode: 'multiply' }] } },
+      { ...source, effects: { stroke: [outerDefinition, innerDefinition, stroke({ position: 'center' })] } },
+      { ...source, effects: { stroke: [outerDefinition, innerDefinition], dropShadow: [shadow()] } },
+      { ...source, effects: { stroke: [{ ...outerDefinition, size: px(0) }, innerDefinition] } },
+    ];
+    for (const layer of excluded) expect(planPsdEffects(layer, frame).some(plan => plan.above)).toBe(false);
+    expect(planPsdEffects(source, frame, undefined, undefined, opacity / 2).some(plan => plan.above)).toBe(false);
+  });
+
+  it.each(['center', 'outside'] as const)('keeps raster coverage for a %s stroke with a competing style, mask, or misaligned contour', position => {
     const shape = gradientShape();
+    shape.effects = { stroke: [stroke({ position })] };
     const frame = bounds(5, 5, 5, 5);
     const page = { width: 20, height: 20 };
     const [raster] = planPsdEffects(shape, frame);
@@ -440,6 +481,22 @@ describe('PSD shadow and outside stroke', () => {
     const displaced = planPsdEffects(shape, bounds(5, 5, 7, 5), undefined, page);
     for (const [plan] of [masked, competing, displaced]) expect(plan.transientBytes).toBe(raster.transientBytes);
     expect(render(masked[0], 5, 5, Array(25).fill(0)).sourceRead).toHaveBeenCalled();
+  });
+
+  it('keeps raster coverage for a non-Normal or partially opaque outside style', () => {
+    const shape = gradientShape();
+    const frame = bounds(5, 5, 5, 5);
+    const page = { width: 20, height: 20 };
+    const outside = stroke();
+    for (const layer of [
+      { ...shape, opacity: 0.5, effects: { stroke: [outside] } },
+      { ...shape, effects: { stroke: [{ ...outside, opacity: 0.5 }] } },
+      { ...shape, effects: { stroke: [{ ...outside, blendMode: 'multiply' as const }] } },
+    ]) {
+      const [plan] = planPsdEffects(layer, frame, undefined, page);
+      const [raster] = planPsdEffects(layer, frame);
+      expect(plan.transientBytes).toBe(raster.transientBytes);
+    }
   });
 
   it('skips centered paint and its shadow knockout below full effective opacity with a visible fill', () => {

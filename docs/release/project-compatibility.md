@@ -95,6 +95,21 @@ In file 4 all 1,024 pixels matched in Chromium. WebKit differed at four pixels, 
 
 Two isolated Normal groups import a base, an adjustment and a clipped black layer. The saved composites contain RGB over white. We checked alpha separately on all 64,000 pixels and compared the 28,800 visible pixels over white. In both browsers `adjustment_clip_normal.psd` matched exactly and `adjustment_clip_huesaturation.psd` differed by at most one level. Both retained every alpha value.
 
+### Translucent strokes, group opacity and overlapping hue ranges
+
+On 26 December 2026 we compared 18 [pinned PSDs](https://github.com/psd-tools/psd-tools/tree/62d8a13ead3b50e20656be9770438fdbe0763ba1/tests/psd_files) on builds `8236787a4b5f` and `58c2ae0d2eb1`. Two files produced different pixels from the earlier build. We compared each export with the saved composite in the PSD.
+
+| Measurement | Chromium before | Chromium after | WebKit before | WebKit after |
+|---|---:|---:|---:|---:|
+| `stroke-effects.psd` pixels with different alpha | 6,396 | 4,427 | 6,395 | 4,405 |
+| `huesaturation_rgb.psd` pixels off by more than two levels in any RGB channel | 1,963 | 1,636 | 1,971 | 1,646 |
+
+Some pixels moved further from the reference. For hue, 1,107 pixels improved and 141 worsened in Chromium. In WebKit, 1,104 improved and 141 worsened. For strokes we also checked the largest error across alpha and RGB over white. Chromium improved at 2,541 pixels and worsened at 55. WebKit improved at 2,554 and worsened at 45. The largest errors remained 255 levels for strokes and 46 for hue. Mixed styles and overlapping color ranges still need visual comparison.
+
+Both files preserved layers, masks, the active layer and rendered pixels after Save and Load before and after a brush edit in each browser. The other 16 imports were pixel-identical to the earlier build in each browser. They covered three other Hue/Saturation files, Curves, clipped and nested adjustments, three mask examples, `clipping-mask2.psd` and six stroke examples.
+
+A separate generated test puts overlapping red and green paint in half-opacity Normal and Pass Through groups. It checks soft, white and black mask pixels over transparency and opaque blue. At half mask coverage, the expected combined alpha is 64 of 255. The browser check requires exact stored masks and reload, allows one level for partial alpha and allows up to two premultiplied color levels at that overlap. Original paint stays editable. The masks reflect the overlap at import time.
+
 ### Editing and reopening all 31 files
 
 We repeated both save and reload steps in Chromium and WebKit with 17 more files. These were the six complete adjustment stacks, the centered and inside stroke size tests, `stroke-effects.psd`, `double-stroke-effects.psd`, all five nested compositions and the two isolated groups.
