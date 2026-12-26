@@ -267,6 +267,33 @@ describe('PSD style admission and placement', () => {
     expect(layers[2].clipped).toBe(true);
   });
 
+  it('keeps the existing outside stroke when a reduced-opacity pair needs one layer too many', async () => {
+    const outside = styled().effects!.stroke![0];
+    const card: PsdLayer = {
+      name: 'Card', imageData: white(), opacity: 0.5,
+      effects: { stroke: [outside, { ...outside, position: 'inside' }] },
+    };
+    expect((await load([card])).layers.map(l => l.name)).toEqual(['Card / Stroke', 'Card', 'Card / Stroke']);
+    const { layers } = await load([card, ...Array.from({ length: LIMITS.maxLayers - 2 }, base)]);
+    expect(layers).toHaveLength(LIMITS.maxLayers);
+    expect(layers.slice(0, 2).map(l => l.name)).toEqual(['Card / Stroke', 'Card']);
+  });
+
+  it.each(['workPixels', 'transientBytes'] as const)('rechecks the cheaper outline against the %s limit', async limit => {
+    const card = styled();
+    delete card.effects!.dropShadow;
+    const [outline] = effects.planPsdEffects(card, { x: 0, y: 0, width: 2, height: 1 });
+    const planner = vi.spyOn(effects, 'planPsdEffects').mockReturnValue([
+      { ...outline, [limit]: Number.MAX_SAFE_INTEGER, fallback: outline },
+    ]);
+    try {
+      const { layers } = await load([card]);
+      expect(layers.map(l => l.name)).toEqual(['Card / Stroke', 'Card']);
+    } finally {
+      planner.mockRestore();
+    }
+  });
+
   it('reserves the original stack and skips combined effects when only one slot remains', async () => {
     const plain = Array.from({ length: LIMITS.maxLayers - 2 }, () => ({ imageData: white() }));
     const { layers, notice } = await load([styled(), ...plain]);

@@ -12,6 +12,8 @@ export interface PsdEffectPlan extends Rect {
   suffix: ' / Shadow' | ' / Stroke';
   opacity: number;
   blendMode: BlendMode;
+  /** Less expensive outside stroke if this enhanced style set cannot fit. */
+  fallback?: PsdEffectPlan;
   /** Paint extends inside the base edge and sits above the base. */
   above?: true;
   /** Color changes within the base coverage without adding coverage of its own. */
@@ -84,16 +86,22 @@ export function planPsdClippedStrokes(source: PsdLayer, bounds: Rect): PsdEffect
       typeof vector.resolution !== 'number' || !Number.isFinite(vector.resolution) ||
       Math.abs(scale - vector.resolution / 72) > 1e-8)) return [];
 
+  return planSolidStrokePair(definitions, bounds, 1, 'shared');
+}
+
+function planSolidStrokePair(
+  definitions: LayerEffectStroke[], bounds: Rect, scale: number, clip: 'source' | 'shared',
+): PsdEffectPlan[] {
   const strokes = definitions.filter(mayPaintStyle);
   if (strokes.some(stroke => stroke.enabled !== true || (stroke.opacity ?? 1) !== 1 ||
       (stroke.blendMode ?? 'normal') !== 'normal' || !Number.isInteger(stroke.size?.value))) return [];
   const outside = strokes.find(stroke => stroke.position === 'outside');
   const inside = strokes.find(stroke => stroke.position === 'inside');
   if (!outside || !inside) return [];
-  const behind = planStroke(outside, bounds, 1, undefined, 'shared');
-  const front = planStroke(inside, bounds, 1, undefined, 'shared');
+  const behind = planStroke(outside, bounds, scale, undefined, clip === 'shared' ? 'shared' : undefined);
+  const front = planStroke(inside, bounds, scale, undefined, clip);
   if (!behind || !front || behind.workPixels + front.workPixels > MAX_LAYER_EFFECT_WORK_PIXELS) return [];
-  return [behind, front];
+  return clip === 'source' ? [{ ...behind, fallback: behind }, front] : [behind, front];
 }
 
 export function hasDefaultBlendRanges(ranges: PsdLayer['blendingRanges']): boolean {
@@ -118,6 +126,15 @@ export function planPsdEffects(
   const fill = source.fillOpacity ?? 1;
   const canClipInside = fill === 1 && (source.blendMode ?? 'normal') === 'normal' &&
     !strokes.some(stroke => stroke.position === 'center' && mayPaintStyle(stroke));
+  if (layerOpacity > 0 && layerOpacity < 1 && layerOpacity === source.opacity && canClipInside &&
+      onlyStrokes(styles, 2) && !source.mask && !source.realMask && !source.vectorMask &&
+      !source.vectorFill && !source.vectorStroke && !source.adjustment && !source.blendInteriorElements &&
+      source.blendClippendElements !== false && !source.knockout && hasDefaultBlendRanges(source.blendingRanges)) {
+    // Clip the inside color to the paint before applying layer opacity. The
+    // outside stroke compensates for that same effective paint coverage.
+    const pair = planSolidStrokePair(strokes, bounds, scale, 'source');
+    if (pair.length) return pair;
+  }
 
   const strokePlans: StrokePlan[] = [];
   let widestStroke: StrokePlan | undefined;
@@ -128,10 +145,15 @@ export function planPsdEffects(
     // a stroke above the base overlaps a visible fill or another style.
     const above = effect.position === 'center' || effect.position === 'inside';
     if (above && layerOpacity < 1 && (fill !== 0 || !onlyStrokes(styles))) continue;
-    const contour = above ? planStrokeContour(source, bounds, documentBounds) : undefined;
+    const vectorOutset = effect.position === 'outside' && layerOpacity === 1 && fill === 1 &&
+      (effect.opacity ?? 1) === 1 && (effect.blendMode ?? 'normal') === 'normal' &&
+      (source.blendMode ?? 'normal') === 'normal' && !source.blendInteriorElements &&
+      !source.knockout && hasDefaultBlendRanges(source.blendingRanges);
+    const contour = above || vectorOutset ? planStrokeContour(source, bounds, documentBounds) : undefined;
     const clipToBase = effect.position === 'inside' && canClipInside && !contour;
     const plan = planStroke(effect, bounds, scale, contour, clipToBase ? 'source' : undefined);
     if (!plan) continue;
+    if (vectorOutset && contour) plan.fallback = planStroke(effect, bounds, scale);
     strokePlans.push(plan);
     if (plan.position !== 'inside' && (!widestStroke || plan.radius > widestStroke.radius ||
         (plan.radius === widestStroke.radius && plan.above && !widestStroke.above))) {
@@ -149,7 +171,10 @@ export function planPsdEffects(
     if (plan) shadowPlans.push(plan);
   }
   const plans = [...shadowPlans, ...strokePlans.filter(plan => !plan.above), ...strokePlans.filter(plan => plan.above)];
-  if (plans.reduce((work, plan) => work + plan.workPixels, 0) > MAX_LAYER_EFFECT_WORK_PIXELS) return [];
+  if (plans.reduce((work, plan) => work + plan.workPixels, 0) > MAX_LAYER_EFFECT_WORK_PIXELS) {
+    const fallback = plans[0]?.fallback;
+    return fallback && fallback.workPixels <= MAX_LAYER_EFFECT_WORK_PIXELS ? [fallback] : [];
+  }
   return plans;
 }
 
@@ -426,6 +451,7 @@ function planStroke(
   const antialias = softWork * passes <= MAX_STROKE_WORK_PIXELS;
   const diskPixels = antialias ? softWork : hardWork;
   const contourArea = contour ? contour.width * contour.height : 0;
+  const rasterOutset = position === 'outside' && contour ? area : 0;
   const plan: StrokePlan = {
     x: output.x, y: output.y, width: output.width, height: output.height,
     position,
@@ -439,8 +465,8 @@ function planStroke(
     suffix: ' / Stroke',
     opacity: paint.opacity,
     blendMode: paint.blendMode,
-    transientBytes: strokeAlphaBytes(field) + (centered ? area : 0) + 4 * contourArea + 2 * STRIP_PIXELS * 4,
-    workPixels: diskPixels * passes + (position === 'outside' ? 2 : 3) * area + 2 * contourArea,
+    transientBytes: strokeAlphaBytes(field) + (centered ? area : 0) + 4 * contourArea + rasterOutset + 2 * STRIP_PIXELS * 4,
+    workPixels: diskPixels * passes + (position === 'outside' ? 2 : 3) * area + 2 * contourArea + rasterOutset,
     spreadWorkPixels: diskPixels + 2 * area,
     draw(ctx, base) {
       const alpha = readStrokeAlpha(base, plan, contour);
@@ -455,13 +481,16 @@ function planStroke(
         writeEffect(ctx, plan.width, plan.height, paint.rgb, (_x, _y, index) => expanded[index] + inverse[index] - 255);
         return;
       }
+      // The vector silhouette defines the stroke band. The actual, possibly
+      // fading raster paint above it determines how much of the band shows.
+      const raster = contour ? readStrokeAlpha(base, plan) : alpha;
       writeEffect(ctx, plan.width, plan.height, paint.rgb, (_x, _y, index) => {
-        const baseAlpha = alpha[index];
+        const baseAlpha = raster[index];
         // The source is composited above the stroke. Fill the missing share
         // of coverage under partial edge pixels without dimming the stroke twice.
         // The parent opacity is also applied when the paint layers are drawn.
         // Only the effective base alpha blocks the stroke behind it.
-        return baseAlpha === 255 ? 0 : (expanded[index] - baseAlpha) * 255 / (255 - baseAlpha * base.opacity);
+        return baseAlpha === 255 ? 0 : (expanded[index] - alpha[index]) * 255 / (255 - baseAlpha * base.opacity);
       });
     },
   };

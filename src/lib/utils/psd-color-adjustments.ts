@@ -157,14 +157,16 @@ function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTr
     let targetLightness = 0;
     let desaturation = 0;
     let saturationBoost = 0;
+    let inputHue = 0;
+    let hueCorrectionWeight = 0;
     if (ranges.length) {
       const max = Math.max(r, g, b);
       const min = Math.min(r, g, b);
       const chroma = max - min;
       if (chroma > 0) {
-        const hue = rgbHue(r, g, b, max, chroma);
+        inputHue = rgbHue(r, g, b, max, chroma);
         for (const range of ranges) {
-          const offset = wrapHue(hue - range.start);
+          const offset = wrapHue(inputHue - range.start);
           if (offset >= range.length) continue;
           const weight = offset < range.fadeIn ? offset / range.fadeIn
             : offset <= range.solidEnd ? 1 : (range.length - offset) / (range.length - range.solidEnd);
@@ -183,7 +185,11 @@ function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTr
           const amount = clamp(targetLightness, -100, 100) / 100;
           const light = (max + min) / 2;
           const amplitude = chroma / 2;
-          const shiftedLight = light + amplitude * amount;
+          const lightnessShift = amplitude * amount;
+          const shiftedLight = light + lightnessShift;
+          // A boost can amplify hue errors from rounding the lightness shift.
+          // Fade the correction for a weak boost or a sub-byte shift.
+          hueCorrectionWeight = Math.min(1, saturationBoost, Math.abs(lightnessShift));
           const gain = Math.min(shiftedLight, 255 - shiftedLight, amplitude * (1 - Math.abs(amount))) / amplitude;
           r = shiftedLight + (r - light) * gain;
           g = shiftedLight + (g - light) * gain;
@@ -210,7 +216,10 @@ function planHueSaturation(adjustment: HueSaturationAdjustment): PsdAdjustmentTr
     // therefore still overlap a boost when a band also sets hue or lightness.
     const targetedSaturationGain = 1 + saturationBoost + desaturation;
     const amplitude = Math.min(light, 255 - light, chroma * targetedSaturationGain * masterSaturationGain / 2);
-    const hue = wrapHue(rgbHue(r, g, b, max, chroma) + hueShift) / 30;
+    const roundedHue = rgbHue(r, g, b, max, chroma);
+    const correction = hueCorrectionWeight > 0
+      ? (wrapHue(inputHue - roundedHue + 180) - 180) * hueCorrectionWeight : 0;
+    const hue = wrapHue(roundedHue + correction + hueShift) / 30;
     pixels[i] = hslChannel(hue, light, amplitude);
     pixels[i + 1] = hslChannel(hue + 8, light, amplitude);
     pixels[i + 2] = hslChannel(hue + 4, light, amplitude);

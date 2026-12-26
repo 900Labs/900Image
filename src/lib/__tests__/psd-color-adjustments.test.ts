@@ -136,6 +136,52 @@ describe('clipped PSD Hue/Saturation transfers', () => {
     expect(render(hue, [160, 100, 130, 255]).output).toEqual([173, 95, 95, 255]);
   });
 
+  it('keeps the original hue in a rotated overlap when lightness rounding precedes a strong boost', () => {
+    const hue = plan({
+      type: 'hue/saturation',
+      reds: hueChannel({ a: 300, b: 315, c: 330, d: 340, hue: 30 }),
+      magentas: hueChannel({ a: 290, b: 310, c: 335, d: 350, saturation: 99, lightness: 80 }),
+    })!;
+    // The overlap rotates 318° to 348°. Rounding to 330° before rotation
+    // would produce a pure-red hue and drop the blue channel by 40 levels.
+    expect(render(hue, [120, 110, 117, 128]).output).toEqual([219, 19, 59, 255]);
+  });
+
+  it('uses the same hue basis on either side of a zero master rotation', () => {
+    const sample = (hue: number) => render(plan({
+      type: 'hue/saturation', master: hueChannel({ hue }),
+      reds: hueChannel({ a: 300, b: 315, c: 330, d: 340, lightness: 1 }),
+      magentas: hueChannel({ a: 290, b: 310, c: 335, d: 350, saturation: 99, lightness: 79 }),
+    })!, [120, 110, 117, 255]).output;
+    expect(sample(0)).toEqual([219, 19, 159, 255]);
+    expect(sample(1)).toEqual([219, 19, 156, 255]);
+  });
+
+  it('keeps the hue basis as a second range begins to contribute', () => {
+    const sample = (start: number) => render(plan({
+      type: 'hue/saturation', master: hueChannel({ hue: 1 }),
+      reds: hueChannel({ a: start, b: 348, c: 358, d: 15, lightness: 1 }),
+      magentas: hueChannel({ a: 290, b: 310, c: 335, d: 350, saturation: 99, lightness: 80 }),
+    })!, [120, 110, 117, 255]).output;
+    expect(sample(318)).toEqual([219, 19, 156, 255]);
+    expect(sample(317)).toEqual([219, 19, 156, 255]);
+  });
+
+  it('matches a saved mixed-range sample with master lightness within one level', () => {
+    const hue = plan({
+      type: 'hue/saturation',
+      master: hueChannel({ hue: -27, lightness: 10 }),
+      reds: hueChannel({ a: 315, b: 345, c: 15, d: 90, hue: 19, saturation: 14, lightness: 26 }),
+      yellows: hueChannel({ a: 330, b: 359, c: 29, d: 59, hue: -38, saturation: 93, lightness: 27 }),
+      blues: hueChannel({ a: 222, b: 260, c: 353, d: 23, hue: 38, saturation: -78, lightness: 43 }),
+      magentas: hueChannel({ a: 275, b: 311, c: 50, d: 137, hue: 36, lightness: -26 }),
+    })!;
+    // At (175, 152) in huesaturation_rgb.psd only this adjustment is visible.
+    const { output } = render(hue, [27, 9, 7, 255]);
+    const reference = [89, 27, 0, 255];
+    expect(output.every((value, i) => Math.abs(value - reference[i]) <= 1)).toBe(true);
+  });
+
   it('combines opposing saturation contributions when a master hue rotation is also active', () => {
     const hue = plan({
       type: 'hue/saturation', master: hueChannel({ hue: 60 }),
