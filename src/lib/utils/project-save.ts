@@ -74,7 +74,12 @@ async function encodePlanesOnPage(
 ): Promise<Blob | 'too-large' | null> {
   const pngs: ProjectPngFragments[] = [];
   let remaining = LIMITS.maxProjectFileBytes;
-  for (const image of images) {
+  // For a single masked layer, release the mask bitmap before converting
+  // the paint PNG. Store the fragments in capture order for the file.
+  const singleMask = project.layers.length === 1 && images.length === 2;
+  for (let i = 0; i < images.length; i++) {
+    const index = singleMask ? 1 - i : i;
+    const image = images[index];
     if (signal.aborted) return null;
     const png = await encodeBitmapOnPage(image, signal);
     if (signal.aborted || !png.size || png.type !== 'image/png') return null;
@@ -82,7 +87,7 @@ async function encodePlanesOnPage(
     if (remaining < 0) return 'too-large';
     const fragments = await pngBlobFragments(png, signal);
     if (!fragments) return null;
-    pngs.push(fragments);
+    pngs[index] = fragments;
   }
 
   let next = 0;

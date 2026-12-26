@@ -4,12 +4,12 @@ import { createReadStream } from 'node:fs';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
 import { paintReader, switchProbe } from './recovery-switch-profile.mjs';
-import { memoryTelemetry, reportSaveProfile, reportSaveRetention } from './memory-telemetry.mjs';
+import { diagnosticRead, memoryTelemetry, reportSaveProfile, reportSaveRetention, saveRetentionProbe } from './memory-telemetry.mjs';
 
 const args = new Set(process.argv.slice(2));
 const flags = ['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent',
   '--history', '--profile-save', '--profile-switch', '--expect-bitmaps', '--paint', '--heap', '--direct', '--repeat',
-  '--late-alpha', '--binary-mask', '--vary-rgb', '--wide-rgb', '--noise-rgb', '--retry-redo', '--save-retention',
+  '--late-alpha', '--binary-mask', '--vary-rgb', '--wide-rgb', '--noise-rgb', '--retry-redo', '--save-retention', '--trace-retention',
   '--expect-save-worker', '--expect-page-save', '--hold-save', '--no-list-worker', '--no-restore-worker',
   '--no-save-worker', '--no-workers'];
 for (const flag of args) assert(flags.includes(flag), 'Unexpected flag ' + flag);
@@ -36,6 +36,8 @@ const direct = args.has('--direct');
 const repeat = args.has('--repeat');
 const retryRedo = args.has('--retry-redo');
 const saveRetention = args.has('--save-retention');
+const traceRetention = args.has('--trace-retention');
+assert(!traceRetention || saveRetention, 'Use --trace-retention with --save-retention');
 const holdSave = args.has('--hold-save');
 const noListWorker = args.has('--no-list-worker');
 const noRestoreWorker = args.has('--no-restore-worker');
@@ -586,17 +588,24 @@ async function checkPendingSave(reader) {
   console.log(mode, 'held Save blocked concurrent Save, Undo and Redo');
 }
 
-async function verifySave(reader, project, label, afterVerification) {
+async function verifySave(reader, project, label, retention) {
   const probe = profileSave ? await profileProbe(reader, label) : undefined;
+  const traceThirdSave = retention && label === 3;
   if (expectPageSave) await reader.evaluate(() => window.startPageSaveTrace());
+  if (traceRetention) await reader.evaluate(() => { window.saveAlertSeen = false; });
+  if (traceThirdSave) await retention('save-3-before-click');
   if (probe) memory.startProfile();
   // Keep the ordinary save/download-event boundary for matched runs.
   memory.phase('save-' + label);
+  let waitingForDownload = false;
   try {
     const started = probe && Date.now();
     const start = performance.now();
-    const [download] = await Promise.all([reader.waitForEvent('download'),
-      holdSave && label === 'Undo' ? checkPendingSave(reader) : button(reader, 'Save').click()]);
+    const event = reader.waitForEvent('download');
+    const click = holdSave && label === 'Undo' ? checkPendingSave(reader) : button(reader, 'Save').click();
+    const [download] = await Promise.all([event,
+      traceRetention ? click.then(() => { waitingForDownload = true; }) : click]);
+    waitingForDownload = false;
     const elapsed = Math.round(performance.now() - start);
     let path;
     if (probe) {
@@ -610,9 +619,14 @@ async function verifySave(reader, project, label, afterVerification) {
     }
     memory.phase('verify-' + label);
     if (sampled) console.log(mode, 'save-' + label, 'download_event_ms=' + elapsed);
+    if (traceThirdSave) {
+      await retention('save-3-download-event');
+      path = await download.path();
+      await retention('save-3-file-complete');
+    }
     assert.equal(await projectHash(path ?? await download.path()), project.hash, 'Project and mask must match after ' + label);
     await download.delete();
-    if (afterVerification) await afterVerification();
+    const verified = retention ? await retention(traceThirdSave ? 'save-3-verified' : 'undo-save-verified') : undefined;
     if (expectSaveWorker) {
       const records = await reader.evaluate(() => window.takeSaveWorkerRecords());
       assert.deepEqual(records, [{ posts: [{ bitmapCount: 2, transferCount: 2 }], blobs: 1, terminated: 1 }],
@@ -628,6 +642,13 @@ async function verifySave(reader, project, label, afterVerification) {
       }, 'Expected two sequential page PNG encodes under user activation for Save ' + label);
       console.log(mode, 'page-save', label, 'png_encodes=2', 'data_url_encodes=0', 'blocked_workers=' + record.blockedWorkers);
     }
+    return verified;
+  } catch (error) {
+    if (waitingForDownload && error.name === 'TimeoutError') {
+      const seen = await diagnosticRead(reader.evaluate(() => window.saveAlertSeen));
+      console.error(mode, 'save-' + label, 'download timeout', 'save_alert_seen=' + (seen ?? 'unavailable'));
+    }
+    throw error;
   } finally {
     if (probe) {
       memory.finishProfile();
@@ -694,6 +715,15 @@ async function run(context, url) {
 
   const reader = await context.newPage();
   if (trace) await reader.addInitScript(observeReads);
+  if (traceRetention) await reader.addInitScript(() => {
+    // The error toast disappears well before the download wait expires.
+    window.saveAlertSeen = false;
+    new MutationObserver(() => {
+      for (const alert of document.querySelectorAll('[role="alert"]')) {
+        if (alert.textContent.includes('Failed to save project')) window.saveAlertSeen = true;
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
   if (trace && !noWorkers) {
     await reader.addInitScript(observeListWorker, { disabled: noListWorker, size });
     await reader.addInitScript(observeRestoreWorker, { disabled: noRestoreWorker, size });
@@ -701,6 +731,7 @@ async function run(context, url) {
   if (expectSaveWorker) await reader.addInitScript(observeSaveWorker);
   if (expectPageSave) await reader.addInitScript(observePageSave, { size, blockSaveWorker: noSaveWorker });
   const session = heap || saveRetention ? await context.newCDPSession(reader) : undefined;
+  const retention = saveRetention ? saveRetentionProbe(mode, memory, session, traceRetention) : undefined;
   let switchProfile;
   const dialog = reader.getByRole('dialog', { name: 'Recover Previous Session?' });
   const picker = dialog.locator('#autosave-entry');
@@ -725,10 +756,13 @@ async function run(context, url) {
     }
 
     memory.phase('restore-' + (index + 1));
+    const traceThird = traceRetention && index === 2 ? retention : undefined;
+    if (traceThird) await traceThird('restore-3-before-click');
     await button(dialog, 'Restore').click();
     await dialog.waitFor({ state: 'hidden' });
     await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();
     await checkReads(reader, 'restore-' + (index + 1), restoreInWorker ? [] : [project.chars]);
+    if (traceThird) await traceThird('restore-3-ready');
     if (paint) await paintReader(reader, 'restore-' + (index + 1), mode, size);
     await inspectReader(heap ? session : undefined, 'restore-' + (index + 1));
     if (switchProfile) {
@@ -737,7 +771,7 @@ async function run(context, url) {
       switchProfile = undefined;
     }
 
-    await verifySave(reader, project, index + 1);
+    await verifySave(reader, project, index + 1, traceThird);
     await inspectReader(heap ? session : undefined, 'download-' + (index + 1));
     if (profileSwitch && index === 1) {
       switchProfile = await switchProbe(reader, mode, size);
@@ -752,15 +786,14 @@ async function run(context, url) {
       const label = binaryMask ? action + '-' + (index + 1) : action;
       if (retryRedo && action === 'Redo') await verifyRedoRetry(reader, projects[1]);
       memory.phase(label);
+      const traceUndo = index === 0 ? retention : undefined;
+      if (traceRetention && traceUndo) await traceUndo('undo-before-click');
       await button(reader, action).click();
       await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();
+      if (traceRetention && traceUndo) await traceUndo('undo-ready');
       if (paint) await paintReader(reader, label, mode, size);
-      // Read without collecting garbage; CDP and cgroup counters overlap.
-      const boundary = async () => ({ anonymousBytes: memory.anonymousBytes(),
-        backingStorageSize: (await session.send('Runtime.getHeapUsage')).backingStorageSize });
-      const beforeSave = saveRetention && index === 0 ? await boundary() : undefined;
-      let afterSave;
-      await verifySave(reader, project, label, beforeSave ? async () => { afterSave = await boundary(); } : undefined);
+      const beforeSave = traceUndo ? await traceUndo('undo-draw') : undefined;
+      const afterSave = await verifySave(reader, project, label, traceUndo);
       if (beforeSave) reportSaveRetention(mode, beforeSave, afterSave);
       await inspectReader(heap ? session : undefined, label);
     }

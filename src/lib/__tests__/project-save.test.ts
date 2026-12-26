@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLayer } from '../canvas/layer';
 import type { Layer } from '../types';
 import { LIMITS } from '../utils/limits';
+import { pngBlobFragments } from '../utils/project-blob';
 import { startProjectSave } from '../utils/project-save';
 import type { ProjectFile } from '../utils/project';
 
@@ -11,7 +12,7 @@ const workers: SaveWorker[] = [];
 const createBitmap = vi.fn<(canvas: HTMLCanvasElement) => Promise<ImageBitmap>>();
 const pageCanvases: SaveOffscreenCanvas[] = [];
 const encodePng = vi.fn<(options: ImageEncodeOptions) => Promise<Blob>>();
-const chunkBytes = 36 * 1024;
+const batchBytes = 16 * 36 * 1024;
 
 class SaveWorker extends EventTarget {
   onmessage: ((event: MessageEvent) => void) | null = null;
@@ -393,28 +394,35 @@ describe('sequential page encoding', () => {
       const { layer, mask, bitmaps } = maskedSnapshots();
       layer.name = 'Färg "夜" 🎨';
       const originalName = layer.name;
-      const paintBytes = Uint8Array.from({ length: 2 * chunkBytes + 1 }, (_, index) => (index * 53 + 7) % 251);
-      const maskBytes = Uint8Array.from({ length: chunkBytes + 2 }, (_, index) => (index * 137 + 11) % 253);
+      const paintBytes = Uint8Array.from({ length: 2 * batchBytes + 1 }, (_, index) => (index * 53 + 7) % 251);
+      const maskBytes = Uint8Array.from({ length: batchBytes + 2 }, (_, index) => (index * 137 + 11) % 253);
       const paint = new Blob([paintBytes], { type: 'image/png' });
       const paintSlices = vi.spyOn(paint, 'slice');
       const maskPng = new Blob([maskBytes], { type: 'image/png' });
       const maskSlices = vi.spyOn(maskPng, 'slice');
-      const firstEncode = deferred<Blob>();
-      encodePng.mockReturnValueOnce(firstEncode.promise).mockResolvedValueOnce(maskPng);
+      const firstEncode = deferred<void>();
+      encodePng.mockImplementation(async () => {
+        const canvas = pageCanvases.at(-1)!;
+        const bitmap = canvas.transferFromImageBitmap.mock.calls[0][0];
+        if (pageCanvases.length === 1) await firstEncode.promise;
+        return bitmap === bitmaps[0] ? paint : maskPng;
+      });
 
       const saving = start([layer]);
       expect(createBitmap.mock.calls.map(([canvas]) => canvas)).toEqual([layer.canvas, mask]);
       layer.name = 'Changed after Save';
       await vi.waitFor(() => expect(encodePng).toHaveBeenCalledExactlyOnceWith({ type: 'image/png' }));
       expect(pageCanvases).toHaveLength(1);
-      expect(pageCanvases[0].transferFromImageBitmap).toHaveBeenCalledExactlyOnceWith(bitmaps[0]);
+      expect(pageCanvases[0].transferFromImageBitmap).toHaveBeenCalledOnce();
       expect([pageCanvases[0].width, pageCanvases[0].height]).toEqual([layer.width, layer.height]);
 
-      firstEncode.resolve(paint);
+      firstEncode.resolve();
       const saved = await saving;
       expect(saved?.version).toBe(1);
       expect(saved?.blob.type).toBe('application/json');
-      const project: ProjectFile = JSON.parse(await saved!.blob.text());
+      const text = await saved!.blob.text();
+      const project: ProjectFile = JSON.parse(text);
+      expect(text.indexOf('"dataUrl":')).toBeLessThan(text.indexOf('"maskDataUrl":'));
       expect(project).toMatchObject({
         canvasWidth: 4000, canvasHeight: 2000, activeLayerId: layer.id,
         layers: [{ id: layer.id, name: originalName, maskEnabled: false }],
@@ -424,16 +432,58 @@ describe('sequential page encoding', () => {
       for (const [url, original] of [[dataUrl, paintBytes], [maskDataUrl, maskBytes]] as const) {
         expect(url?.startsWith(prefix)).toBe(true);
         const decoded = Uint8Array.from(atob(url!.slice(prefix.length)), character => character.charCodeAt(0));
-        expect(decoded).toEqual(original);
+        expect(decoded.byteLength).toBe(original.byteLength);
+        expect(decoded.findIndex((byte, index) => byte !== original[index])).toBe(-1);
       }
       expect(encodePng.mock.calls).toEqual([[{ type: 'image/png' }], [{ type: 'image/png' }]]);
-      expect(pageCanvases[1].transferFromImageBitmap).toHaveBeenCalledExactlyOnceWith(bitmaps[1]);
-      expect(paintSlices.mock.calls).toEqual([[0, chunkBytes], [chunkBytes, 2 * chunkBytes], [2 * chunkBytes, 3 * chunkBytes]]);
-      expect(maskSlices.mock.calls).toEqual([[0, chunkBytes], [chunkBytes, 2 * chunkBytes]]);
+      expect(pageCanvases.map(canvas => canvas.transferFromImageBitmap.mock.calls.flat())).toEqual(
+        expect.arrayContaining(bitmaps.map(bitmap => [bitmap])),
+      );
+      expect(paintSlices.mock.calls).toEqual([[0, batchBytes], [batchBytes, 2 * batchBytes], [2 * batchBytes, 3 * batchBytes]]);
+      expect(maskSlices.mock.calls).toEqual([[0, batchBytes], [batchBytes, 2 * batchBytes]]);
       expectReleased(2, bitmaps);
       expect(workers).toHaveLength(0);
     },
   );
+
+  it('takes both snapshots during the click and encodes the single layer mask first', async () => {
+    const layer = saveLayer();
+    const mask = addSaveMask(layer);
+    const paintSnapshot = deferredBitmap(layer.canvas);
+    const maskSnapshot = deferredBitmap(mask);
+    createBitmap.mockReturnValueOnce(paintSnapshot.promise).mockReturnValueOnce(maskSnapshot.promise);
+    const saving = start([layer]);
+
+    expect(createBitmap.mock.calls.map(([canvas]) => canvas)).toEqual([layer.canvas, mask]);
+    maskSnapshot.finish();
+    await Promise.resolve();
+    expect(pageCanvases).toHaveLength(0);
+    paintSnapshot.finish();
+
+    await expect(saving).resolves.toMatchObject({ version: 1 });
+    expect(pageCanvases[0].transferFromImageBitmap).toHaveBeenCalledExactlyOnceWith(maskSnapshot.image);
+    expect(pageCanvases[1].transferFromImageBitmap).toHaveBeenCalledExactlyOnceWith(paintSnapshot.image);
+    expectReleased(2, [paintSnapshot.image, maskSnapshot.image]);
+  });
+
+  it.each([1, 2])('keeps paint in file order with %i unmasked layers', async count => {
+    const layers = [saveLayer(), saveLayer(2, 2)].slice(0, count);
+    const bitmaps = layers.map(layer => testBitmap(layer.canvas));
+    for (const [index, bitmap] of bitmaps.entries()) {
+      createBitmap.mockResolvedValueOnce(bitmap);
+      encodePng.mockResolvedValueOnce(new Blob([Uint8Array.of(index + 1)], { type: 'image/png' }));
+    }
+
+    const saved = await start(layers);
+    const project: ProjectFile = JSON.parse(await saved!.blob.text());
+    expect(createBitmap.mock.calls.map(([canvas]) => canvas)).toEqual(layers.map(layer => layer.canvas));
+    expect(project.layers.map(layer => [layer.id, layer.maskDataUrl])).toEqual(layers.map(layer => [layer.id, null]));
+    for (const [index, bitmap] of bitmaps.entries()) {
+      expect(pageCanvases[index].transferFromImageBitmap).toHaveBeenCalledExactlyOnceWith(bitmap);
+      expect(project.layers[index].dataUrl).toBe('data:image/png;base64,' + btoa(String.fromCharCode(index + 1)));
+    }
+    expectReleased(count, bitmaps);
+  });
 
   it('releases the current canvas and every snapshot if PNG conversion rejects', async () => {
     const { layer, bitmaps } = maskedSnapshots();
@@ -459,21 +509,21 @@ describe('sequential page encoding', () => {
     const { layer, bitmaps } = maskedSnapshots();
     const blockSize = 1024 * 1024;
     const block = new Blob([new Uint8Array(blockSize)]);
-    // The mask alone fits. The paint and its data URL header push the sum over.
-    const maxMaskBytes = Math.floor((LIMITS.maxProjectFileBytes - 'data:image/png;base64,'.length) / 4) * 3;
-    const blocks = Array.from({ length: Math.floor(maxMaskBytes / blockSize) }, () => block);
-    const mask = new Blob([...blocks, block.slice(0, maxMaskBytes % blockSize)], { type: 'image/png' });
-    const readMask = vi.spyOn(mask, 'slice');
-    encodePng.mockResolvedValueOnce(new Blob(['paint'], { type: 'image/png' })).mockResolvedValueOnce(mask);
+    // The second plane fits alone. Including the first plane pushes the sum over.
+    const maxPlaneBytes = Math.floor((LIMITS.maxProjectFileBytes - 'data:image/png;base64,'.length) / 4) * 3;
+    const blocks = Array.from({ length: Math.floor(maxPlaneBytes / blockSize) }, () => block);
+    const secondPlane = new Blob([...blocks, block.slice(0, maxPlaneBytes % blockSize)], { type: 'image/png' });
+    const secondPlaneReads = vi.spyOn(secondPlane, 'slice');
+    encodePng.mockResolvedValueOnce(new Blob(['first plane'], { type: 'image/png' })).mockResolvedValueOnce(secondPlane);
 
     await expect(start([layer])).rejects.toThrow('Project file is too large.');
 
     expect(encodePng).toHaveBeenCalledTimes(2);
-    expect(readMask).not.toHaveBeenCalled();
+    expect(secondPlaneReads).not.toHaveBeenCalled();
     expectReleased(2, bitmaps);
   });
 
-  it('aborts stalled conversion at the timeout, releases the canvas, and never starts the mask', async () => {
+  it('aborts stalled conversion at the timeout, releases the canvas, and never starts the second plane', async () => {
     vi.useFakeTimers();
     const { layer, bitmaps } = maskedSnapshots();
     const stalled = deferred<Blob>();
@@ -495,26 +545,56 @@ describe('sequential page encoding', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('stops reading PNG chunks after an in-flight slice resolves beyond the timeout', async () => {
+  it('stops reading PNG batches after an in-flight slice resolves beyond the timeout', async () => {
     vi.useFakeTimers();
     const { layer, bitmaps } = maskedSnapshots();
-    const paint = new Blob([new Uint8Array(2 * chunkBytes)], { type: 'image/png' });
-    const firstChunk = paint.slice(0, chunkBytes);
+    const png = new Blob([new Uint8Array(2 * batchBytes + 1)], { type: 'image/png' });
+    const firstBatch = png.slice(0, batchBytes);
+    const secondBatch = png.slice(batchBytes, 2 * batchBytes);
     const stalled = deferred<ArrayBuffer>();
-    vi.spyOn(firstChunk, 'arrayBuffer').mockReturnValueOnce(stalled.promise);
-    const reads = vi.spyOn(paint, 'slice').mockReturnValueOnce(firstChunk);
-    encodePng.mockResolvedValueOnce(paint);
+    vi.spyOn(secondBatch, 'arrayBuffer').mockReturnValueOnce(stalled.promise);
+    const reads = vi.spyOn(png, 'slice').mockReturnValueOnce(firstBatch).mockReturnValueOnce(secondBatch);
+    encodePng.mockResolvedValueOnce(png);
 
     const saving = start([layer]);
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(saving).resolves.toBeNull();
     expectReleased(1, bitmaps);
-    expect(reads).toHaveBeenCalledExactlyOnceWith(0, chunkBytes);
+    expect(reads.mock.calls).toEqual([[0, batchBytes], [batchBytes, 2 * batchBytes]]);
 
-    stalled.resolve(new ArrayBuffer(chunkBytes));
+    stalled.resolve(new ArrayBuffer(batchBytes));
     await vi.advanceTimersByTimeAsync(0);
-    expect(reads).toHaveBeenCalledOnce();
+    expect(reads).toHaveBeenCalledTimes(2);
     expect(encodePng).toHaveBeenCalledOnce();
+  });
+
+  it.each(['absent', 'rejected', 'supported'])('preserves PNG bytes with %s transfer support', async support => {
+    const png = new Blob([Uint8Array.of(0, 1, 255, 254)]);
+    const slice = png.slice();
+    const read = await slice.arrayBuffer();
+    const transfer = vi.fn(() => {
+      if (support === 'rejected') throw new TypeError('Transfer unavailable');
+      return new ArrayBuffer(0);
+    });
+    Object.defineProperty(read, 'transferToFixedLength', { value: support === 'absent' ? undefined : transfer });
+    vi.spyOn(slice, 'arrayBuffer').mockResolvedValueOnce(read);
+    vi.spyOn(png, 'slice').mockReturnValueOnce(slice);
+
+    const fragments = await pngBlobFragments(png, new AbortController().signal);
+    expect(await new Blob([...(fragments ?? [])]).text()).toBe('"data:image/png;base64,AAH//g=="');
+    if (support === 'absent') expect(transfer).not.toHaveBeenCalled();
+    else expect(transfer).toHaveBeenCalledExactlyOnceWith(0);
+  });
+
+  it('keeps Base64 fragments bounded within each read and releases them on abort', async () => {
+    const abort = new AbortController();
+    const png = new Blob([new Uint8Array(batchBytes + 1)], { type: 'image/png' });
+    const fragments = await pngBlobFragments(png, abort.signal);
+    const fragmentSizes = fragments?.slice(1, -1).map(fragment => fragment instanceof Blob ? fragment.size : null);
+    expect(fragmentSizes).toEqual([...Array(16).fill(48 * 1024), 4]);
+
+    abort.abort();
+    expect(fragments).toHaveLength(0);
   });
 
   it('rejects an expired gesture after page encoding and uses ordinary Save on retry', async () => {

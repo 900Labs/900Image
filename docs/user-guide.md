@@ -94,7 +94,7 @@ If you used this site before the update, the list may take longer to appear beca
 2. Select a copy by date, dimensions and layer count, then choose **Restore**. Use **Save** to download a portable backup.
 3. Choose **Start fresh** to leave all copies in place. To free space, select an unwanted copy, choose **Discard** and confirm. Only that copy is removed.
 
-**Save** downloads the current project. **Restore** opens a browser copy that may be missing edits made since the last automatic save. If you just saved a project, use **Load** to reopen the downloaded file.
+**Save** downloads the current project. **Restore** opens a browser copy that may be missing edits made since the last automatic save. Before switching large projects, check that the download finished. Use **Load** to reopen the downloaded file.
 
 If autosave fails, use **Save** right away and check that the project file downloaded. The editor leaves any previous copy in place and retries at the next automatic save. Keep the tab open until you have a backup.
 

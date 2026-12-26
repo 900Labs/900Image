@@ -16,14 +16,27 @@ export async function pngBlobFragments(png: Blob, signal: AbortSignal): Promise<
   // A Blob read can stall even after the caller times out. Release the pieces
   // on cancellation. Successful saves have already snapshotted the final Blob.
   signal.addEventListener('abort', () => { fragments.length = 0; }, { once: true });
-  for (let at = 0; at < png.size; at += BINARY_PNG_CHUNK_SIZE) {
+  // Read several fragments per browser round trip. Keep each Base64 call
+  // small enough for the spread-based fallback on older browsers.
+  const batchBytes = 16 * BINARY_PNG_CHUNK_SIZE;
+  for (let at = 0; at < png.size; at += batchBytes) {
     if (signal.aborted) return null;
-    const bytes = new Uint8Array(await png.slice(at, at + BINARY_PNG_CHUNK_SIZE).arrayBuffer());
+    const batch = new Uint8Array(await png.slice(at, at + batchBytes).arrayBuffer());
     if (signal.aborted) return null;
-    const encoded = typeof bytes.toBase64 === 'function'
-      ? bytes.toBase64()
-      : btoa(String.fromCharCode(...bytes));
-    fragments.push(new Blob([encoded]));
+    for (let i = 0; i < batch.length; i += BINARY_PNG_CHUNK_SIZE) {
+      const bytes = batch.subarray(i, i + BINARY_PNG_CHUNK_SIZE);
+      const encoded = typeof bytes.toBase64 === 'function'
+        ? bytes.toBase64()
+        : btoa(String.fromCharCode(...bytes));
+      fragments.push(new Blob([encoded]));
+    }
+    // The fragments own their encoded bytes. Release this private Blob read
+    // before the next batch without waiting for garbage collection.
+    try {
+      batch.buffer.transferToFixedLength?.(0);
+    } catch {
+      // A browser can expose transfer but reject an individual buffer.
+    }
   }
   fragments.push('"');
   return fragments;

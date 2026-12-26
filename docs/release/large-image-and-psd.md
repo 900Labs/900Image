@@ -85,6 +85,37 @@ For phase measurements, add `--memory` to the chooser test or a single-mode JPEG
 
 For small PSD fixtures, the advanced cases start in a fresh browser profile. Use `--single-session` to repeat the original continuous sequence. Both modes check that the Export button is ready before the 20-second download wait begins. On failure, record the browser, fixture, stage, click, download and dialog status. Keep the first failure even if a repeat passes.
 
+## Saving a masked project before Undo without workers
+
+**26 December 2026.** Under the 1536 MiB limit, `5c31547c` completed all twelve [primary comparisons](#older-recovery-lists-and-save-without-workers). In five additional runs with the Worker API removed and `--save-retention` enabled, the kernel killed Chromium once during the third Save and once during the first Undo. All five runs reached the limit. The earlier probe took its first reading after Undo, too late to capture either failure. Three further attempts timed out waiting for a download without recording a kernel kill. Two stopped at the first Save and one at Save after Undo. The cause of those missing events is unknown.
+
+Use three 4000 × 4000 masked projects in an older database. Restore each copy and check the download against the original, excluding its save time. Check the viewport and download again after Undo and Redo. Run each attempt in a fresh offline Linux Chromium container with two CPUs, 1536 MiB and no extra swap. Keep the fixture files until the profile closes.
+
+```sh
+npm run test:chooser -- --full --existing --paint --history --late-alpha --repeat --memory --no-workers --save-retention
+```
+
+For a separate diagnostic, append `--trace-retention`. This records anonymous memory across the container and backing storage in the reader before and after the third Restore, through the third download and at Undo. The counters overlap. Compare each with its own previous reading. The trace separates the download event, file completion and hash verification. The ordinary retention run keeps just the two readings around Save after Undo. Neither forces garbage collection. Extra probes can change timing, so also run without either retention flag and again without `--memory`.
+
+A detailed trace remembers whether the editor showed a Save error, even if the notification disappeared. After a successful click, a download timeout reports `save_alert_seen` without recording the message. An unavailable reading, an absent event and a kernel kill are different outcomes. Check the final kill count even when every file matched.
+
+### Page encoder comparison
+
+On a single masked layer, the page captures both snapshots at the click, processes the mask first and writes paint first in the file. It converts up to sixteen Base64 fragments from each PNG read and tries to release the read buffer immediately. The raw read is at most 576 KiB. Each encoded fragment is at most 48 KiB. The 80 MiB project limit, stored copies, history budget and worker path are unchanged.
+
+A trial that started both PNG conversions together lost Chromium during Undo. All 15 downloads matched across three pilot runs of the sequential build (service worker SHA-256 prefix `9a9f5f23b77f`). Reader backing storage after the verified Save following Undo was 66 MiB in all three runs, rounded to the nearest MiB. All three still reached the container limit. A completed run at that limit gives no assurance that another switch will succeed.
+
+### Five repeats at the original limit
+
+The production build matched the pilot byte for byte. The table compares five attempts per build with `--save-retention` and no detailed trace. For each attempt, take the highest sampled anonymous memory from the third Save, file verification and first Undo up to completion or termination. A stopped run includes only the phases it reached. All ten containers reached 1536 MiB including file cache.
+
+| Build | Completed | Kernel kills | Median peak | Highest peak | Median reader backing after Save following Undo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `5c31547c` | 3/5 | 2 | 1175 MiB | 1517 MiB | 78 MiB across 3 |
+| Updated page encoder | 5/5 | 0 | 1234 MiB | 1392 MiB | 66 MiB across 5 |
+
+All 25 updated downloads matched, with 25 viewport checks. Including the third Restore, the highest sampled peak fell from 1517 to 1443 MiB. The median for Undo alone rose from 1172 MiB across four attempts to 1234 MiB across five. The median time to the download event across observed saves rose from 2.05 seconds to 3.52 seconds. Those runs took place at different times under varying host load, so they cannot isolate a speed change. These small samples leave open the risk of a process kill and the cause of the earlier timeouts.
+
 ## Older recovery lists and Save without workers
 
 **26 December 2026.** The previous draft at `2298791b` lost Chromium four times in twelve attempts. Blocking both recovery workers lost one third Restore. Removing the Worker API from every page lost three Redos, one with memory sampling off. The first build with smaller listing batches and sequential page encoding (service worker `b03078b4a1a2`) completed all twelve attempts with 60 matching files and 60 viewport checks. Eight of nine fallback runs still reached the container limit. A later guard (service worker `9fd54612f58c`) rejects sparse worker replies and unexplained gaps in the key list. See [draft #36](https://github.com/900Labs/900Image/pull/36) for the separate repeats.
