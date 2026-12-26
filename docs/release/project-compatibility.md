@@ -139,6 +139,18 @@ A separate test seeded two translucent masked layers at 2900 × 2900 and 1800 ×
 
 In all four runs the downloaded layer metadata and all four decoded pixel hashes matched the same browser’s native image decode, canvas draw and PNG round trip with equivalent readback settings. This verifies recovery after browser color conversion. It does not establish preservation of the original ICC bytes, agreement between browsers or PSD color management.
 
+### Canvas loss and stalled Save
+
+Local checks used production build `8236787a4b5f` (service worker hash prefix). The tests simulated browser failures. They do not measure how often a device runs out of memory.
+
+**Restore.** On `3a0e7a21`, clearing the first layer and reporting its context lost while drawing the second could leave the first layer blank in the next recovery copy. The new build rejected all six injected failures across Chromium and WebKit. Each browser covered an early loss, a later loss and a later loss with larger layers (2851 × 2851 and 1789 × 1789). Chromium used transferred bitmaps for the large case and WebKit drew on the page.
+
+In all six cases the chooser stayed open and the two-layer checkpoint kept its timestamp. After retrying, adding a layer and triggering a checkpoint, the first layer’s sampled pixel was fully opaque, matching all four controls. Unit tests in `editor-history.test.ts` also cover lost paint and mask contexts during outgoing readback and protect Undo and Redo before Load or Restore can clear oversized history.
+
+**Save.** On a masked 2851 × 2851 project with an added layer, the first bitmap request rejected and the mask request stayed pending. On `3a0e7a21`, Save waited for the 30-second timeout and required another click. Chromium downloaded once on the first click in each repeat on the new build, after 168 ms with workers available and 157 ms without. Samples from the paint, mask and added layer matched expectations. These are individual observations. A capture that stalls without any rejection still has a 30-second deadline.
+
+To repeat the permanent regression cases, run `npx vitest run src/lib/__tests__/editor-history.test.ts src/lib/__tests__/project-save.test.ts`. The browser simulations above were separate local checks.
+
 ## Repeat a project check
 
 After a production build, use a local file and optionally an independent reference PNG. Supply the paths through environment variables. The command below uses the repository fixture.

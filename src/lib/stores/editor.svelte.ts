@@ -11,7 +11,7 @@ import { getGradientAxis, getGradientBounds } from '../canvas/gradient';
 import { loadImageFromFile } from '../utils/image';
 import { importPsdFromFile } from '../utils/psd-import';
 import { startProjectSave } from '../utils/project-save';
-import { exportProject, importProject, downloadProject, downloadProjectBlob, loadProjectFile, type BitmapRecovery, type ProjectFile } from '../utils/project';
+import { assertLayerContext, exportProject, importProject, downloadProject, downloadProjectBlob, loadProjectFile, type BitmapRecovery, type ProjectFile } from '../utils/project';
 import { i18n } from '../utils/i18n.svelte';
 import { toast } from './toast.svelte';
 import {
@@ -651,10 +651,6 @@ function restoreHistoryMask(mask: HTMLCanvasElement, plane: HistoryMask): Canvas
   if (!ctx) throw new Error('Unable to allocate history mask canvas');
   putHistoryPlane(ctx, plane);
   return ctx;
-}
-
-function hasLostContext(layer: Layer): boolean {
-  return !!(layer.ctx.isContextLost?.() || layer.maskCtx?.isContextLost?.());
 }
 
 class EditorStore {
@@ -2023,7 +2019,18 @@ class EditorStore {
     const result = await importProject(project);
     try {
       this.assertUnchanged(version);
-      this.pushHistory(false, 'projectReplacement');
+      // Later decodes can invalidate an earlier layer. Reject before history
+      // preparation, which can clear both stacks for an oversized document.
+      this.layers.forEach(assertLayerContext);
+      result.layers.forEach(assertLayerContext);
+      if (this.prepareHistoryCapture()) {
+        const outgoing = this.captureSnapshot(true);
+        // The readback itself can lose a context. Check both documents again
+        // before appending the Undo entry, which would also clear Redo.
+        this.layers.forEach(assertLayerContext);
+        result.layers.forEach(assertLayerContext);
+        this.appendHistorySnapshot(outgoing);
+      }
     } catch (error) {
       releaseLayerCanvases(result.layers);
       throw error;
@@ -2067,12 +2074,12 @@ class EditorStore {
     ctx.strokeRect(cx - 0.5, cy - 0.5, cw + 1, ch + 1);
   }
 
-  private pushHistory(changed = true, kind: 'edit' | 'projectReplacement' = 'edit'): void {
+  private pushHistory(changed = true): void {
     if (!this.finalizingPreviews) this.finishPendingPreviews();
     if (changed) this.markDocumentChanged();
     if (this.gestureHistory) this.endGestureHistory(this.gestureHistory.token, true);
     if (!this.prepareHistoryCapture()) return;
-    this.appendHistorySnapshot(this.captureSnapshot(kind === 'projectReplacement'));
+    this.appendHistorySnapshot(this.captureSnapshot());
   }
 
   private appendHistorySnapshot(snapshot: HistorySnapshot): void {
@@ -2209,9 +2216,8 @@ class EditorStore {
       }
       // Canvas reads and writes can silently fail on a lost context. Neither
       // the new document nor the other stack may receive those pixels.
-      if (this.layers.some(hasLostContext) || restored.some(hasLostContext)) {
-        throw new Error('Lost canvas context during history navigation');
-      }
+      this.layers.forEach(assertLayerContext);
+      restored.forEach(assertLayerContext);
     } catch {
       // Only staging can be retried safely. Keep the live document and both
       // stacks in place instead of sending a canvas failure to the reload screen.

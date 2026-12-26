@@ -122,10 +122,9 @@ async function encodeSnapshots(
         else staged.add(image);
         return image;
       });
-      void Promise.allSettled(snapshots).then(async results => {
+      // One rejected snapshot rules out this save even if another is stalled.
+      void Promise.all(snapshots).then(async images => {
         if (done) return;
-        const images = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
-        if (images.length !== results.length) return resolve(null);
         if (!worker) return resolve(await encodePlanesOnPage(project, images, pageAbort.signal));
         const request: SaveRequest = { project, images, maxBytes: LIMITS.maxProjectFileBytes };
         worker.postMessage(request, images);

@@ -566,9 +566,9 @@ Opening the list once still read all three older records. Each Restore read only
 
 In this earlier comparison two opaque 4000 × 4000 layers in history used 96 MB of RGB data. Their masks used 32 MB before the [binary mask change](#undo-memory-for-large-masks). Logical Undo charges stay the same. In both builds, forced collection after each of the first three downloads released about 71 MB of backing storage. The lower retained amount does not establish a lower peak while opening or saving a project.
 
-**Discarded experiment.** Reading older copies in a short-lived worker kept their image strings out of the editor’s JavaScript heap. At 1536 MiB, an uninstrumented older-database run crashed while opening the list and recorded one kernel kill. Two repeated JPEG sessions using the filter worker also recorded one kill apiece on that experimental build. We removed the listing worker. The direct reader keeps the existing database version and validates each unindexed project in turn.
+**Discarded experiment.** Reading older copies in a short-lived worker kept their image strings out of the editor’s JavaScript heap. At 1536 MiB, an uninstrumented older-database run crashed while opening the list and recorded one kernel kill. Two repeated JPEG sessions using the filter worker also recorded one kill apiece on that experimental build. We removed that experimental listing worker. The direct reader in that comparison kept the existing database version and validated each unindexed project in turn.
 
-**Temporary canvas buffers.** A second experiment explicitly released discarded readbacks as it packed paint and masks. With the full preview configuration, median sampled memory during the third indexed Restore reached 1,691 MiB at a 2048 MiB limit. All four temporary-profile runs at 1536 MiB recorded kernel kills. Both disk-backed runs passed. A separate indexed run reached a kernel kill during Redo at 2048 MiB. The development build leaves temporary strips to the browser’s garbage collector.
+**Temporary canvas buffers.** A second experiment explicitly released discarded readbacks as it packed paint and masks. With the full preview configuration, median sampled memory during the third indexed Restore reached 1,691 MiB at a 2048 MiB limit. All four temporary-profile runs at 1536 MiB recorded kernel kills. Both disk-backed runs passed. A separate indexed run reached a kernel kill during Redo at 2048 MiB. The build retained after that comparison left temporary strips to the browser’s garbage collector.
 
 ### Matched whole-container checks
 
@@ -593,7 +593,7 @@ Installed Chrome 159 also preserved the shipped RC2 project through an interrupt
 
 ## Save memory on 25 December 2026
 
-**Decision.** Keep the download code from `fb33e13e` (worker `481214dc1911`). Two experiments shortened the median Save time but showed higher sampled memory peaks in the indexed case. Both reached the 2048 MiB container limit in every run. The editor, recovery database and project format are unchanged.
+**Decision at the time.** We kept the download code from `fb33e13e` (worker `481214dc1911`). Two experiments shortened the median Save time but showed higher sampled memory peaks in the indexed case. Both reached the 2048 MiB container limit in every run. The editor, recovery database and project format are unchanged.
 
 ### Three successive saves at 2048 MiB
 

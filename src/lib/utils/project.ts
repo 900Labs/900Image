@@ -170,6 +170,12 @@ function drawTransferred(ctx: CanvasRenderingContext2D, bitmap: ImageBitmap): vo
   bitmap.close();
 }
 
+export function assertLayerContext(layer: Layer): void {
+  if (layer.ctx.isContextLost?.() || layer.maskCtx?.isContextLost?.()) {
+    throw new UserFacingError('The browser lost access to a layer or mask. Try again.');
+  }
+}
+
 export async function importProject(project: ProjectFile | BitmapRecovery) {
   const safeProject = project instanceof BitmapRecovery ? project.project : validateProjectFile(project);
   const layers: Layer[] = [];
@@ -212,9 +218,7 @@ export async function importProject(project: ProjectFile | BitmapRecovery) {
         layer.maskEnabled = ld.maskEnabled === true;
       }
 
-      if (layer.ctx.isContextLost?.() || layer.maskCtx?.isContextLost?.()) {
-        throw new UserFacingError('Project contains an invalid layer image.');
-      }
+      assertLayerContext(layer);
       updateThumbnail(layer);
     }
   } catch (error) {

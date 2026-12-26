@@ -263,23 +263,34 @@ describe('large project save preparation', () => {
     expect(worker.terminate).toHaveBeenCalledOnce();
   });
 
-  it('closes successful siblings even if a snapshot rejects while another is pending', async () => {
+  it.each(['worker', 'page'] as const)('falls back after a rejected %s snapshot while another is stalled', async (path) => {
+    vi.useFakeTimers();
+    if (path === 'page') vi.stubGlobal('Worker', undefined);
     const layer = saveLayer();
-    const mask = addSaveMask(layer);
-    const first = deferredBitmap(layer.canvas);
-    const second = deferredBitmap(mask);
-    createBitmap.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const anotherLayer = saveLayer(2, 2);
+    const failed = deferredBitmap(layer.canvas);
+    const ready = testBitmap(addSaveMask(layer));
+    const late = deferredBitmap(anotherLayer.canvas);
+    createBitmap.mockReturnValueOnce(failed.promise).mockResolvedValueOnce(ready).mockReturnValueOnce(late.promise);
 
-    const save = start([layer]);
-    const [worker] = workers;
-    first.reject(new Error('snapshot failed'));
-    await Promise.resolve();
-    second.finish();
+    const settled = vi.fn();
+    void start([layer, anotherLayer])?.then(settled);
+    failed.reject(new Error('snapshot failed'));
+    await vi.advanceTimersByTimeAsync(0);
 
-    await expect(save).resolves.toBeNull();
-    expect(second.image.close).toHaveBeenCalledOnce();
-    expect(worker.postMessage).not.toHaveBeenCalled();
-    expect(worker.terminate).toHaveBeenCalledOnce();
+    expect(settled).toHaveBeenCalledExactlyOnceWith(null);
+    expect(ready.close).toHaveBeenCalledOnce();
+    expect(late.image.close).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    late.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(late.image.close).toHaveBeenCalledOnce();
+    if (path === 'worker') {
+      expect(workers[0].postMessage).not.toHaveBeenCalled();
+      expect(workers[0].terminate).toHaveBeenCalledOnce();
+    }
+    expect(pageCanvases).toHaveLength(0);
   });
 
   it('closes all untransferred bitmaps after a postMessage exception and allows a later Save', async () => {

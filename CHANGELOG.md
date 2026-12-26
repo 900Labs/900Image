@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reduce duplicate Undo data when switching between large projects. Each step keeps its own layer settings and remains subject to the same history limits.
 - Keep Undo and Redo available for another attempt if reading pixels or rebuilding a canvas fails.
 - Coordinate periodic saves across tabs when the browser supports Web Locks. Hiding or closing a tab still triggers an immediate save attempt.
+- Stop Load and Restore if the browser reports losing a layer or mask during the switch. Keep the current project and its Undo and Redo history in place.
+- Retry Save as soon as one image capture fails, even if another is still pending. The retry requires an unchanged project and an active download gesture.
 - Keep the previous recovery copy if a layer or mask produces an empty PNG. A failed manual Save leaves the project marked as unsaved.
 - Check large recovery writes before committing them. This protects new copies when a Chromium tab closes immediately after saving.
 - Retry a failed autosave on the same recovery copy. If two tabs edit the same checkpoint, keep both versions.

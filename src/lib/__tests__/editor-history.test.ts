@@ -1283,6 +1283,81 @@ describe('large project replacement history', () => {
     expect(editor.activeLayer?.maskEnabled).toBe(true);
   });
 
+  it.each(['Load', 'Restore'])('rejects a lost layer before %s can clear over-budget history', async action => {
+    const active = projectWithRedo();
+    const original = replacementState();
+    const read = vi.spyOn(active.ctx, 'getImageData');
+    const readMask = vi.spyOn(active.maskCtx!, 'getImageData');
+    // The paint alone fills the budget, before counting the live mask.
+    vi.mocked(limits.estimatePixelBytes).mockReturnValue(limits.LIMITS.maxHistoryBytes);
+    const incoming = fixture('Lost', { maskPixel: 20 });
+    const [layer] = incoming.document.layers;
+    layer.ctx.isContextLost = () => true;
+    loadFixtures([incoming]);
+    vi.spyOn(projects, 'loadProjectFile').mockResolvedValueOnce(project);
+
+    const attempt = action === 'Load' ? editor.loadProject(new File([], 'test.json')) : editor.restoreAutosave(project);
+    await expect(attempt).rejects.toThrow(limits.UserFacingError);
+    expect(read).not.toHaveBeenCalled();
+    expect(readMask).not.toHaveBeenCalled();
+    expect(replacementState()).toEqual(original);
+    expect(editor.activeLayer).toBe(active);
+    expect([layer.canvas.width, layer.mask?.width]).toEqual([0, 0]);
+  });
+
+  it.each([
+    ['incoming', 'paint'], ['incoming', 'mask'], ['outgoing', 'paint'], ['outgoing', 'mask'],
+  ] as const)('rejects late loss of the %s %s context during project restore', async (document, plane) => {
+    const active = projectWithRedo();
+    const live = editor.layers;
+    const original = replacementState();
+    const incoming = fixture('Incoming', { id: 'incoming', maskPixel: 20 });
+    const second = fixture('Incoming top', { id: 'incoming-top', maskPixel: 40 });
+    incoming.document.layers.push(...second.document.layers);
+    const importProject = vi.spyOn(projects, 'importProject').mockResolvedValueOnce(incoming.document);
+
+    const target = document === 'incoming' ? incoming.document.layers[0] : active;
+    const context = plane === 'paint' ? target.ctx : target.maskCtx!;
+    let lost = false;
+    context.isContextLost = () => lost;
+    const capture = plane === 'paint' ? active.ctx : active.maskCtx!;
+    const readPixels = capture.getImageData.bind(capture);
+    const readback = vi.spyOn(capture, 'getImageData').mockImplementationOnce((...args) => {
+      const pixels = readPixels(...args);
+      lost = true;
+      return pixels;
+    });
+
+    await expect(editor.restoreAutosave(project)).rejects.toThrow(limits.UserFacingError);
+    expect(readback).toHaveBeenCalled();
+    expect(lost).toBe(true);
+    expect(editor.layers).toBe(live);
+    expect(editor.activeLayer).toBe(active);
+    expect(replacementState()).toEqual(original);
+    expect([active.canvas.width, active.canvas.height, active.mask?.width, active.mask?.height])
+      .toEqual([size, size, size, size]);
+    for (const { canvas, mask } of incoming.document.layers) {
+      expect([canvas.width, canvas.height, mask?.width, mask?.height]).toEqual([0, 0, 0, 0]);
+    }
+
+    lost = false;
+    readback.mockRestore();
+    editor.redo();
+    expect(editor.activeLayer?.opacity).toBe(0.35);
+    editor.undo();
+    expect(editor.activeLayer?.opacity).toBe(0.65);
+
+    const retry = fixture('Retry', { id: 'retry', maskPixel: 20 });
+    importProject.mockResolvedValueOnce(retry.document);
+    await editor.restoreAutosave(project);
+    expect(editor.activeLayerId).toBe('retry');
+    expect(editor.canRedo).toBe(false);
+    editor.undo();
+    expect(editor.activeLayer?.id).toBe(active.id);
+    expect(editor.activeLayer?.opacity).toBe(0.65);
+    expect(editor.activeLayer?.maskEnabled).toBe(true);
+  });
+
   it.each(['undo', 'redo'] as const)('leaves %s retryable after readback and partial restore failures', async (direction) => {
     editor.newCanvas(8, 8);
     editor.addBlankLayer();

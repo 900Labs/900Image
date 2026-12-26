@@ -102,6 +102,8 @@ Recovery copies stay in IndexedDB even after a project download. Private browsin
 
 You can switch between saved copies with **Recover projects**. Choose **Undo** to return to the previous document while it is still in history, or **Redo** to reopen the restored version.
 
+If **Load** or **Restore** says the browser lost access to a layer or mask, the editor stops the switch. Your current project stays open and the recovery copy remains available. Close unused tabs, then try **Load** or **Restore** again. Keep the copy until you have checked the result.
+
 If the editor says it could not restore a step, check the current project and save it before trying **Undo** or **Redo** again. Close unused tabs first. The history controls remain available after a failed attempt.
 
 Large masked projects can still exhaust browser memory during Restore, Save, Undo or Redo. Check that the download finished before switching again. Keep the recovery copy until you have opened and checked a downloaded project. **Discard** removes that copy.
