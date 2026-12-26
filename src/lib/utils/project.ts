@@ -1,7 +1,8 @@
 import type { AdjustmentValues, AdjustmentVersion, BlendMode, Layer } from '../types';
 import { BLEND_MODES } from '../types';
 import { createLayer, normalizeLayerName, releaseLayerCanvases, updateThumbnail } from '../canvas/layer';
-import { drawNativeProjectPng, PROJECT_DATA_URL_PREFIX } from './project-native-png';
+import { drawNativeProjectPng } from './project-native-png';
+import { projectBlob, PROJECT_DATA_URL_PREFIX } from './project-blob';
 import { restoreRgbaPng, type RgbaWriteMode } from './project-png';
 import {
   LIMITS,
@@ -81,6 +82,15 @@ export async function exportProject(
   height: number,
   activeLayerId: string | null,
 ): Promise<ProjectFile> {
+  return snapshotProject(layers, width, height, activeLayerId, canvasToPngDataUrl);
+}
+
+// Both Save paths capture metadata and request all pixel snapshots in the
+// initiating task, before another edit can change the document.
+export function snapshotProject(
+  layers: Layer[], width: number, height: number, activeLayerId: string | null,
+  capture: (canvas: HTMLCanvasElement) => string,
+): ProjectFile {
   validateCanvasSize(width, height, 'Project canvas');
   validateLayerCount(layers.length);
 
@@ -94,8 +104,13 @@ export async function exportProject(
     const name = normalizeLayerName(layer.name);
     const adjustmentVersion = layer.isAdjustment ? readAdjustmentVersion(layer.adjustmentVersion, name) : undefined;
     validateCanvasSize(layer.width, layer.height, `Layer "${name}"`);
-    const dataUrl = canvasToPngDataUrl(layer.canvas);
-    const maskDataUrl = layer.mask ? canvasToPngDataUrl(layer.mask) : null;
+    if (layer.ctx.isContextLost?.() || layer.maskCtx?.isContextLost?.()) {
+      throw new UserFacingError('The browser could not encode this image.');
+    }
+    validateCanvasSize(layer.canvas.width, layer.canvas.height, 'Project layer');
+    if (layer.mask) validateCanvasSize(layer.mask.width, layer.mask.height, 'Project layer');
+    const dataUrl = capture(layer.canvas);
+    const maskDataUrl = layer.mask ? capture(layer.mask) : null;
     layerData.push({
       id: layer.id,
       name,
@@ -186,54 +201,14 @@ export async function importProject(project: ProjectFile): Promise<{
   };
 }
 
-// Keep the embedded PNGs out of a second, project-sized JSON string. Build
-// the two object levels in property order and let JSON escape all metadata.
-function projectBlob(project: ProjectFile): Blob {
-  const chunkSize = 256 * 1024;
-  const type = 'application/json';
-  if (project.layers.every(layer => layer.dataUrl.length < chunkSize && (layer.maskDataUrl?.length ?? 0) < chunkSize)) {
-    return new Blob([JSON.stringify(project)], { type });
-  }
-
-  const parts: BlobPart[] = [];
-  function appendObject(object: ProjectFile | ProjectLayerData) {
-    parts.push('{');
-    let separator = '';
-    for (const [key, value] of Object.entries(object)) {
-      if (value === undefined) continue;
-      parts.push(separator, JSON.stringify(key), ':');
-      separator = ',';
-      if (key === 'layers' && Array.isArray(value)) {
-        parts.push('[');
-        value.forEach((layer, index) => {
-          if (index) parts.push(',');
-          appendObject(layer);
-        });
-        parts.push(']');
-      } else if ((key === 'dataUrl' || key === 'maskDataUrl') && typeof value === 'string' &&
-          value.length >= chunkSize && value.startsWith(PROJECT_DATA_URL_PREFIX) && !/[^A-Za-z0-9+/=;:,]/.test(value)) {
-        // The base64 alphabet needs no JSON escapes. Bound UTF-8 conversion
-        // to one chunk at a time, including on browsers that copy strings.
-        parts.push('"');
-        for (let at = 0; at < value.length; at += chunkSize) {
-          parts.push(new Blob([value.slice(at, at + chunkSize)]));
-        }
-        parts.push('"');
-      } else {
-        parts.push(JSON.stringify(value));
-      }
-    }
-    parts.push('}');
-  }
-  appendObject(project);
-  return new Blob(parts, { type });
-}
-
 export function downloadProject(project: ProjectFile): void {
   // Each embedded character needs at least one byte, even before JSON overhead.
   const chars = project.layers.reduce((n, layer) => n + layer.dataUrl.length + (layer.maskDataUrl?.length ?? 0), 0);
   if (chars > LIMITS.maxProjectFileBytes) throw new UserFacingError('Project file is too large.');
-  const blob = projectBlob(project);
+  downloadProjectBlob(projectBlob(project));
+}
+
+export function downloadProjectBlob(blob: Blob): void {
   if (blob.size > LIMITS.maxProjectFileBytes) {
     throw new UserFacingError('Project file is too large.');
   }
@@ -390,7 +365,6 @@ function readAdjustmentVersion(value: unknown, layerName: string): AdjustmentVer
 }
 
 function canvasToPngDataUrl(canvas: HTMLCanvasElement): string {
-  validateCanvasSize(canvas.width, canvas.height, 'Project layer');
   return canvas.toDataURL('image/png');
 }
 

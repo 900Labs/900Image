@@ -17,8 +17,13 @@ npm run test:psd -- chromium firefox webkit
 npm run test:large-image -- --size=smoke --sessions
 npm run test:large-image -- --size=smoke --concurrent
 node --test scripts/memory-telemetry.test.mjs
-npm run test:chooser -- --check-reads --history --profile-save
-npm run test:chooser -- --check-reads --existing
+npm run test:chooser -- --check-reads --history --profile-save --profile-switch --expect-bitmaps --paint
+npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat --profile-switch --expect-bitmaps --paint
+npm run test:chooser -- --check-reads --history --binary-mask --paint
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --vary-rgb
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --wide-rgb
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --noise-rgb --retry-redo
 npm run test:adjustments -- chromium firefox webkit
 npm run test:history -- chromium firefox webkit
 npm run test:accessibility -- chromium firefox webkit
@@ -41,7 +46,17 @@ For changes to PSD loading, filtering, rendering or memory limits, use the [full
 
 For recovery or project download changes, run the [three-project comparison](docs/release/large-image-and-psd.md#three-masked-recovery-projects-on-14-december-2026) with and without the index. Check temporary and disk-backed profiles. Record failed attempts and count any kernel memory kill as a failure even if every download matched.
 
-Run `npm run test:chooser -- --full --history --memory` separately. Verify all five project downloads after three restores, Undo and Redo. Paint a restored mask, save it and check that Undo and Redo preserve the layer pixels and restore the expected mask.
+Check [large mask history](docs/release/large-image-and-psd.md#undo-memory-for-large-masks) with `--history --binary-mask`. Verify three distinct restored downloads and four more after Undo twice and Redo twice. Keep the final partially transparent pixel on the third generated mask. If decode or history capture fails, the current document and Redo must remain usable.
+
+Check [recovery lists and project switches](docs/release/large-image-and-psd.md#recovery-lists-and-project-switches-on-25-december-2026) with `npm run test:chooser -- --full --history --heap` with and without `--existing`. Keep forced collection separate from peak measurements. With `--existing --repeat`, five immediate clicks should read each of the three older copies once. Restore should read only the chosen copy. Repeat with `--existing --history --paint --late-alpha --direct` for a single immediate click, then with neither click flag. Verify Undo and Redo and record every kernel kill even if all files match.
+
+For [Save through Undo](docs/release/large-image-and-psd.md#undo-and-the-following-save), repeat `npm run test:chooser -- --full --memory --existing --paint --history --direct --late-alpha` on the original fixture, then with `--vary-rgb` and separately with `--wide-rgb`. For each run take the maximum of `save-3`, `verify-3` and `Undo`. Report incomplete attempts separately. Check the subsequent Save, Redo and final download for displaced peaks. Replace `--memory` with `--heap` for the separate retained storage check. Run `--noise-rgb` separately for [nonrepeating RGB](docs/release/large-image-and-psd.md#redo-memory-and-undo-speed). With `--full`, this control uses 3600 × 3600 pixels to fit the 80 MiB file limit. Compare it only with the same input. Keep `--retry-redo` separate from any profiling. For [Save through Redo](docs/release/large-image-and-psd.md#mask-reconstruction-after-save), compare the complete interval through the final Save. Test a refused mask, an interrupted paint upload and a reported lost context. Verify the alert, both history controls and a matching download after each failure. Require the final retry to succeed.
+
+For [Save after Undo](docs/release/large-image-and-psd.md#save-after-undo-in-a-worker), repeat both the sampled and unsampled sessions at 1536 MiB. Check the kernel kill counter even after a matching download. Run the separate retention probe with both profile types. Hold the fourth Save open and try the toolbar and keyboard history commands. Confirm that the original file downloads once and Redo works again when Save finishes.
+
+Use `npm run test:chooser -- --full --profile-switch --check-reads --expect-bitmaps` with and without `--existing` for the [third Restore](docs/release/large-image-and-psd.md#peak-memory-during-the-third-restore). Check both bitmap closes on eligible Chromium fixtures. Compare translucent paint and mask colors with the original loader for plain and color-profiled PNGs.
+
+Run `npm run test:chooser -- --full --history --memory` separately. Repeat with `--paint` to check queued viewport draws. Verify all five project downloads after three restores, Undo and Redo. Paint a restored mask, save it and check that Undo and Redo preserve the layer pixels and restore the expected mask.
 
 To investigate a Save peak, repeat `npm run test:chooser -- --full --memory --profile-save` with and without `--existing`. Record missing or dropped samples and keep those results separate from the [ordinary Save measurements](docs/release/large-image-and-psd.md#save-memory-on-25-december-2026). For a PSD export timeout, keep the fixture and stage from the first failure and repeat `npm run test:psd -- --single-session chromium` to check the continuous sequence.
 

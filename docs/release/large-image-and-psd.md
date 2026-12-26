@@ -13,8 +13,13 @@ npx playwright install chromium firefox webkit
 npm run test:large-image -- --size=smoke --sessions
 npm run test:large-image -- --size=smoke --concurrent
 node --test scripts/memory-telemetry.test.mjs
-npm run test:chooser -- --check-reads --history --profile-save
-npm run test:chooser -- --check-reads --existing
+npm run test:chooser -- --check-reads --history --profile-save --profile-switch --expect-bitmaps --paint
+npm run test:chooser -- --check-reads --existing --history --late-alpha --repeat --profile-switch --expect-bitmaps --paint
+npm run test:chooser -- --check-reads --history --binary-mask --paint
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --vary-rgb
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --wide-rgb
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --noise-rgb --retry-redo
 npm run test:psd -- chromium firefox webkit
 ```
 
@@ -28,19 +33,39 @@ npm run test:chooser -- --full --memory
 npm run test:chooser -- --full --memory --existing
 npm run test:chooser -- --full --memory --profile-save
 npm run test:chooser -- --full --memory --profile-save --existing
+npm run test:chooser -- --full --profile-switch --check-reads
+npm run test:chooser -- --full --profile-switch --check-reads --existing
+npm run test:chooser -- --full --history --memory --paint
+npm run test:chooser -- --full --history --memory --paint --existing
+npm run test:chooser -- --full --history --heap
+npm run test:chooser -- --full --history --heap --existing
+npm run test:chooser -- --full --history --memory --existing --late-alpha --repeat
+npm run test:chooser -- --full --history --memory --existing --late-alpha --repeat --paint
+npm run test:chooser -- --full --history --memory --existing --late-alpha --repeat --paint --persistent
+npm run test:chooser -- --full --history --memory --existing --late-alpha --direct --paint
 npm run test:psd -- --single-session chromium
 npm run test:psd -- --large chromium firefox webkit
 ```
 
 Use `--browser=chrome` for the installed Chrome raster test. The PSD script also accepts `chrome` or `msedge` when installed. To measure worker and fallback separately, add `--mode=worker` or `--mode=fallback` to the raster command. Compare the two printed `filtered_sha256` values from the same browser and input. The default comparison checks this automatically.
 
-The chooser test uses Chromium. Add `--chrome` for installed Chrome, `--existing` for an earlier version 1 database without the index, or `--persistent` for a disposable disk-backed profile. The default profile is temporary. Omit `--memory`, `--profile-save` and `--check-reads` for a repeat without instrumentation. Both `--memory` and `--check-reads` check which projects the editor reads.
+The chooser test uses Chromium. Add `--chrome` for installed Chrome, `--existing` for an earlier version 1 database without the index, or `--persistent` for a disposable disk-backed profile. The default profile is temporary. Omit `--memory`, `--heap`, `--profile-save`, `--profile-switch`, `--expect-bitmaps`, `--paint`, `--repeat`, `--direct` and `--check-reads` for a run without instrumentation. Both `--memory` and `--check-reads` check which projects the editor reads.
 
-Use `--history` for two additional Save checks after Undo and Redo. The indexed CI case uses 2048 × 2048 projects to reach the 16 MiB mask threshold and checks black and white masks with partial transparency. The existing database case uses 768 × 768 projects. Use `--full --history` to repeat the five downloads with 4000 × 4000 projects.
+Use `--history` for two additional Save checks after Undo and Redo. The graded-mask CI checks use 2048 × 2048 projects to reach the 16 MiB history threshold and check black and white masks with partial transparency. On the existing database, `--repeat` clicks **Recover projects** five times in the same task each time the list reopens. Use `--direct` in place of `--repeat` for one immediate in-page click. Both options check read counts. Omitting both uses a normal Playwright click, which waits for the button to be ready. The `--late-alpha` flag makes the last paint pixel in each project translucent with midrange color values. Use `--full --history` to repeat the five downloads with 4000 × 4000 projects.
+
+The standard paint fixture has constant blue in its opaque strips. With `--vary-rgb`, red and green span a wide range and blue takes 32 distinct values. Use `--wide-rgb` separately to span 0 through 255 in every channel of every opaque strip. The repeating blue ramp keeps these synthetic textures below the 80 MiB project limit. Use `--noise-rgb` separately for pseudorandom values in all three channels. The 4000 × 4000 noise fixture exceeded the file limit before the first Load. With `--full` this control alone uses 3600 × 3600 pixels. CI uses 2048 × 2048 for all three variants.
+
+Use `--history --binary-mask` for the binary mask check. It uses 2048 × 2048 white and black masks with fully hidden and fully visible pixels. The third generated mask also has one pixel at half opacity at the very end. The test restores in reverse creation order, then uses Undo twice and Redo twice. All seven downloads must match the corresponding original project except for the save timestamp. Keep this case separate from `--full` and the two bitmap checks. A mask with only two alpha values can compress below the bitmap threshold.
+
+Use `--heap` separately. The test records the reader’s JavaScript heap and backing storage before and after forcing garbage collection in Chromium. Collection changes later memory and timing, so the script rejects combining this option with `--memory`, `--profile-save` or `--profile-switch`.
+
+Use `--profile-switch` without `--memory` to trace the third Restore. The script records reader heap and backing storage after verifying download two, selecting copy three and restoring it. Intermediate counters may arrive after more work has run. Check the reported response delay. Add `--expect-bitmaps` on the updated Chromium fixtures to require both paint and mask to close after drawing. Omit it for an older build or to examine fallback behavior.
+
+Use `--paint` to advance the paused clock by 40 ms after each Restore, Undo and Redo and require a full-size source draw on the editor canvas. Keep these runs separate from the original paused-clock comparison.
 
 Normally, `save-N` starts before clicking Save and ends when Playwright has completed the click and observed the download event. The separate `verify-N` phase includes waiting for the completed file and comparing its hash. A download event alone cannot establish that the saved file is complete.
 
-Add `--profile-save` to time the layer and mask PNGs, JSON assembly and download separately. The test expects one layer followed by one mask. Chromium timestamps the calls independently of the paused page clock. Assembly includes metadata and size checks after the second PNG. The final window runs from the object URL request until Playwright reports a completed file. It includes browser and test overhead. With profiling enabled, the test waits for the file before starting `verify-N`. It hashes the downloaded JSON, excluding only the save timestamp.
+Add `--profile-save` to time a download. The ordinary path reports the layer PNG, mask PNG and JSON assembly separately. The worker path reports bitmap capture, combined PNG and JSON encoding, Blob handoff and download completion. Chromium timestamps the calls independently of the paused page clock. The final window runs from the object URL request until Playwright reports a completed file. It includes browser and test overhead. With profiling enabled, the test waits for the file before starting `verify-N`. It hashes the downloaded JSON, excluding only the save timestamp.
 
 With both profiling and memory counters enabled, the sampler requests a reading every 5 ms during Save and download, compared with 25 ms otherwise. It excludes readings that could cross a stage boundary. Check `missed_subintervals` and `dropped_samples`. A short stage can have no usable samples. Timings still work without memory counters.
 
@@ -55,6 +80,430 @@ For phase measurements, add `--memory` to the chooser test or a single-mode JPEG
 - **PSD import.** A 4000 × 3990 version of the same small reference artwork contains six raster layers, nested groups, a hidden ancestor, Multiply blending, negative offsets and four mask cases. The test checks layer order, effective opacity, visibility, mask alpha and selected composite colors. It compares all decoded pixels after project reload, rejection of a too-deep PSD and Undo of an unsaved rename. Verification runs in a separate tab after the editor closes and hashes the PNG in strips.
 
 For small PSD fixtures, the advanced cases start in a fresh browser profile. Use `--single-session` to repeat the original continuous sequence. Both modes check that the Export button is ready before the 20-second download wait begins. On failure, record the browser, fixture, stage, click, download and dialog status. Keep the first failure even if a repeat passes.
+
+## Save after Undo in a worker
+
+**26 December 2026.** We repeated the nine 1536 MiB cases below on `ed516d93`. Five completed. Chromium lost Redo twice without sampling, once with sampling and once after five recovery clicks. The earlier series completed eight of nine. Use the same input and record each failure. A passing run alone gives little evidence about reliability under this limit.
+
+The updated build (service worker `e558b6c2c696`) moves bitmap encoding and JSON assembly into a short-lived worker for eligible manual saves. The page receives the finished file. In Chromium 151 and WebKit 26.5, a separate 3000 × 3000 test compared the decoded download to ordinary PNGs of the live paint and mask at capture. Both surfaces included partial opacity. Every byte matched on both engines. Installed Chrome 159 also completed five worker downloads at 4000 × 4000 with the fourth reply held while the test tried Save and history commands.
+
+```bash
+npm run test:chooser -- --check-reads --existing --history --late-alpha --direct --paint --expect-save-worker --hold-save
+npm run test:chooser -- --full --existing --history --late-alpha --paint --repeat --memory --save-retention --expect-save-worker
+```
+
+The first command verifies that one worker per Save receives both bitmaps, returns a JSON Blob and terminates. The second runs separately in an isolated Linux container. Repeat it with `--persistent` for a disk-backed profile. Omit `--expect-save-worker` on the earlier build. Compare anonymous memory immediately after the Undo draw with the reading after the fourth download has been verified and removed. The reader's backing storage overlaps the container measurement. Do not add them. Neither measurement forces collection.
+
+Keep those diagnostics separate from the [ordinary runs on draft #36](https://github.com/900Labs/900Image/pull/36). The stress test waits for each download, with no worker interception. It checks all five files, viewport draws and recovery reads. The total container peak includes file cache. A low reading after Save can still hide a large temporary allocation during encoding or reconstruction.
+
+## Mask reconstruction after Save
+
+**26 December 2026.** The selected build in this earlier comparison (`ed516d93`, worker `9410b8b8135f`) stages one large mask before reading the current document or allocating new paint. This changes when the editor needs memory. A 4000 × 4000 RGBA mask still requires 64,000,000 bytes, and now overlaps the outgoing reads. Any additional masks wait until their layers are restored. The manual Save writer and the 80 MiB project limit are unchanged.
+
+**Recovery from a failed Redo.** Run the `--retry-redo` check above with `--noise-rgb` and again with `--wide-rgb`. On each 2048 × 2048 project we refused the first mask allocation, interrupted a paint upload on the next attempt, then simulated a mask context reporting loss after upload. The first failure made no outgoing pixel reads and allocated no new paint. The other failures released both temporary canvases. We verified a new alert, both history controls and a matching download each time. The fourth Redo succeeded without reloading. All eight downloads per session matched. The test injects the reported loss and does not reproduce an actual GPU failure.
+
+**Process termination remains open.** We compared two builds with the same mask order and context checks. The experiment at `9a029d57` (worker `69337f175599`) detached more temporary paint and mask buffers during navigation. The selected build keeps the transfer policy of `ec7b3a1e` (worker `0654eb112c37`). Only project Undo can shrink fresh mask buffers in place. Both builds still release unused compact paint after a successful switch.
+
+Each run used a fresh offline Chromium container with 1536 MiB, two CPUs and no swap. We used the older database and three distinct 4000 × 4000 projects with constant blue and late transparency. A pass required a viewport draw and matching download after each Restore, Undo and Redo, plus zero kernel kills. Each cell lists three attempts in order.
+
+| Recovery action | Extra transfers | Selected build |
+| --- | --- | --- |
+| One immediate click, sampled | Pass, pass, pass | Pass, pass, pass |
+| Five immediate clicks, sampled | Redo crash, pass, Redo crash | Pass, Redo crash, pass |
+| One immediate click, sampling off | Final Save crash, pass, Redo crash | Pass, pass, pass |
+
+The sampled bursts failed at 1489 and 1513 MiB with extra transfers and 1517 MiB on the selected build. Each failure followed four verified downloads. Seven of the eight passing sessions on the selected build reached the total container limit. Among the three sampled single clicks, the median peak from Save after Undo through Redo fell from 1489 MiB with extra transfers to 1201 MiB on the selected build. The earlier build also lost a sampled burst during Undo. These small sets cannot establish a crash rate. The editor can handle reported canvas failures only while the browser process is running.
+
+**Full-range RGB.** Three sessions per build used `--wide-rgb` and `--direct` at 2048 MiB with the same older database and late transparency. All 45 downloads matched. Values are median sampled anonymous memory in MiB across the whole container, including the browser, renderer and test runner.
+
+| Phase | Before this sprint | Extra transfers | Selected build |
+| --- | ---: | ---: | ---: |
+| Save after Undo | 1218 | 1321 | 1231 |
+| Verify that download | 1212 | 1260 | 1218 |
+| Redo | 1489 | 1537 | 1496 |
+| Save after Redo | 965 | 1188 | 971 |
+| Highest sample per session from Save after Undo through Redo | 1489 | 1537 | 1496 |
+
+The individual interval peaks were 1489, 1209 and 1492 MiB before this sprint, 1432, 1537 and 1549 MiB with extra transfers, and 1496, 1204 and 1547 MiB on the selected build. Removing the extra transfers lowered the median by 41 MiB in this comparison. The selected build still measured 7 MiB above the original median.
+
+**Why we dropped the extra transfers.** A separate desktop probe counted 249 fresh buffers totalling 127,488,000 input bytes detached on Redo with extra transfers. It kept the 2,000,000 bytes of packed mask data, the final 512,000-byte RGBA strip and independent compact paint. All 20 downloads matched across the earlier build, the experiment and two controls with transfer unavailable or rejected. Detachment alone did not predict lower process memory.
+
+**Where the peak moved.** In separate 2048 MiB burst diagnostics on the original fixture, the earlier build went from 951 MiB before Redo to 1222 MiB during the final mask write. With extra transfers, the early mask write took the sample from 1250 to 1313 MiB. Paint reconstruction then took it to 1527 MiB. The total increase was similar. One instrumented immediate run with extra transfers started Redo at 1830 MiB and crashed at 2024 MiB. Its repeat started at 964 MiB and passed at 1241 MiB. Immediate controls passed at 1211 MiB before the sprint and 1212 MiB on the selected build. Check memory retained from the third Restore and Save before attributing the peak to mask reconstruction.
+
+## Redo memory and Undo speed
+
+**26 December 2026.** A rejected mask allocation during Redo previously replaced the editor with a reload screen. The editor now keeps the open project and both history stacks available when it cannot read the current pixels or prepare replacement canvases. It reports the failure in the selected language. If the operating system terminates the browser process, the editor cannot run that handler.
+
+The earlier `--retry-redo` check failed one mask allocation after the first Undo. Chromium must show an alert, leave both history controls enabled and download an exact copy of the unchanged project. A second Redo must work without reloading. We verified all six downloads on both the full-range and noise fixtures at 2048 × 2048. The earlier build reached the reload screen after four downloads in the same full-range experiment.
+
+The earlier draft is `43d08c3b` (worker `cb69aece44ca`). Worker `ba37ed6bd65f` includes the memory and speed changes. Worker `0654eb112c37` also handles recoverable errors. Each ordinary run restores three projects from an older database and compares a fresh download after each Restore, Undo and Redo. Only the save timestamp may differ.
+
+### Time through the viewport draw
+
+We alternated `43d08c3b` and `0654eb112c37` three times in desktop Chromium with `--full --existing --history --paint --direct --late-alpha --vary-rgb`. A separate timing probe recorded browser timestamps from the first Undo pixel read through the queued viewport draw. It excluded button dispatch and the next Save. No forced collection or container sampler ran in these sessions. All 30 files matched.
+
+| Undo interval in ms | Earlier median | Updated median |
+| --- | ---: | ---: |
+| Read and compact outgoing paint | 126 | 94 |
+| Read and compact outgoing mask | 128 | 53 |
+| Reconstruct paint | 168 | 81 |
+| Reconstruct mask | 130 | 30 |
+| First read through viewport draw | 617 | 336 |
+
+The three complete intervals were 598, 619 and 617 ms before and 336, 342 and 318 ms after. Each row has its own median. The editor now selects a loop once per color channel and restores binary mask pixels with whole RGBA writes. These timings apply to the masked 32-value fixture on this desktop.
+
+### How much history stays in memory
+
+The full-range fixture has pseudorandom red and green values and a repeating blue ramp. For every opaque strip the editor verifies the complete pattern before storing one cycle. In two 4000 × 4000 history entries this replaces 248 arrays of 128,000 blue bytes with 248 arrays of 256 bytes. That saves 31,680,512 bytes. The two partially transparent strips retain RGBA. The noise control uses a third pseudorandom byte and has no such saving.
+
+The separate `--heap` runs on `43d08c3b` and `0654eb112c37` forced collection after each phase. We compared the reader's backing storage in decimal MB after each history action and its Save, before and after that collection. This includes external strings and ArrayBuffers. Native canvas surfaces and the browser's own download memory are outside these counters. All 20 downloads matched.
+
+| Fixture and phase | Before collection, earlier → updated | After collection, earlier → updated |
+| --- | ---: | ---: |
+| Full range, Undo and Save | 214.72 → 181.10 | 100.87 → 69.20 |
+| Full range, Redo and Save | 173.24 → 244.58 | 100.87 → 69.20 |
+| Noise, Undo and Save | 181.45 → 181.04 | 81.88 → 81.88 |
+| Noise, Redo and Save | 151.08 → 232.91 | 81.88 → 81.88 |
+
+Both pre-collection readings after the final Save rose. The amount of retained history alone cannot predict a browser crash. The editor keeps live pixels and both stacks intact until it has staged the replacement. It then releases compact paint buffers that neither stack references, including after Redo. A rejected transfer leaves cleanup to the browser.
+
+### Constrained browser comparison
+
+These are Linux ARM64 Chromium runs in fresh Playwright 1.62.0 containers with two CPUs, no network, no swap and 256 MiB of shared memory. The three projects each use 4000 × 4000 paint and a mask. We used one immediate click, late paint transparency and the unchanged five-download check. We counted a kernel kill as a failure even if files matched. Values are median sampled anonymous memory across the container in MiB for completed sessions. Sampling every 25 ms and at phase boundaries can miss short spikes.
+
+We first compared the earlier draft with the memory changes before adding the recoverable error handler. We ran five constant-blue sessions per build at 1536 MiB and three alternating full-range pairs at 2048 MiB. The earlier draft lost one Redo at 1,514 MiB after four matching downloads. Four of the five completed constant-blue sessions with the new memory changes reached the total container cap, which also includes file cache.
+
+| Fixture and worker | Completed | Save 3 | Save 3 through Undo | Save after Undo | Redo | Final Save | Save 3 through final check |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Constant, `cb69aece44ca` | 4/5 | 1,064 | 1,245 | 1,005 | 1,264 | 1,008 | 1,320 |
+| Constant, `ba37ed6bd65f` | 5/5 | 1,052 | 1,060 | 971 | 1,188 | 944 | 1,188 |
+| Full range, `cb69aece44ca` | 3/3 | 1,058 | 1,267 | 1,291 | 1,004 | 1,032 | 1,348 |
+| Full range, `ba37ed6bd65f` | 3/3 | 1,055 | 1,318 | 1,012 | 1,221 | 970 | 1,430 |
+
+The full-range Save after Undo fell by 279 MiB in that comparison. Redo rose by 217 MiB and the full window rose by 82 MiB. The smaller 48 KiB download buffer creates more Blob parts than 256 KiB. Median time from Save to the download event after Undo rose from 1,190 to 1,255 ms on full range and from 1,211 to 2,035 ms on constant blue. Times include browser scheduling and varied with the machine's other work. The PNG split threshold stays at 256 KiB.
+
+### Final checks with the retry handler
+
+On `0654eb112c37`, four of five immediate-click constant-blue sessions finished at 1536 MiB. All four reached the container cap and completed Redo. One more run was killed during Undo at a sampled 1,517 MiB after three matching downloads. These results leave the low-memory problem open.
+
+| Fixture | Completed | Save 3 | Save 3 through Undo | Save after Undo | Redo | Final Save | Save 3 through final check |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Constant at 1536 MiB | 4/5 | 1,091 | 1,234 | 967 | 1,187 | 988 | 1,344 |
+| Full range at 2048 MiB | 3/3 | 1,046 | 1,273 | 1,292 | 1,226 | 977 | 1,521 |
+
+Separate 1536 MiB checks of the 32-value and full-range fixtures completed all ten downloads with no kills. Both reached the total container limit. Their sampled peaks during Redo were 1,225 and 1,490 MiB respectively.
+
+The final runs followed the alternating comparison. All 15 full-range files matched with zero kernel kills. The median Save after Undo was almost the same as the earlier control at 1,291 MiB. The Redo median was higher. The measurements show a reduction in retained history and faster desktop Undo. They do not establish lower peak memory throughout the workflow. The next comparison needs to separate memory left by the preceding download from the two projects' canvases during the switch.
+
+### Other versions tested
+
+We excluded the following experiments from the final comparison. They used separate browser sessions.
+
+- Reusing fresh mask readbacks during Redo lost two of three immediate-click sessions at 1536 MiB, one on Undo and one on Redo. Releasing fresh opaque paint as well and changing the channel loops lost one Redo and one third Restore in three sessions.
+- With all the color and mask optimizations, early transfers on Redo still lost two of five 1536 MiB sessions. The sampled peaks at failure were 1,509 MiB on Undo and 1,516 MiB on Redo. The separate desktop backing reading after Redo and Save looked better at 145.18 MB before collection on the full-range fixture.
+- Larger 2 MiB download pieces yielded 1,662 and 1,347 MiB during the full-range Save after Undo at 2048 MiB. Two controls measured 1,354 and 980 MiB. One separate 1536 MiB session crashed on Redo with the larger pieces. The smaller 48 KiB pilot with optimized channel loops measured 911 and 1,485 MiB in that Save. Each version kept the same JSON file and size checks.
+
+## Undo and the following Save
+
+**26 December 2026.** This comparison uses the previous draft at `d05623fd` (worker `3ca798ccf13b`) and the updated build (worker `cb69aece44ca`). Both restore the same three 4000 × 4000 projects with masks from an older database. After each Restore, Undo and Redo, the test waits for a viewport draw and compares a new download with the original project. Only the save timestamp may differ.
+
+### Which bytes can be released
+
+The editor keeps the original document intact while staging its replacement. It preserves translucent strips in RGBA, including hidden colors. Once Undo succeeds, the editor checks both history stacks before releasing any compact paint from the consumed snapshot. Shared strips remain available. This needs no change to the project file or the logical Undo limit.
+
+The original varying RGB fixture spans 32 blue values in each opaque strip. Storing offsets from the smallest value takes five bits per pixel for blue. Red and green still use eight bits each. Across two history entries with 124 opaque strips of 128,000 pixels each, the saving is 11,904,000 bytes. The separate `--wide-rgb` fixture spans 0 through 255 in every channel. Both builds in this earlier comparison kept all three bytes per opaque pixel.
+
+### Desktop Chromium backing storage
+
+We ran each combination once with `--heap` and matched all 30 downloads. The table shows reader backing storage in decimal MB after Undo and its following Save. This includes ArrayBuffers and external strings. It excludes native canvases. The test forces collection after each phase, so the first two columns also reflect earlier collections.
+
+| Opaque paint | Before collection, previous | Before collection, updated | After collection, previous | After collection, updated |
+|---|---:|---:|---:|---:|
+| Constant blue | 211.45 | 179.72 | 69.11 | 69.11 |
+| 32 blue values | 261.65 | 202.68 | 100.85 | 88.95 |
+| Full range in all channels | 262.51 | 214.72 | 100.87 | 100.87 |
+
+The post-collection amounts were the same to two decimal places after the third Save and after Redo and Save. Only the 32-value case kept less history. These readings cannot establish a peak or a safe memory limit.
+
+A separate Chromium diagnostic tracked transfers while checking five downloads with each RGB fixture. In each full-size Undo, the editor shrank 64,000,000 bytes of fresh mask readbacks to 2,000,000 bytes. After the swap, it released 41,664,000 bytes of unshared compact paint on the 32-value fixture and 47,616,000 on the full-range fixture. These are cumulative bytes across strips. The buffers need not have been live simultaneously.
+
+The same probe matched another 22 downloads with smaller graded masks, missing and rejected transfers, and two Undo and Redo steps on binary masks. Unit tests cover shared prefixes, views into larger buffers and retry after staging fails.
+
+### Constrained Chromium runs
+
+```bash
+npm run test:chooser -- --full --memory --existing --paint --history --late-alpha
+npm run test:chooser -- --full --memory --existing --paint --history --late-alpha --direct
+npm run test:chooser -- --full --memory --existing --paint --history --late-alpha --direct --vary-rgb
+npm run test:chooser -- --full --memory --existing --paint --history --late-alpha --direct --wide-rgb
+```
+
+Each session used a [fresh isolated Chromium container](#matched-whole-container-checks) with two CPUs, no swap and 256 MiB of shared memory. The ordinary Playwright click waits for the button to be ready. The immediate click runs in the page. Both reopen the same recovery list. Each list must read three records and each Restore must read one. The two RGB variants use the same mask and final translucent paint pixel. Replace `--memory` with `--heap` for the separate desktop check above.
+
+All memory values below are MiB. Each column gives the median of the session peaks **among completed sessions only**. Sessions are independent and run sequentially. Samples cover anonymous memory across the container every 25 ms and at phase boundaries without forcing collection. The third Save through Undo includes download verification and the viewport draw. The next Save is the first download after Undo. The last column also includes Redo, the final Save and verification. Each window uses the highest sample in that session before taking the median. Short spikes can fall between samples.
+
+| Paint and click | Limit | Build | Completed | Save 3 | Undo | Save 3 through Undo | Next Save | Redo | Save 3 through final check |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| Constant blue, ordinary click | 1536 | Previous | 2/3 | 1,181 | 1,381 | 1,381 | 1,018 | 1,237 | 1,381 |
+| Constant blue, ordinary click | 1536 | Updated | 3/3 | 1,134 | 1,352 | 1,352 | 937 | 1,206 | 1,352 |
+| Constant blue, immediate | 1536 | Previous | 1/2 | 1,196 | 1,405 | 1,405 | 937 | 1,207 | 1,405 |
+| Constant blue, immediate | 1536 | Updated | 3/3 | 974 | 1,247 | 1,247 | 1,231 | 1,205 | 1,351 |
+| 32 blue values, immediate | 1536 | Previous | 2/3 | 1,079 | 1,007 | 1,079 | 1,021 | 1,128 | 1,167 |
+| 32 blue values, immediate | 1536 | Updated | 3/3 | 1,047 | 998 | 1,047 | 937 | 1,211 | 1,217 |
+| 32 blue values, immediate | 2048 | Previous | 3/3 | 1,176 | 998 | 1,176 | 1,028 | 1,257 | 1,257 |
+| 32 blue values, immediate | 2048 | Updated | 3/3 | 1,034 | 986 | 1,209 | 938 | 1,214 | 1,214 |
+| Full range, immediate | 2048 | Previous | 3/3 | 1,012 | 1,265 | 1,265 | 1,045 | 1,261 | 1,297 |
+| Full range, immediate | 2048 | Updated | 3/3 | 988 | 1,262 | 1,262 | 1,283 | 976 | 1,305 |
+
+At **1536 MiB**, three of eight previous attempts failed. Undo crashed on the immediate-click constant-blue and 32-value fixtures after three matching downloads, at 1,518 and 1,514 MiB respectively. Redo crashed after four matching downloads on the ordinary-click fixture at 1,517 MiB. The kernel reported four kills across those three failed sessions. The previous build matched 35 of 40 planned downloads.
+
+The updated build completed nine primary attempts at 1536 MiB with all 45 files matching and zero kills. Both builds reached the total container limit seven times. That total includes file caches and earlier setup work. The updated build had one additional immediate-click constant-blue session. Its median next Save in that group was 1,231 MiB, above the single previous completion at 937 MiB. The small samples and missing later phases of failed sessions limit comparisons.
+
+At **2048 MiB**, the 32-value fixture's median next Save fell from 1,028 to 938 MiB. The median for the full window from Save three through Undo rose from 1,176 to 1,209 MiB, even though the medians for the individual Save and Undo phases fell. The highest phase differed across sessions.
+
+The full-range fixture showed a different tradeoff at 2048 MiB. Its next Save rose from 1,045 to 1,283 MiB, even though the desktop test showed 47.8 MB less backing storage after that Save. Redo fell from 1,261 to 976 MiB. All six full-range sessions completed, with similar medians across the longer window.
+
+**The crash remains open.** Two further 1536 MiB runs repeated the immediate-click constant-blue workflow on the updated build. Both completed Undo and the following Save. The first completed Redo. The second reached 1,393 MiB while verifying the fourth download and crashed during Redo at 1,515 MiB with one kernel kill. Including these repeats, that workflow completed four of five sessions with 24 matching downloads out of 25 planned. The extra runs are separate from the table.
+
+### Timing the switch
+
+One extra run per build with 32 blue values at 2048 MiB marked the canvas operations during Undo. The highest sample while writing the incoming mask was 1,304 MiB previously and 999 MiB on the updated build. The subsequent viewport draw reached 1,305 and 914 MiB respectively. Creating the thumbnail took less than one millisecond each time. No sample fell in either thumbnail interval, so this trace cannot isolate its allocation cost.
+
+Packing colors also takes time. In the sampled Linux pair, writing paint to the replacement canvas took 48 ms previously and 650 ms on the updated build. We then alternated three pairs on desktop Chromium without the process or memory samplers. All 30 downloads matched. The median time to capture paint rose from 70 to 126 ms, and the median time to reconstruct it rose from 54 to 171 ms. From the first paint read through the viewport draw the median rose from 442 to 615 ms. These timings apply to the 16 MP fixture with 32 blue values.
+
+### Alternatives tested
+
+One prototype also released fresh opaque paint readbacks during capture. It lowered the wide RGB desktop reading before collection to 177.01 MB. At 1536 MiB it still crashed once during Undo in eight sessions. At 2048 MiB its median peak from Save three through Undo for 32 blue values rose to 1,629 MiB, the next Save to 1,342 MiB and Redo to 1,556 MiB. On full-range RGB, the next Save reached a median of 1,291 MiB and Redo 1,540 MiB. This build was dropped.
+
+Another prototype added a frequent-read hint to the temporary canvas used to composite large masked layers. At 1536 MiB it lost one session on Undo and another on Redo. The editor keeps the previous canvas settings.
+
+## From the third Save through Undo
+
+**25 December 2026.** When Undo crosses a large project switch, supported browsers can release temporary mask buffers as soon as the editor packs each strip. Opaque paint strips store any constant color channel once. The 80 MiB file limit, on-disk JSON, autosave format and logical Undo budget are unchanged.
+
+```bash
+npm run test:chooser -- --full --memory --existing --paint --history --direct --late-alpha
+npm run test:chooser -- --full --memory --existing --paint --history --direct --late-alpha --vary-rgb
+```
+
+We compared `ff704114` (worker `8bbcbc550d73`) with worker `3ca798ccf13b`. Both ran the same three masked 4000 × 4000 projects on an older database, with one immediate click to reopen each list. The reader waited for each download, compared its hash with the original except for the timestamp and deleted the test file. Undo and Redo each had to restore the expected project and produce another matching download. All five steps required a viewport draw.
+
+### What stayed in history
+
+Replace `--memory` with `--heap` in the commands above. In desktop Chromium, each build ran once with each fixture. All 20 downloads matched. Values below are reader backing storage in decimal MB after forcing collection. This includes external strings and ArrayBuffers and excludes native canvases.
+
+| Paint | Build | After Save 3 | After Undo and Save | After Redo and Save |
+|---|---|---:|---:|---:|
+| Constant blue in opaque strips | Previous | 100.85 | 100.85 | 100.85 |
+| Constant blue in opaque strips | Updated | 69.11 | 69.11 | 69.11 |
+| All three channels vary | Previous | 100.85 | 100.85 | 100.85 |
+| All three channels vary | Updated | 100.85 | 100.85 | 100.85 |
+
+Each of the two prior projects has 124 opaque strips of 128,000 pixels and one final strip with transparency. Omitting repeated blue values saves 31,744,000 bytes across both histories. The final strip still keeps all four channels. The same saving applies to any one constant channel. Fully varying photos get no such reduction.
+
+The same counter **before** collection after Undo and its following Save was higher in the updated session. It rose from 172.37 to 211.47 MB for constant blue and from 172.38 to 261.65 MB for varying RGB. These are individual observations in sessions with earlier forced collections. Use the separate peak measurements below to judge pressure while working.
+
+### Releasing temporary mask pixels
+
+A separate desktop Chromium check tracked only buffers from fresh full-width canvas reads. During Undo, 125 mask readbacks holding 64,000,000 bytes were detached one strip at a time and produced 2,000,000 packed bytes. The browser may copy data while shrinking a buffer. The 64 MB describes cumulative input. It cannot establish the peak reduction. Paint and Redo used no transfers. The full-size run, three graded-mask tests with normal, unavailable or rejected transfer, and a binary-mask run matched all 27 downloads.
+
+In a separate pair of 2048 MiB Linux runs we marked the first paint and mask reads, creation of the incoming canvases, release of the outgoing canvases and the viewport draw. Both runs matched all five downloads. The highest 5 ms Undo sample in each was between setting the new mask height and starting to release the outgoing canvases. This includes mask reconstruction and thumbnail work. The sample fell from 1,000 to 954 MiB.
+
+A 40 ms process sampler in those runs used Chromium process IDs and the sum of private clean and dirty resident pages. At the highest container sample from the Undo click until the project was ready, the renderer used 613 MiB before and 556 MiB after. The browser process used 233 and 232 MiB. The readings are approximate, the scans take time and these two runs do not establish the cause of the peak.
+
+### Prototypes
+
+Reusing every fresh paint and mask readback during Undo and Redo raised the two 2048 MiB Redo samples to 1,610 and 1,556 MiB. A separate prototype prepared each large PNG for download immediately and also compacted constant channels. At 1536 MiB it matched all 15 files. At 2048 MiB its median peak from Save through Undo rose from 1,260 to 1,397 MiB on the original projects and from 1,121 to 1,285 MiB with all three channels varying. Adding the mask-only transfer to that version gave 1,245 and 1,404 MiB on the original projects. The selected build keeps the previous Save writer.
+
+### Peak memory without forced collection
+
+We used [fresh isolated Chromium containers](#matched-whole-container-checks) and sampled anonymous memory every 25 ms. The window for each run is the highest sample from clicking Save on the third restored project through verification and the Undo viewport draw. It ends before saving the previous project. The kernel peak includes earlier stages, other processes in the container and file caches. Short spikes can fall between samples.
+
+At **1536 MiB** on the original projects, all six sessions completed Undo. The previous window peaks were 1,253, 1,452 and 1,299 MiB. The updated peaks were 1,073, 1,192 and 1,405 MiB. The median fell from 1,299 to 1,192 MiB. The third Save alone rose from 1,018 to 1,073 MiB. One previous session crashed in the next Save, with a kernel kill after three verified downloads. The previous build matched 13 downloads and the updated build matched all 15 with zero kills.
+
+Both builds reached the container limit twice. The Save after Undo reached 938, 1,255 and 1,015 MiB on the updated build. The two completed previous attempts measured 919 and 881 MiB, and the failed attempt reached 1,512 MiB before the crash. These small samples leave limited room for additional work.
+
+At **2048 MiB** we ran three sessions per build and fixture. All 60 downloads matched and no kernel kills were recorded. Values are medians in MiB. The window column uses each run’s maximum before taking the median. The final column includes the full session.
+
+| Paint | Build | Save 3 | Verify | Undo | Save through Undo | Next Save | Redo | Kernel peak |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Constant blue | Previous | 1,041 | 975 | 1,260 | 1,260 | 922 | 1,151 | 1,648 |
+| Constant blue | Updated | 1,047 | 940 | 972 | 1,047 | 956 | 1,211 | 1,622 |
+| Varying RGB | Previous | 1,097 | 942 | 1,008 | 1,121 | 999 | 1,257 | 1,573 |
+| Varying RGB | Updated | 1,083 | 1,016 | 1,289 | 1,289 | 1,309 | 1,023 | 1,605 |
+
+**The result depends on the image.** On the original fixture the window ranged from 1,083 to 1,297 MiB before and 1,043 to 1,411 MiB after. With all channels varying, it ranged from 1,097 to 1,307 MiB before and 1,236 to 1,301 MiB after. The varying RGB median rose 168 MiB and the next Save rose 310 MiB. In a single additional varying RGB pair at 1536 MiB, the window rose from 1,075 to 1,294 MiB. Both sessions reached the cap with all ten downloads intact and no kills.
+
+Across these comparisons the updated build matched 50 files in ten sessions with no kills. The previous build matched 48 files in nine complete sessions and one interrupted session. The session counts are small and individual results overlap. The original fixture favors constant-channel storage. Keep the higher varying RGB readings open for investigation, including the Save after Undo. These measurements do not establish a safe device limit.
+
+### A normal browser click still reproduced the crash
+
+We ran five additional sessions at 1536 MiB on `4fe1a3f2`. These used the original projects and the same production bundle as the comparison above. **All five reached the cap.** The session with a normal Playwright click on the older database crashed during Undo after three matching downloads. The kernel recorded one kill. Save three reached 1,466 MiB, verification reached 1,403 MiB and the incomplete Undo reached 1,517 MiB. To reproduce that click, omit both `--direct` and `--repeat`.
+
+```bash
+npm run test:chooser -- --full --memory --existing --paint --history --late-alpha
+```
+
+The other four sessions matched all 20 downloads with no kills. They used five immediate clicks, a single immediate click without sampling, a disk-backed profile and an indexed database. The failure shows why a successful download or a set of passing immediate-click checks cannot establish that Undo will finish.
+
+## Single-click recovery and Save memory
+
+**25 December 2026.** The updated build reuses one buffer per large PNG during Load and Restore, and one 256 KiB buffer per large project download on browsers with `TextEncoder.encodeInto`. Each Blob takes a copy before the next chunk overwrites the buffer. The decoder reserves 192 KiB plus three bytes for an unpadded final chunk with carried characters. These sizes describe temporary conversion buffers only. Project strings, Blobs, canvases, database reads and Undo history can all consume additional memory.
+
+### One immediate request at 1536 MiB
+
+We used the [isolated Chromium setup](#matched-whole-container-checks) with three 4000 × 4000 masked projects. The reader opened an older database without the listing index. The test finished downloading, hashing and deleting each test file before reopening the list. `--direct` dispatches a single click inside the page for each reopening. A Playwright click also waits for actionability. These paths can differ in timing. Each listing still read three records and each Restore read only the chosen record.
+
+```bash
+npm run test:chooser -- --full --memory --existing --paint --history --direct --late-alpha
+```
+
+The previous draft (`26a90b4f`, worker `4cf4fef720e6`) also failed in two disposable single-click replays made by shortening the five-click loop. One crashed during Restore three and the other crashed on Undo after all three downloads matched. A successful Restore alone would miss the second failure.
+
+With the same single-click script, **both builds finished two of three sessions**. All six sessions hit the 1536 MiB limit. The previous draft failed once during Restore three after two matching downloads. The updated build (worker `8bbcbc550d73`) completed Restore three every time but failed once on Undo after three matching downloads. Each failure recorded one kernel kill. Each completed session matched all five downloads through Redo. The median sampled switch peak rose from 1,375 to 1,467 MiB. The failed Restore is a partial measurement. The test does not establish improved reliability at this limit.
+
+Five additional sessions on the updated build matched all 25 downloads with zero kills. One used five immediate clicks, one used normal Playwright clicks, one removed memory sampling, one used a disk-backed profile and one used an indexed database. Each reached the cap.
+
+In a separate diagnostic we skipped only Save two and accepted the unsaved-project confirmation. Both completed trials hit the cap, matched all four remaining downloads and recorded no kills. An earlier diagnostic timed out because the confirmation was unanswered. The extra confirmation changes timing. This comparison cannot isolate the cause of the crash.
+
+### Ordinary clicks at 2048 MiB
+
+The same two builds each ran `npm run test:chooser -- --full --memory --existing` three times in fresh temporary profiles without history navigation or queued draws. All 18 downloads matched with no kills. Values are medians in MiB. The [switch](#matched-runs-at-2048-mib) starts with verification of download two and ends after Restore three. The kernel peak includes the full session and file caches.
+
+| Build | Save 2 | List 3 | Restore 3 | Switch | Save 3 | Kernel peak |
+|---|---:|---:|---:|---:|---:|---:|
+| Previous | 1,228 | 972 | 1,395 | 1,395 | 1,080 | 1,650 |
+| Reused buffers | 987 | 1,197 | 1,252 | 1,252 | 1,087 | 1,593 |
+
+The second Save and switch peaks fell in this sample. The list peak rose. Third Save readings were 1,080, 1,076 and 1,281 MiB before and 1,087, 1,222 and 869 MiB after. The [earlier 1,284 MiB median](#matched-memory-peaks) varied even on the unchanged previous build. These runs show no consistent reduction on the third Save. A 25 ms sampler can miss short spikes.
+
+### Checks on individual changes
+
+At 1536 MiB the decoder-only prototype reached Undo in three immediate-click trials and crashed there twice. Two Save-only trials and two combined prototype trials matched all five downloads with no kills. These exploratory runs preceded the final compatibility guard. The editor keeps the original string slice if the encoder is unavailable or reads only part of the text. An incomplete PNG decode falls back to the original data URL.
+
+In desktop Chromium, the normal decoder and the `atob` fallback both matched the native image loader for paint and masks with varying transparency. The check covered plain sRGB, Display P3, rejected bitmap decoding and unavailable bitmap support. All 16 downloaded PNGs and their decoded pixels matched. The unrestricted bitmap control changed both Display P3 planes. CI exercises one immediate click at 2048 × 2048 without the container cap.
+
+## Undo memory for large masks
+
+**25 December 2026.** The development build keeps one bit per pixel for strips of a large black or white mask that contain only fully hidden and fully visible pixels. If a strip contains even one partially transparent pixel, it keeps one byte per pixel. The editor still keeps full RGBA when it cannot reconstruct every color channel exactly. This changes in-memory history only. The project format, download limit and Undo limits stay the same.
+
+### Retained history
+
+We compared the previous draft (`e832c7dd`, worker `a4737a30bcb2`) with worker `4cf4fef720e6`. Each desktop Chromium run restored three 4000 × 4000 projects with different opaque layers and binary masks, then used Undo and Redo. All 20 downloads matched across both builds and both database types. The table shows reader backing storage in decimal MB after forced collection, with one run per combination. This counter includes external strings and ArrayBuffers. It excludes the browser’s native canvas memory.
+
+| Build, both database types | After first Restore | After second | After third | After Undo | After Redo |
+|---|---:|---:|---:|---:|---:|
+| Previous | 0.6 | 64.8 | 128.8 | 128.8 | 128.8 |
+| Packed masks | 0.6 | 50.8 | 100.8 | 100.8 | 100.8 |
+
+The two mask arrays together fell from 32 MB to 4 MB. The opaque paint arrays still used 96 MB. The saving depends on the artwork. A mask with partial opacity in every strip still needs one alpha byte per pixel.
+
+**Capture time.** In a separate desktop Chromium comparison, we timed the turn that reads the outgoing pixels for Undo during the third Restore. Each build ran three times per fixture at 2048 × 2048 using `--history --profile-switch --paint --check-reads` with and without `--binary-mask`. Median time rose from 38.45 to 42.12 ms on graded masks and from 49.15 to 54.30 ms on binary masks. These timings include other work in the same JavaScript turn. All 72 downloads matched.
+
+**Why keep capture after decoding?** We also tried capturing the outgoing project before decoding the incoming one. In one 2048 MiB comparison per case, the sampled switch peak fell from 1,281 to 1,144 MiB indexed and from 1,537 to 1,439 MiB with the repeated-click test, but rose from 1,288 to 1,548 MiB on the ordinary unindexed test. Early capture would also have to handle simultaneous imports and changes of layer selection. We kept the final edit check before reading the outgoing project. Regression tests cover rejected decoding, a new edit followed by Undo during import, a failed mask readback and a successful retry.
+
+### Matched memory peaks
+
+The [isolated preview setup](#matched-whole-container-checks) used identical measurement scripts from `e832c7dd`. Each row covers three 2048 MiB containers per build. The switch is the [highest sampled anonymous memory](#matched-runs-at-2048-mib) from verification of download two through Restore three. The kernel peak covers the whole session, including setup and file caches. Values are medians in MiB.
+
+The two ordinary cases used `--full --memory` with or without `--existing`. The third case added `--history --paint --repeat --late-alpha` on the unindexed database. It includes a late translucent paint pixel, repeated clicks, queued viewport draws, Undo and Redo.
+
+| Workload | Switch before | Switch after | Third Save before | Third Save after | Session before | Session after |
+|---|---:|---:|---:|---:|---:|---:|
+| Indexed | 1,271 | 1,129 | 1,099 | 1,072 | 1,551 | 1,409 |
+| Unindexed | 1,277 | 1,261 | 954 | 1,284 | 1,586 | 1,593 |
+| Unindexed with repeated clicks and history | 1,537 | 1,389 | 1,104 | 1,074 | 1,770 | 1,652 |
+
+All 66 downloads matched. None of the 18 runs hit the cap or recorded a kernel kill. The median switch peak fell most on the indexed and repeated-click tests. The ordinary unindexed switch samples overlapped, ranging from 1,275 to 1,288 MiB before and 1,250 to 1,382 MiB after. In that case the median third Save peak rose 330 MiB and the median session peak rose 7 MiB. The individual third Save readings were 954, 1,307 and 952 MiB before and 1,291, 1,078 and 1,284 MiB after. Three runs per case cannot establish a consistent improvement across workloads.
+
+### Older databases at 1536 MiB
+
+We repeated the full history test with queued viewport draws, five-click bursts and a translucent last paint pixel. Both builds hit the cap in both profile types. In temporary profiles, **both builds crashed during the third Restore** after two matching downloads. The kernel recorded one kill in each run. Both disk-backed runs matched all five downloads with no kills. The sampled switch peak in those profiles rose from 987 to 1,321 MiB in this single pair.
+
+Six additional runs on the packed build used three restores and downloads without Undo, Redo or queued viewport draws. We tested each database in a sampled temporary profile, an uninstrumented temporary profile and a sampled disk-backed profile. All 18 downloads matched with no kills. Four runs reached the cap.
+
+The previous draft passed the harder temporary-profile check in an [earlier run](#what-stayed-live). Retain both results. A single pass cannot establish reliability under this limit. Smaller Undo arrays leave the existing document and incoming canvases live together during history capture. The kernel counters cannot identify the exact allocation behind a crash.
+
+## Peak memory during the third restore
+
+**25 December 2026.** The updated build closes each eligible bitmap as soon as the editor draws it. The largest improvement was in the peak across the entire session. During the shorter switch from download two through Restore three, the medians moved less and the ranges overlapped. Opening an older recovery list used less memory in these samples. Restoring the selected copy from that list sometimes used more.
+
+### Matched runs at 2048 MiB
+
+We compared the previous draft (`b27168dd`, worker `00049d735273`) with worker `a4737a30bcb2`. Both ran the same measurement scripts from `b27168dd` in the [isolated preview setup](#matched-whole-container-checks) with the reader clock paused. Each ran three times per database with fresh temporary profiles, three 4000 × 4000 masked projects and 213,294,560 embedded PNG characters per run.
+
+All values are MiB. For each run, the **switch** value is the highest sampled anonymous memory across `verify-2`, `chooser-3` and `restore-3`. It includes download completion, hashing and file cleanup after the click and download event. The **session** value is the kernel peak for the whole container, including setup and file caches. It cannot identify when a peak occurred. Each column reports the median of three runs except the range and the cap count.
+
+| Database | Build | Verify 2 | List 3 | Restore 3 | Switch | Switch range | Session | At cap |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Indexed | Previous | 915 | 915 | 1,205 | 1,205 | 1,183–1,396 | 1,964 | 1/3 |
+| Indexed | Updated | 962 | 678 | 1,165 | 1,165 | 1,163–1,276 | 1,497 | 0/3 |
+| Unindexed | Previous | 1,137 | 1,219 | 1,191 | 1,289 | 1,242–1,524 | 2,048 | 2/3 |
+| Unindexed | Updated | 1,139 | 988 | 1,274 | 1,274 | 1,263–1,423 | 1,583 | 0/3 |
+
+All 36 downloads matched with zero kernel kills. Starting the window earlier at the second Save click changes only the previous unindexed median, from 1,289 to 1,449 MiB. A 25 ms sampling interval can miss short spikes. The lower session peaks do not establish a consistent reduction during Restore itself.
+
+### Pressure at 1536 MiB
+
+Each build ran once per database in a sampled temporary profile, an uninstrumented temporary profile and a sampled disk-backed profile. All 36 downloads matched. All six previous runs reached the cap. The uninstrumented indexed run also recorded **one kernel kill** and failed the memory check. On the updated build, two of six runs reached the cap, both unindexed, and none recorded a kill.
+
+The sampled switch peaks varied. Temporary profiles went from 1,217 to 1,263 MiB indexed and 1,290 to 1,278 MiB unindexed. Disk-backed profiles went from 1,014 to 976 MiB indexed and 1,107 to 1,218 MiB unindexed. Each comparison here is a single pair. Keep the low-memory issue open.
+
+### What stayed live
+
+In a separate desktop Chromium trace without forced collection, backing storage after verifying download two moved from 273 to 224 MB indexed and 246 to 223 MB unindexed. After Restore three the corresponding readings were 304 to 195 MB and 310 to 212 MB. These counters include ArrayBuffers and external strings. They exclude native image surfaces, and browser collection timing varies. With forced collection in separate runs, the updated reader retained about 128.75 MB after Restore three on both databases, consistent with the earlier Undo change.
+
+Both updated traces showed a paint write and close followed by a mask write and close. Undo capture still read 32 million pixels in 250 full-width strips. The two graded-mask CI fixtures require both closes. A control run against the previous draft failed that assertion with zero closes.
+
+**Viewport check.** The paused clock leaves queued frames pending. With `--full --paint --history --memory` at 2048 MiB, one pair per database advanced the clock after each Restore, Undo and Redo and confirmed a draw to the viewport. The sampled switch peak went from 1,223 to 1,156 MiB indexed and 1,602 to 1,262 MiB unindexed. Those four runs verified all 20 downloads with no kills. A fifth run on the updated build combined repeated requests with a translucent last pixel on the older database. All five downloads matched with no kill, but the switch peaked at 1,544 MiB. This tests queued draws after each action settles. It does not reproduce continuous device rendering.
+
+**Viewport and history at 1536 MiB.** We repeated that fifth case on both builds with temporary and disk-backed profiles. Each pair used the same updated scripts with `--full --history --memory --existing --late-alpha --repeat --paint`, adding `--persistent` for the disk-backed pair. All four runs reached the cap. In the previous temporary profile, all three initial downloads matched before the tab crashed on Undo with one kernel kill. The other three runs matched all five downloads with no kills. The sampled switch peak rose from 1,320 to 1,401 MiB in temporary profiles and fell from 1,321 to 1,179 MiB in disk-backed profiles. Each is a single comparison.
+
+**Color and fallback.** An unrestricted bitmap experiment changed 526,726 of 5,308,416 channel bytes on a generated 1152 × 1152 Display P3 image in Chromium. The updated native path checks for noninterlaced 8-bit RGBA with image data immediately after the header. Color profiles and other intervening chunks keep the previous loader. A separate Chromium Load and Save check compared the layer and mask PNGs with the previous image loader’s output across varying transparency. All four cases matched byte for byte, including plain sRGB, Display P3, rejected bitmap decoding and unavailable bitmap support. Only plain sRGB with successful decoding used and closed two bitmaps.
+
+An alternative canvas setting for frequent mask reads reached 2,026 and 2,048 MiB across two pilot sessions. Combining it with the bitmap experiment offered no improvement over the bitmap pilot alone. The mask canvas settings, download code, Undo limits and storage format remain unchanged.
+
+**Other checks.** Four full JPEG switching sessions and two simultaneous checkpoint runs passed in worker and fallback modes at 1536 MiB. The large WebKit PSD passed at 2560 MiB. Installed Chrome 159 preserved the RC2 project through an interrupted upgrade, offline restart, Restore and manual reload. These checks do not cover physical phones.
+
+## Recovery lists and project switches on 25 December 2026
+
+**Repeated requests.** This earlier comparison used the original translucent pixel. We compared main (`2e9d4291`, service worker `481214dc1911`) with the development build (`00049d735273`). In Chromium, three 2048 × 2048 projects with masks and a translucent last paint pixel held 73,323,032 embedded PNG characters. The existing database had no index. At each of two reopens, five clicks in the same JavaScript task read 15 projects on main and three on the development build. That reduced the PNG text read per burst from 366,615,160 to 73,323,032 characters. The counts measure how much text the editor reads. Browser memory is measured separately.
+
+Opening the list once still read all three older records. Each Restore read only the chosen project. All five downloads matched on each build, including Undo and Redo. A separate storage test queued three calls during an active scan. They shared one new transaction and saw a replacement from another connection.
+
+**Retained memory.** We ran `--full --history --heap` twice per build and database on desktop ARM64 Chromium. The table shows reader backing storage in decimal MB after forced collection. It includes ArrayBuffers and external strings. Native canvases and other processes are outside this counter. All 40 files matched after excluding only the save timestamp.
+
+| Build, both database types | After first Restore | After second | After third | After Undo and Redo |
+|---|---:|---:|---:|---:|
+| Main | 0.59 | 80.75 | 160.75 | 160.75 |
+| Development | 0.59 | 64.75 | 128.75 | 128.75 |
+
+In this earlier comparison two opaque 4000 × 4000 layers in history used 96 MB of RGB data. Their masks used 32 MB before the [binary mask change](#undo-memory-for-large-masks). Logical Undo charges stay the same. In both builds, forced collection after each of the first three downloads released about 71 MB of backing storage. The lower retained amount does not establish a lower peak while opening or saving a project.
+
+**Discarded experiment.** Reading older copies in a short-lived worker kept their image strings out of the editor’s JavaScript heap. At 1536 MiB, an uninstrumented older-database run crashed while opening the list and recorded one kernel kill. Two repeated JPEG sessions using the filter worker also recorded one kill apiece on that experimental build. We removed the listing worker. The direct reader keeps the existing database version and validates each unindexed project in turn.
+
+**Temporary canvas buffers.** A second experiment explicitly released discarded readbacks as it packed paint and masks. With the full preview configuration, median sampled memory during the third indexed Restore reached 1,691 MiB at a 2048 MiB limit. All four temporary-profile runs at 1536 MiB recorded kernel kills. Both disk-backed runs passed. A separate indexed run reached a kernel kill during Redo at 2048 MiB. The development build leaves temporary strips to the browser’s garbage collector.
+
+### Matched whole-container checks
+
+The comparison used Linux ARM64 Chromium, Playwright 1.62.0, two CPUs, 256 MiB of shared memory, no swap and no external network. Each run had a fresh container. We ran one at a time. Both builds used identical copies of the measurement scripts from `2e9d4291` and the same locked dependencies. To repeat the comparison, put each production `dist` in a separate directory alongside those scripts and `package.json`, with shared dependencies in the parent directory. Run `npm run test:chooser -- --full --memory` from each directory, then add `--existing`. Running from the checkout also loads the project’s Vite configuration and can change the test server’s memory use.
+
+Each row covers three temporary profiles at 2048 MiB. The columns show median sampled peak anonymous memory across the container in MiB during the third list opening, Restore and Save. The last column counts runs where the cumulative kernel peak, including caches and setup, reached the cap at any point.
+
+| Database | Build | List | Restore | Save | At cap |
+|---|---|---:|---:|---:|---:|
+| Indexed | Main | 726 | 1,174 | 1,262 | 2/3 |
+| Indexed | Development | 903 | 1,199 | 1,396 | 3/3 |
+| Existing | Main | 1,019 | 1,260 | 1,017 | 1/3 |
+| Existing | Development | 1,039 | 1,287 | 991 | 2/3 |
+
+All 36 files matched with zero kernel kills. The development build reached the limit more often, and both median third Restore peaks were higher. These small samples demonstrate no overall peak reduction. The [follow-up comparison](#peak-memory-during-the-third-restore) isolates the period from the second download through the next Restore.
+
+At 1536 MiB we tested the development build with both databases in three configurations each. All 18 files matched, and every run reached the limit. The sampled temporary and disk-backed profiles passed. Without instrumentation, the indexed run passed but the older database recorded **one kernel kill**. That run failed the memory check. The counter alone cannot identify which process the kernel stopped. On main, the corresponding uninstrumented older-database run and a sampled indexed run both passed. Two control runs cannot establish the failure rate.
+
+Three separate 2048 MiB history runs on `00049d735273` verified all 15 downloads after Restore, Undo and Redo with no kills. They covered both databases and a second older-database case with repeated clicks and late transparency. At 1536 MiB, four JPEG switching runs and two simultaneous checkpoint runs passed in the filter worker and fallback modes. The separate 4000 × 3990 WebKit PSD check passed at 2560 MiB.
+
+Installed Chrome 159 also preserved the shipped RC2 project through an interrupted upgrade, offline restart, Restore and manual reload. Chromium and WebKit passed the desktop recovery and history checks. An earlier experimental build timed out once waiting for the shared project to appear. Three repeats per engine passed, and the cause remains unconfirmed.
 
 ## Save memory on 25 December 2026
 
@@ -289,7 +738,7 @@ Each JPEG mode ran three times with phase measurements and three times without t
 
 ### Memory during recovery
 
-The native image reader now uses short-lived Blob URLs for large layer and mask PNGs. To compare the builds, we ran the same instrumented script against the previous production bundle (`b1260724`, worker `3b8951a0b484`) and the new one. Each column covers three worker and three fallback attempts. The table gives the median of each phase’s sampled peak anonymous memory in MiB, with the range in parentheses.
+In this earlier test, the native image reader used short-lived Blob URLs for large layer and mask PNGs. To compare the builds, we ran the same instrumented script against the previous production bundle (`b1260724`, worker `3b8951a0b484`) and the new one. Each column covers three worker and three fallback attempts. The table gives the median of each phase’s sampled peak anonymous memory in MiB, with the range in parentheses.
 
 | Phase | Previous build | New build |
 | --- | ---: | ---: |

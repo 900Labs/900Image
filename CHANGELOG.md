@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
 
 ### Fixed
+- Prepare eligible large project downloads in a short-lived worker. Prevent another Save, Undo or Redo from starting during encoding and keep later edits marked as unsaved.
+- Rebuild the first large mask before reading the current project during Undo and Redo. Stop the switch if the browser reports a lost canvas context.
+- Speed up Undo for large masked projects and store exact repeating color patterns once per strip. Keep the saved pixels and file format unchanged.
+- Release temporary images sooner when loading or restoring large projects with plain RGBA layers and masks. Keep the existing loader for PNGs with embedded color profiles.
+- Reuse temporary buffers when decoding large project images and assembling project downloads. Preserve the existing file format and browser fallbacks.
+- Avoid scanning every recovery copy several times when you click **Recover projects** repeatedly. The next scan still picks up changes from other tabs.
+- Use less Undo memory when switching between large projects, including solid fills and gradients where a color channel varies over a narrow range. Preserve partially transparent pixels and the same Undo limits.
 - Reduce the memory Undo holds while saving large masked projects. Preserve the exact mask pixels, including partial transparency, and keep the same Undo limits.
 - List large recovery copies using their date, dimensions and layer count in new browser profiles. Read older copies one at a time without migrating stored projects.
 - Build large project downloads in smaller pieces to reduce memory use. The project format and 80 MiB limit stay the same.

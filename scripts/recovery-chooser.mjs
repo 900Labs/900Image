@@ -3,19 +3,53 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
-import { memoryTelemetry, reportSaveProfile } from './memory-telemetry.mjs';
+import { paintReader, switchProbe } from './recovery-switch-profile.mjs';
+import { memoryTelemetry, reportSaveProfile, reportSaveRetention } from './memory-telemetry.mjs';
 
 const args = new Set(process.argv.slice(2));
-for (const flag of args) {
-  assert(['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent', '--history', '--profile-save'].includes(flag), 'Unexpected flag ' + flag);
-}
+const flags = ['--full', '--existing', '--memory', '--check-reads', '--chrome', '--persistent',
+  '--history', '--profile-save', '--profile-switch', '--expect-bitmaps', '--paint', '--heap', '--direct', '--repeat',
+  '--late-alpha', '--binary-mask', '--vary-rgb', '--wide-rgb', '--noise-rgb', '--retry-redo', '--save-retention',
+  '--expect-save-worker', '--hold-save'];
+for (const flag of args) assert(flags.includes(flag), 'Unexpected flag ' + flag);
 const existing = args.has('--existing');
 const history = args.has('--history');
 // A 2048-square mask reaches the 16 MiB history threshold.
-const size = args.has('--full') ? 4000 : history ? 2048 : 768;
+// The extra noise in all three channels can exceed 80 MiB at 4000 square.
+const noiseRgb = args.has('--noise-rgb');
+const expectSaveWorker = args.has('--expect-save-worker');
+// Exercise the large-save threshold in CI without the 16 MP stress fixture.
+const size = args.has('--full') ? (noiseRgb ? 3600 : 4000) : expectSaveWorker ? 3000 : history ? 2048 : 768;
 const sampled = args.has('--memory');
 const profileSave = args.has('--profile-save');
-const trace = sampled || args.has('--check-reads');
+const profileSwitch = args.has('--profile-switch');
+const expectBitmaps = args.has('--expect-bitmaps');
+const paint = args.has('--paint');
+const heap = args.has('--heap');
+const lateAlpha = args.has('--late-alpha');
+const binaryMask = args.has('--binary-mask');
+const varyRgb = args.has('--vary-rgb');
+const wideRgb = args.has('--wide-rgb');
+const direct = args.has('--direct');
+const repeat = args.has('--repeat');
+const retryRedo = args.has('--retry-redo');
+const saveRetention = args.has('--save-retention');
+const holdSave = args.has('--hold-save');
+assert(!expectSaveWorker || (history && !profileSave && !binaryMask), 'Use --expect-save-worker with --history and without --profile-save or --binary-mask');
+assert(!holdSave || (expectSaveWorker && !sampled && !heap && !profileSwitch),
+  'Use --hold-save with --expect-save-worker and no memory or profiling flags');
+assert(!saveRetention || (sampled && history && paint && !heap && !profileSave && !profileSwitch && !retryRedo),
+  'Use --save-retention with --memory --history --paint and without --heap, profiles or --retry-redo');
+assert(!retryRedo || (history && !binaryMask && !sampled && !heap && !profileSwitch && !profileSave),
+  'Use --retry-redo with ordinary --history and no profiles');
+assert(!heap || !(sampled || profileSave || profileSwitch), 'Forced collection must run separately from memory and timing measurements');
+assert(!expectBitmaps || profileSwitch, 'Use --expect-bitmaps with --profile-switch');
+assert(!profileSwitch || !sampled, 'Run the switch profile separately from container memory measurements');
+assert(!(direct && repeat), 'Use either --direct or --repeat');
+assert(!repeat || existing, 'Use --repeat with --existing');
+assert(!binaryMask || (history && !args.has('--full')), 'Use --binary-mask with --history and without --full');
+assert([varyRgb, wideRgb, noiseRgb].filter(Boolean).length <= 1, 'Choose one RGB fixture');
+const trace = sampled || args.has('--check-reads') || direct || repeat;
 const mode = existing ? 'existing' : 'indexed';
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const memory = memoryTelemetry(mode, sampled);
@@ -37,17 +71,16 @@ async function projectHash(path) {
 // Build each fixture in its own tab. The editor sees a normal Load and a
 // periodic save. No test code inserts a project or an index entry into storage.
 async function generate(page, number) {
-  const download = page.waitForEvent('download');
-  const chars = await page.evaluate(({ size, number }) => {
+  const [download, chars] = await Promise.all([page.waitForEvent('download'), page.evaluate(({ size, number, lateAlpha, binaryMask, varyRgb, wideRgb, noiseRgb }) => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext('2d');
     const pixels = ctx.createImageData(size, size);
     let seed = 41 + number;
-    // Keep the 4000-square benchmark identical across builds. Exercise both
-    // common mask colors and partial coverage in the smaller history check.
-    const graded = size === 2048;
-    const maskRgb = graded && number === 2 ? 0 : 255;
+    // Keep the 4000-square benchmark identical across builds and use both
+    // common mask colors for the 2048-square history checks.
+    const graded = size === 2048 && !binaryMask;
+    const maskRgb = size === 2048 && number === 2 ? 0 : 255;
     function png(mask) {
       for (let i = 0; i < pixels.data.length; i += 4) {
         seed ^= seed << 13;
@@ -55,9 +88,28 @@ async function generate(page, number) {
         seed ^= seed << 5;
         pixels.data[i] = mask ? maskRgb : seed & 255;
         pixels.data[i + 1] = mask ? maskRgb : (seed >>> 8) & 255;
-        pixels.data[i + 2] = mask ? maskRgb : number * 53;
+        // The original benchmark has constant blue. Vary it across columns
+        // to cover 32 blue values while staying below the project limit.
+        pixels.data[i + 2] = mask ? maskRgb : number * 53 + (varyRgb ? (i >> 2) & 31 : 0);
         pixels.data[i + 3] = mask && graded ? seed & 255 : mask && seed < 0 ? 0 : 255;
+        // Unlike the ramp, the third channel here has no short repeated pattern.
+        if (noiseRgb && !mask) pixels.data[i + 2] = (seed >>> 16) & 255;
+        if (wideRgb && !mask) {
+          // A repeating ramp compresses well, while every row covers 0–255
+          // in blue and has both endpoints in the other two channels.
+          const blue = (i >> 2) & 255;
+          pixels.data[i + 2] = blue;
+          if (blue === 0 || blue === 255) {
+            pixels.data[i] = blue;
+            pixels.data[i + 1] = blue;
+          }
+        }
       }
+      // Exercise a mostly opaque photo that needs alpha only in its last strip.
+      if (!mask && lateAlpha) pixels.data.set([200, 67, 37, 128], pixels.data.length - 4);
+      // The first two binary masks use only alpha 0/255. The third must also
+      // preserve the sole graded pixel after the last history strip is read.
+      if (mask && binaryMask && number === 3) pixels.data[pixels.data.length - 1] = 128;
       ctx.putImageData(pixels, 0, 0);
       return canvas.toDataURL();
     }
@@ -76,9 +128,9 @@ async function generate(page, number) {
     link.href = URL.createObjectURL(file);
     link.click();
     return layer.dataUrl.length + layer.maskDataUrl.length;
-  }, { size, number });
+  }, { size, number, lateAlpha, binaryMask, varyRgb, wideRgb, noiseRgb })]);
   assert(chars >= 1024 * 1024);
-  return { path: await (await download).path(), chars };
+  return { path: await download.path(), chars };
 }
 
 async function waitForSave(page, count) {
@@ -128,13 +180,86 @@ async function checkReads(page, phase, expected) {
   assert.deepEqual(reads.sort(), [...expected].sort(), phase);
 }
 
+// Chromium reports ArrayBuffers and external strings separately from the JS
+// heap. This diagnostic intentionally changes collection timing in the reader.
+async function inspectReader(session, phase) {
+  if (!session) return;
+  const before = await session.send('Runtime.getHeapUsage');
+  await session.send('HeapProfiler.collectGarbage');
+  const after = await session.send('Runtime.getHeapUsage');
+  for (const { usedSize, backingStorageSize } of [before, after]) {
+    assert(Number.isFinite(usedSize) && Number.isFinite(backingStorageSize), 'Missing Chromium heap counters');
+  }
+  console.log(mode, phase, 'heap_before=' + before.usedSize, 'heap_after=' + after.usedSize,
+    'backing_before=' + before.backingStorageSize, 'backing_after=' + after.backingStorageSize);
+}
+
+// Instrument only the save worker and keep no references to transferred payloads.
+// The Vite production build names it project-save.worker-<hash>.js.
+function observeSaveWorker() {
+  const NativeWorker = window.Worker;
+  const records = [];
+  window.Worker = class extends NativeWorker {
+    constructor(url, options) {
+      super(url, options);
+      if (!/\/project-save\.worker-[^/]+\.js$/.test(new URL(url, location.href).pathname)) return;
+      const record = { posts: [], blobs: 0, terminated: 0 };
+      records.push(record);
+      this.addEventListener('message', event => {
+        if (window.holdSaveReply) {
+          window.holdSaveReply = false;
+          event.stopImmediatePropagation();
+          window.resumeSave = () => {
+            delete window.resumeSave;
+            this.dispatchEvent(new MessageEvent('message', { data: event.data }));
+          };
+          return;
+        }
+        if (event.data instanceof Blob && event.data.type === 'application/json') record.blobs++;
+      });
+      const postMessage = this.postMessage;
+      this.postMessage = function (message, transferOrOptions) {
+        const transfers = Array.isArray(transferOrOptions) ? transferOrOptions : transferOrOptions?.transfer ?? [];
+        const bitmapCount = transfers.filter(item => item instanceof ImageBitmap).length;
+        const transferCount = transfers.length;
+        const result = postMessage.apply(this, arguments);
+        record.posts.push({ bitmapCount, transferCount });
+        return result;
+      };
+      const terminate = this.terminate;
+      this.terminate = function () {
+        const result = terminate.apply(this, arguments);
+        record.terminated++;
+        return result;
+      };
+    }
+  };
+  window.takeSaveWorkerRecords = () => records.splice(0);
+}
+
 const expectedEvents = ['png-1-start', 'png-1-end', 'png-2-start', 'png-2-end', 'download-start'];
 
-// The fixtures have one layer and one mask, serialized in that order. Wrap
-// only their encodes and the handoff of the project Blob in the reader tab.
+// The legacy path encodes paint then mask on the page. A worker encodes both
+// PNGs and assembles the JSON in one interval, bounded by the two messages.
 function observeSave({ size, marker }) {
   const toDataURL = HTMLCanvasElement.prototype.toDataURL;
   const createObjectURL = URL.createObjectURL;
+  const NativeWorker = window.Worker;
+  window.Worker = class extends NativeWorker {
+    constructor(url, options) {
+      super(url, options);
+      if (!/\/project-save\.worker-[^/]+\.js$/.test(new URL(url, location.href).pathname)) return;
+      console.debug(marker, 'worker-start');
+      const post = this.postMessage;
+      this.postMessage = function () {
+        console.debug(marker, 'bitmaps-ready');
+        return post.apply(this, arguments);
+      };
+      this.addEventListener('message', event => {
+        if (event.data instanceof Blob) console.debug(marker, 'worker-result');
+      });
+    }
+  };
   let encodes = 0;
   HTMLCanvasElement.prototype.toDataURL = function (...args) {
     if (args[0] !== 'image/png' || this.width !== size || this.height !== size) return toDataURL.apply(this, args);
@@ -148,6 +273,7 @@ function observeSave({ size, marker }) {
     return createObjectURL.apply(this, args);
   };
   window.stopChooserSaveProfile = () => {
+    window.Worker = NativeWorker;
     HTMLCanvasElement.prototype.toDataURL = toDataURL;
     URL.createObjectURL = createObjectURL;
     delete window.stopChooserSaveProfile;
@@ -172,13 +298,24 @@ async function profileProbe(reader, label) {
     async intervals(started, completed) {
       const { exceptionDetails } = await session.send('Runtime.evaluate', { expression: 'window.stopChooserSaveProfile()' });
       assert(!exceptionDetails, 'Save profile could not restore the browser APIs');
-      assert(events.length === expectedEvents.length && events.every(({ name }, index) => name === expectedEvents[index]),
-        'Expected one layer encode, one mask encode and one project download in order');
+      const worker = events[0]?.name === 'worker-start';
+      assert.deepEqual(events.map(event => event.name), worker
+        ? ['worker-start', 'bitmaps-ready', 'worker-result', 'download-start'] : expectedEvents);
       // The Node completion read has millisecond resolution. Keep samples
       // outside its uncertain final millisecond, including the stop() read.
       const times = [started, ...events.map(({ timestamp }) => timestamp), completed + 1];
       assert(times.every((time, index) => Number.isFinite(time) && (index === 0 || time >= times[index - 1])),
         'Save profile timestamps must be ordered in the same clock');
+      if (worker) {
+        const [, start, ready, result, download] = times;
+        assert(ready < result, 'Worker must spend time encoding the project');
+        return [
+          ['bitmap-capture', start, ready],
+          ['worker-png-json', ready, result],
+          ['blob-handoff', result, download],
+          ['handoff-to-completion', download, Math.max(download, completed)],
+        ];
+      }
       const [, layerStart, layerEnd, maskStart, maskEnd, downloadStart] = times;
       assert(layerStart < layerEnd && maskStart < maskEnd, 'Save profile must observe elapsed PNG encoding time');
       return [
@@ -193,7 +330,87 @@ async function profileProbe(reader, label) {
   };
 }
 
-async function verifySave(reader, project, label) {
+// A failed mask allocation must stop Redo before it reads the live pixels.
+// A failed paint upload must also release the mask that was already rebuilt.
+async function verifyRedoRetry(reader, project) {
+  const alerts = reader.getByRole('alert').filter({ hasText: 'Could not restore this step.' });
+  for (const stage of ['mask', 'paint', 'context loss']) {
+    await reader.evaluate(({ size, stage }) => {
+      const canvas = HTMLCanvasElement.prototype;
+      const context = CanvasRenderingContext2D.prototype;
+      const { getContext } = canvas;
+      const { getImageData, putImageData } = context;
+      let mask, paint, rejected = false, reads = 0, maskRows = 0;
+      canvas.getContext = function (type, options) {
+        if (type === '2d' && this.width === size && this.height === size) {
+          if (options?.colorSpace && !options.willReadFrequently) {
+            mask = this;
+            if (stage === 'mask') {
+              rejected = true;
+              return null;
+            }
+          } else paint = this;
+        }
+        return getContext.apply(this, arguments);
+      };
+      context.getImageData = function (...args) {
+        if (this.canvas.width === size && this.canvas.height === size) reads++;
+        return getImageData.apply(this, args);
+      };
+      context.putImageData = function (...args) {
+        if (this.canvas === paint && stage === 'paint') {
+          rejected = true;
+          throw new Error('Rejected history paint upload');
+        }
+        const result = putImageData.apply(this, args);
+        if (this.canvas === mask) maskRows += args[6] ?? args[0].height;
+        if (this.canvas === mask && stage === 'context loss' && maskRows === size) {
+          this.isContextLost = () => { rejected = true; return true; };
+        }
+        return result;
+      };
+      window.finishHistoryFailure = () => {
+        canvas.getContext = getContext;
+        context.getImageData = getImageData;
+        context.putImageData = putImageData;
+        delete window.finishHistoryFailure;
+        const released = target => target?.width === 0 && target.height === 0;
+        return { rejected, reads, maskRows, maskReleased: released(mask),
+          paintAllocated: !!paint, paintReleased: released(paint) };
+      };
+    }, { size, stage });
+    const previousAlerts = await alerts.count();
+    await button(reader, 'Redo').click();
+    const result = await reader.evaluate(() => window.finishHistoryFailure());
+    assert(result.rejected && result.maskReleased, 'Redo must release its staged mask');
+    if (stage === 'mask') {
+      assert(!result.paintAllocated && result.reads === 0, 'Mask failure must precede pixel reads and paint allocation');
+    } else {
+      assert(result.maskRows === size && result.reads > 0 && result.paintReleased,
+        'Failed staging must release both canvases after mask reconstruction and outgoing reads');
+    }
+    await alerts.nth(previousAlerts).waitFor({ timeout: 5000 });
+    assert(await button(reader, 'Undo').isEnabled());
+    assert(await button(reader, 'Redo').isEnabled());
+    await verifySave(reader, project, 'failed-Redo-' + stage);
+    console.log(mode, 'failed Redo kept both controls and the previous download intact', { stage });
+  }
+}
+
+async function checkPendingSave(reader) {
+  await reader.evaluate(() => { window.holdSaveReply = true; });
+  await button(reader, 'Save').click();
+  await reader.waitForFunction(() => !!window.resumeSave, null, { polling: 50 });
+  for (const name of ['Save', 'Undo', 'Redo']) assert(await button(reader, name).isDisabled(), name);
+  for (const key of ['Control+y', 'Control+z', 'Control+s']) {
+    await reader.keyboard.press(key);
+    assert(await reader.getByText('Texture 2', { exact: true }).isVisible(), 'A pending Save must keep the Undo document');
+  }
+  await reader.evaluate(() => window.resumeSave());
+  console.log(mode, 'held Save blocked concurrent Save, Undo and Redo');
+}
+
+async function verifySave(reader, project, label, afterVerification) {
   const probe = profileSave ? await profileProbe(reader, label) : undefined;
   if (probe) memory.startProfile();
   // Keep the ordinary save/download-event boundary for matched runs.
@@ -201,7 +418,8 @@ async function verifySave(reader, project, label) {
   try {
     const started = probe && Date.now();
     const start = performance.now();
-    const [download] = await Promise.all([reader.waitForEvent('download'), button(reader, 'Save').click()]);
+    const [download] = await Promise.all([reader.waitForEvent('download'),
+      holdSave && label === 'Undo' ? checkPendingSave(reader) : button(reader, 'Save').click()]);
     const elapsed = Math.round(performance.now() - start);
     let path;
     if (probe) {
@@ -217,6 +435,13 @@ async function verifySave(reader, project, label) {
     if (sampled) console.log(mode, 'save-' + label, 'download_event_ms=' + elapsed);
     assert.equal(await projectHash(path ?? await download.path()), project.hash, 'Project and mask must match after ' + label);
     await download.delete();
+    if (afterVerification) await afterVerification();
+    if (expectSaveWorker) {
+      const records = await reader.evaluate(() => window.takeSaveWorkerRecords());
+      assert.deepEqual(records, [{ posts: [{ bitmapCount: 2, transferCount: 2 }], blobs: 1, terminated: 1 }],
+        'Each Save must transfer two ImageBitmaps to a save worker, receive a JSON Blob and terminate it');
+      console.log(mode, 'save-worker', label, 'two ImageBitmaps transferred, JSON Blob returned, worker terminated');
+    }
   } finally {
     if (probe) {
       memory.finishProfile();
@@ -274,35 +499,75 @@ async function run(context, url) {
 
   const reader = await context.newPage();
   if (trace) await reader.addInitScript(observeReads);
+  if (expectSaveWorker) await reader.addInitScript(observeSaveWorker);
+  const session = heap || saveRetention ? await context.newCDPSession(reader) : undefined;
+  let switchProfile;
   const dialog = reader.getByRole('dialog', { name: 'Recover Previous Session?' });
   const picker = dialog.locator('#autosave-entry');
   for (const [index, project] of projects.entries()) {
     const label = 'chooser-' + (index + 1);
     memory.phase(label);
     if (index === 0) await reader.goto(url);
-    else await button(reader, 'Recover projects').click();
+    else if (direct || repeat) {
+      // Dispatch all immediate clicks in the same browser task.
+      await button(reader, 'Recover projects').evaluate((button, count) => {
+        for (let i = 0; i < count; i++) button.click();
+      }, repeat ? 5 : 1);
+    } else await button(reader, 'Recover projects').click();
     await picker.waitFor();
     assert.equal(await picker.locator('option').count(), 3);
     await picker.selectOption({ index });
     await checkReads(reader, label, existing ? projects.map(p => p.chars) : []);
+    await inspectReader(heap ? session : undefined, label);
+    if (switchProfile) {
+      await switchProfile.snapshot('third-list-ready');
+      await switchProfile.watchRestore();
+    }
 
     memory.phase('restore-' + (index + 1));
     await button(dialog, 'Restore').click();
     await dialog.waitFor({ state: 'hidden' });
     await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();
     await checkReads(reader, 'restore-' + (index + 1), [project.chars]);
+    if (paint) await paintReader(reader, 'restore-' + (index + 1), mode, size);
+    await inspectReader(heap ? session : undefined, 'restore-' + (index + 1));
+    if (switchProfile) {
+      await switchProfile.snapshot('third-restore-ready');
+      await switchProfile.reportRestore(expectBitmaps);
+      switchProfile = undefined;
+    }
 
     await verifySave(reader, project, index + 1);
+    await inspectReader(heap ? session : undefined, 'download-' + (index + 1));
+    if (profileSwitch && index === 1) {
+      switchProfile = await switchProbe(reader, mode, size);
+      await switchProfile.snapshot('second-save-verified');
+    }
   }
   if (history) {
-    for (const [action, project] of [['Undo', projects[1]], ['Redo', projects[2]]]) {
-      memory.phase(action);
+    const steps = [['Undo', projects[1]]];
+    if (binaryMask) steps.push(['Undo', projects[0]], ['Redo', projects[1]]);
+    steps.push(['Redo', projects[2]]);
+    for (const [index, [action, project]] of steps.entries()) {
+      const label = binaryMask ? action + '-' + (index + 1) : action;
+      if (retryRedo && action === 'Redo') await verifyRedoRetry(reader, projects[1]);
+      memory.phase(label);
       await button(reader, action).click();
       await reader.getByText('Texture ' + project.number, { exact: true }).waitFor();
-      await verifySave(reader, project, action);
+      if (paint) await paintReader(reader, label, mode, size);
+      // Read without collecting garbage; CDP and cgroup counters overlap.
+      const boundary = async () => ({ anonymousBytes: memory.anonymousBytes(),
+        backingStorageSize: (await session.send('Runtime.getHeapUsage')).backingStorageSize });
+      const beforeSave = saveRetention && index === 0 ? await boundary() : undefined;
+      let afterSave;
+      await verifySave(reader, project, label, beforeSave ? async () => { afterSave = await boundary(); } : undefined);
+      if (beforeSave) reportSaveRetention(mode, beforeSave, afterSave);
+      await inspectReader(heap ? session : undefined, label);
     }
-    console.log(mode, size, 'masked Undo and Redo matched both projects');
+    console.log(mode, size, binaryMask ? 'binary and last-pixel masks matched across Undo and Redo' :
+      'masked Undo and Redo matched both projects');
   }
+  await session?.detach();
   assert.deepEqual(errors, []);
   console.log(mode, size, 'three distinct masked projects recovered');
 }
