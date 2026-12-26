@@ -81,11 +81,49 @@ For phase measurements, add `--memory` to the chooser test or a single-mode JPEG
 
 For small PSD fixtures, the advanced cases start in a fresh browser profile. Use `--single-session` to repeat the original continuous sequence. Both modes check that the Export button is ready before the 20-second download wait begins. On failure, record the browser, fixture, stage, click, download and dialog status. Keep the first failure even if a repeat passes.
 
+## Mask reconstruction after Save
+
+**26 December 2026.** The updated build (worker `69337f175599`) stages one large mask before reading the current document or allocating new paint. This changes when the editor needs memory. A 4000 × 4000 RGBA mask still requires 64,000,000 bytes, and now overlaps the outgoing reads. Any additional masks wait until their layers are restored. The manual Save writer and the 80 MiB project limit are unchanged.
+
+**Recovery from a failed Redo.** Run the `--retry-redo` check above with `--noise-rgb` and again with `--wide-rgb`. On each 2048 × 2048 project we refused the first mask allocation, interrupted a paint upload on the next attempt, then simulated a mask context reporting loss after upload. The first failure made no outgoing pixel reads and allocated no new paint. The other failures released both temporary canvases. We verified a new alert, both history controls and a matching download each time. The fourth Redo succeeded without reloading. All eight downloads per session matched. The test injects the reported loss and does not reproduce an actual GPU failure.
+
+**Temporary pixels.** A separate desktop Chromium probe tracked fresh buffers returned by `getImageData` during project Undo and Redo. We used the 4000 × 4000 fixture with constant blue and late transparency, one direct click, the older database and a viewport draw at every step. We counted a transfer only after the input buffer detached. The comparison build was `ec7b3a1e` (worker `0654eb112c37`).
+
+| Fresh input buffers detached | Earlier Undo | Updated Undo | Earlier Redo | Updated Redo |
+| --- | ---: | ---: | ---: | ---: |
+| Opaque paint | 0 | 124 | 0 | 124 |
+| Mask | 125 | 125 | 0 | 125 |
+| Total input bytes | 64,000,000 | 127,488,000 | 0 | 127,488,000 |
+
+Each updated action retained 2,000,000 bytes of packed mask data from those transfers. The editor kept the final 512,000-byte paint strip in RGBA, including its partially transparent pixel. The new history entry also owns separate compact paint. The counts measure which buffers the editor relinquishes. The browser may keep their memory allocated. We also ran with transfer missing and with every attempt rejected. All 20 downloads across the four sessions matched.
+
+**Process termination remains open.** We repeated the 4000 × 4000 workload in fresh, offline Chromium containers with 1536 MiB, two CPUs and no swap. Each session restored three masked projects and saved after each Restore, Undo and Redo. The table records the first two sessions of each kind. A passing run required five matching downloads and zero kernel kills.
+
+| Recovery action | First run | Second run |
+| --- | --- | --- |
+| One immediate click, sampled | Passed | Passed |
+| Five immediate clicks, sampled | Killed during Redo at a sampled 1489 MiB | Passed |
+| One immediate click, sampling off | Killed during the final Save after Redo | Passed |
+
+Both failed runs had already verified four downloads. Three of the four passing sessions reached the total container limit. The earlier build also lost the first sampled burst during Undo. Those results do not establish a lower crash rate. The editor can handle reported canvas failures only while the browser process is running.
+
+**Full-range RGB.** Three sessions per build used `--wide-rgb` and `--direct` at 2048 MiB with the same older database and late transparency. All 30 downloads matched. The medians below are sampled anonymous memory for the whole container, in MiB. The browser, renderer and test runner all contribute.
+
+| Phase | Earlier build | Updated build |
+| --- | ---: | ---: |
+| Save after Undo | 1218 | 1321 |
+| Verify that download | 1212 | 1260 |
+| Redo | 1489 | 1537 |
+| Save after Redo | 965 | 1188 |
+| Highest sample per session from Save after Undo through Redo | 1489 | 1537 |
+
+The individual interval peaks were 1489, 1209 and 1492 MiB before and 1432, 1537 and 1549 MiB after. The higher median means this build has **not** demonstrated lower overall memory use for those projects. Keep the low-memory issue open.
+
 ## Redo memory and Undo speed
 
 **26 December 2026.** A rejected mask allocation during Redo previously replaced the editor with a reload screen. The editor now keeps the open project and both history stacks available when it cannot read the current pixels or prepare replacement canvases. It reports the failure in the selected language. If the operating system terminates the browser process, the editor cannot run that handler.
 
-For the retry check, run the `--retry-redo` command above. It fails one mask allocation after the first Undo. Chromium must show an alert, leave both history controls enabled and download an exact copy of the unchanged project. A second Redo must work without reloading. We verified all six downloads on both the full-range and noise fixtures at 2048 × 2048. The earlier build reached the reload screen after four downloads in the same full-range experiment.
+The earlier `--retry-redo` check failed one mask allocation after the first Undo. Chromium must show an alert, leave both history controls enabled and download an exact copy of the unchanged project. A second Redo must work without reloading. We verified all six downloads on both the full-range and noise fixtures at 2048 × 2048. The earlier build reached the reload screen after four downloads in the same full-range experiment.
 
 The earlier draft is `43d08c3b` (worker `cb69aece44ca`). Worker `ba37ed6bd65f` includes the memory and speed changes. Worker `0654eb112c37` also handles recoverable errors. Each ordinary run restores three projects from an older database and compares a fresh download after each Restore, Undo and Redo. Only the save timestamp may differ.
 

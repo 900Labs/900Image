@@ -249,26 +249,71 @@ async function profileProbe(reader, label) {
   };
 }
 
-// Fail the first restored mask allocation once. The project that Undo
-// restored must remain editable and downloadable without reloading the page.
+// A failed mask allocation must stop Redo before it reads the live pixels.
+// A failed paint upload must also release the mask that was already rebuilt.
 async function verifyRedoRetry(reader, project) {
-  await reader.evaluate(size => {
-    const proto = HTMLCanvasElement.prototype;
-    const getContext = proto.getContext;
-    proto.getContext = function (type, options) {
-      if (type === '2d' && this.width === size && this.height === size && options?.colorSpace && !options.willReadFrequently) {
-        proto.getContext = getContext;
-        return null;
-      }
-      return getContext.apply(this, arguments);
-    };
-  }, size);
-  await button(reader, 'Redo').click();
-  await reader.getByRole('alert').filter({ hasText: 'Could not restore this step.' }).waitFor({ timeout: 5000 });
-  assert(await button(reader, 'Undo').isEnabled());
-  assert(await button(reader, 'Redo').isEnabled());
-  await verifySave(reader, project, 'failed-Redo');
-  console.log(mode, 'failed Redo kept both controls and the previous download intact');
+  const alerts = reader.getByRole('alert').filter({ hasText: 'Could not restore this step.' });
+  for (const stage of ['mask', 'paint', 'context loss']) {
+    await reader.evaluate(({ size, stage }) => {
+      const canvas = HTMLCanvasElement.prototype;
+      const context = CanvasRenderingContext2D.prototype;
+      const { getContext } = canvas;
+      const { getImageData, putImageData } = context;
+      let mask, paint, rejected = false, reads = 0, maskRows = 0;
+      canvas.getContext = function (type, options) {
+        if (type === '2d' && this.width === size && this.height === size) {
+          if (options?.colorSpace && !options.willReadFrequently) {
+            mask = this;
+            if (stage === 'mask') {
+              rejected = true;
+              return null;
+            }
+          } else paint = this;
+        }
+        return getContext.apply(this, arguments);
+      };
+      context.getImageData = function (...args) {
+        if (this.canvas.width === size && this.canvas.height === size) reads++;
+        return getImageData.apply(this, args);
+      };
+      context.putImageData = function (...args) {
+        if (this.canvas === paint && stage === 'paint') {
+          rejected = true;
+          throw new Error('Rejected history paint upload');
+        }
+        const result = putImageData.apply(this, args);
+        if (this.canvas === mask) maskRows += args[6] ?? args[0].height;
+        if (this.canvas === mask && stage === 'context loss' && maskRows === size) {
+          this.isContextLost = () => { rejected = true; return true; };
+        }
+        return result;
+      };
+      window.finishHistoryFailure = () => {
+        canvas.getContext = getContext;
+        context.getImageData = getImageData;
+        context.putImageData = putImageData;
+        delete window.finishHistoryFailure;
+        const released = target => target?.width === 0 && target.height === 0;
+        return { rejected, reads, maskRows, maskReleased: released(mask),
+          paintAllocated: !!paint, paintReleased: released(paint) };
+      };
+    }, { size, stage });
+    const previousAlerts = await alerts.count();
+    await button(reader, 'Redo').click();
+    const result = await reader.evaluate(() => window.finishHistoryFailure());
+    assert(result.rejected && result.maskReleased, 'Redo must release its staged mask');
+    if (stage === 'mask') {
+      assert(!result.paintAllocated && result.reads === 0, 'Mask failure must precede pixel reads and paint allocation');
+    } else {
+      assert(result.maskRows === size && result.reads > 0 && result.paintReleased,
+        'Failed staging must release both canvases after mask reconstruction and outgoing reads');
+    }
+    await alerts.nth(previousAlerts).waitFor({ timeout: 5000 });
+    assert(await button(reader, 'Undo').isEnabled());
+    assert(await button(reader, 'Redo').isEnabled());
+    await verifySave(reader, project, 'failed-Redo-' + stage);
+    console.log(mode, 'failed Redo kept both controls and the previous download intact', { stage });
+  }
 }
 
 async function verifySave(reader, project, label) {

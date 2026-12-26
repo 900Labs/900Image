@@ -201,11 +201,12 @@ function captureHistoryPaint(
   width: number,
   height: number,
   candidates: readonly HistoryPaint[],
+  releaseReadbacks: boolean,
 ): HistoryPaint {
   const stripRows = historyStripRows(width);
   const first = ctx.getImageData(0, 0, width, Math.min(stripRows, height));
   const { match, prefix } = findHistoryPlane(ctx, width, height, candidates, first);
-  return match ?? compactHistoryPaint(ctx, width, height, stripRows, first, prefix)
+  return match ?? compactHistoryPaint(ctx, width, height, stripRows, first, releaseReadbacks, prefix)
     ?? (first.height === height ? first : ctx.getImageData(0, 0, width, height));
 }
 
@@ -215,6 +216,7 @@ function compactHistoryPaint(
   height: number,
   stripRows: number,
   first: ImageData,
+  releaseReadbacks: boolean,
   prefix?: HistoryPlanePrefix<HistoryPaint>,
 ): StrippedHistoryPaint | undefined {
   const { colorSpace } = first;
@@ -243,6 +245,11 @@ function compactHistoryPaint(
     // alpha change retain only that strip's RGBA, including RGB at alpha zero.
     if (!rgb && y === 0) return undefined;
     strips.push(rgb ?? data);
+    // Opaque strips own compact copies. Only their fresh readbacks can be
+    // freed here. Compared prefixes and RGBA retained by the snapshot stay live.
+    if (releaseReadbacks && rgb && data.byteOffset === 0 && data.byteLength === data.buffer.byteLength) {
+      releasePaintBuffer(data.buffer);
+    }
   }
   return { width, height, colorSpace, strips };
 }
@@ -463,8 +470,8 @@ function compactPaintStrip(data: Uint8ClampedArray): Uint8Array | ChannelPaintSt
   return rgb;
 }
 
-// Only Undo of a project switch uses these fresh, validated mask readbacks.
-// Never detach a subview, a shared buffer or a plane borrowed from history.
+// Only history navigation across project switches shrinks these freshly read
+// masks in place. A subview, shared buffer or history plane stays untouched.
 function maskStripBuffer(data: Uint8ClampedArray, length: number, reuse: boolean): Uint8Array {
   const { buffer } = data;
   if (reuse && buffer instanceof ArrayBuffer && data.byteOffset === 0 && data.byteLength === buffer.byteLength &&
@@ -641,6 +648,19 @@ function putHistoryPlane(ctx: CanvasRenderingContext2D, plane: HistoryMask | His
     }
     ctx.putImageData(strip, 0, y, 0, 0, width, rows);
   }
+}
+
+function restoreHistoryMask(mask: HTMLCanvasElement, plane: HistoryMask): CanvasRenderingContext2D {
+  mask.width = plane.width;
+  mask.height = plane.height;
+  const ctx = mask.getContext('2d', { colorSpace: plane.colorSpace });
+  if (!ctx) throw new Error('Unable to allocate history mask canvas');
+  putHistoryPlane(ctx, plane);
+  return ctx;
+}
+
+function hasLostContext(layer: Layer): boolean {
+  return !!(layer.ctx.isContextLost?.() || layer.maskCtx?.isContextLost?.());
 }
 
 class EditorStore {
@@ -2056,8 +2076,8 @@ class EditorStore {
     this.updateHistoryFlags();
   }
 
-  private captureSnapshot(projectReplacement = false, options: { touchLayer?: Layer; forRedo?: boolean } = {}): HistorySnapshot {
-    const reuseMaskReadback = projectReplacement && options.forRedo === true;
+  private captureSnapshot(projectReplacement = false, options: { touchLayer?: Layer; historyNavigation?: boolean } = {}): HistorySnapshot {
+    const releaseReadbacks = projectReplacement && options.historyNavigation === true;
     const recent = projectReplacement ? this.history.slice(-PROJECT_HISTORY_LOOKBACK).reverse() : [];
     return {
       documentId: this.documentId,
@@ -2073,7 +2093,7 @@ class EditorStore {
           id: l.id,
           name: l.name,
           data: large && projectReplacement
-            ? captureHistoryPaint(l.ctx, l.width, l.height, candidates.map((layer) => layer.data))
+            ? captureHistoryPaint(l.ctx, l.width, l.height, candidates.map((layer) => layer.data), releaseReadbacks)
             : l.ctx.getImageData(0, 0, l.width, l.height),
           x: l.x,
           y: l.y,
@@ -2085,7 +2105,7 @@ class EditorStore {
           clipped: l.clipped,
           clippingPassThrough: l.clippingPassThrough,
           maskData: l.maskCtx
-            ? captureHistoryMask(l.maskCtx, l.width, l.height, candidates.map((layer) => layer.maskData), large && l !== options.touchLayer, reuseMaskReadback)
+            ? captureHistoryMask(l.maskCtx, l.width, l.height, candidates.map((layer) => layer.maskData), large && l !== options.touchLayer, releaseReadbacks)
             : null,
           maskEnabled: l.maskEnabled,
           isAdjustment: l.isAdjustment,
@@ -2105,7 +2125,7 @@ class EditorStore {
     const previous = this.history.at(-1);
     if (!previous) return;
     if (!this.prepareHistoryCapture()) return;
-    const current = this.swapHistorySnapshot(previous, true);
+    const current = this.swapHistorySnapshot(previous);
     if (!current) return;
     this.history.pop();
     this.historyBytes -= this.estimateSnapshotBytes(previous);
@@ -2124,7 +2144,7 @@ class EditorStore {
     if (!next) return;
     if (!this.prepareHistoryCapture()) return;
 
-    const beforeRedo = this.swapHistorySnapshot(next, false);
+    const beforeRedo = this.swapHistorySnapshot(next);
     if (!beforeRedo) return;
     this.redoStack.pop();
     this.redoBytes -= this.estimateSnapshotBytes(next);
@@ -2136,11 +2156,22 @@ class EditorStore {
     if (next.projectReplacement) releaseConsumedPaint(next, this.history, this.redoStack);
   }
 
-  private swapHistorySnapshot(snap: HistorySnapshot, forRedo: boolean): HistorySnapshot | undefined {
+  private swapHistorySnapshot(snap: HistorySnapshot): HistorySnapshot | undefined {
     const restored: Layer[] = [];
+    let pendingMask: CanvasRenderingContext2D | undefined;
+    let maskCanvas: HTMLCanvasElement | undefined;
     let outgoing: HistorySnapshot;
     try {
-      outgoing = this.captureSnapshot(snap.projectReplacement, { forRedo });
+      // Rebuild one large mask before allocating paint or reading the live
+      // pixels. Avoid holding every layer's mask across that capture.
+      const firstMasked = snap.projectReplacement ? snap.layers.find(s =>
+        s.maskData && estimatePixelBytes(s.width, s.height) >= PROJECT_HISTORY_MIN_PLANE_BYTES,
+      ) : undefined;
+      if (firstMasked?.maskData) {
+        maskCanvas = document.createElement('canvas');
+        pendingMask = restoreHistoryMask(maskCanvas, firstMasked.maskData);
+      }
+      outgoing = this.captureSnapshot(snap.projectReplacement, { historyNavigation: true });
       for (const s of snap.layers) {
         const layer = createLayer(s.width, s.height, s.name, s.x, s.y);
         restored.push(layer);
@@ -2152,13 +2183,14 @@ class EditorStore {
         layer.clipped = s.clipped;
         layer.clippingPassThrough = s.clippingPassThrough;
         if (s.maskData) {
-          const mask = document.createElement('canvas');
-          layer.mask = mask;
-          mask.width = s.width;
-          mask.height = s.height;
-          layer.maskCtx = mask.getContext('2d', { colorSpace: s.maskData.colorSpace });
-          if (!layer.maskCtx) throw new Error('Unable to allocate history mask canvas');
-          putHistoryPlane(layer.maskCtx, s.maskData);
+          if (s === firstMasked && maskCanvas && pendingMask) {
+            layer.mask = maskCanvas;
+            layer.maskCtx = pendingMask;
+            maskCanvas = undefined;
+          } else {
+            layer.mask = document.createElement('canvas');
+            layer.maskCtx = restoreHistoryMask(layer.mask, s.maskData);
+          }
           layer.maskEnabled = s.maskEnabled;
         }
         layer.adjustmentVersion = s.adjustmentVersion;
@@ -2168,9 +2200,15 @@ class EditorStore {
         }
         updateThumbnail(layer);
       }
+      // Canvas reads and writes can silently fail on a lost context. Neither
+      // the new document nor the other stack may receive those pixels.
+      if (this.layers.some(hasLostContext) || restored.some(hasLostContext)) {
+        throw new Error('Lost canvas context during history navigation');
+      }
     } catch {
       // Only staging can be retried safely. Keep the live document and both
       // stacks in place instead of sending a canvas failure to the reload screen.
+      if (maskCanvas) maskCanvas.width = maskCanvas.height = 0;
       releaseLayerCanvases(restored);
       toast.error(i18n.t('toast.historyFailed'));
       return;
