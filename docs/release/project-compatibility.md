@@ -124,6 +124,20 @@ The maximum channel error per pixel fell at 782 pixels and rose at none in eithe
 
 The generated browser checks verify the original paint, separate editable outlines and Save and Load. They also require the importer to skip a pattern when one saved side pixel is stale or another layer supplies the same colors. The file reader can omit pattern scale and transparency, so these checks cover a limited set of embedded tiles.
 
+### Raster rectangle and ellipse outlines
+
+On 26 December 2026 we ran the [18-file comparison](#translucent-strokes-group-opacity-and-overlapping-hue-ranges) in Chromium and WebKit on builds `ce9ff8ccc06d` and `cfaa3227d053`. We used the opaque corner in `outside-stroke.psd` to measure the falloff of a three-pixel outline. Its first two corner samples have alpha 195 and 90. In the separate `stroke-effects.psd` file, the following regions matched the saved image exactly in both browsers for alpha and RGB over white.
+
+| Region including the stroke | Pixels checked | Different before | Different after |
+|---|---:|---:|---:|
+| Raster Rectangle | 784 | 633 | 0 |
+| Raster Ellipse | 676 | 487 | 0 |
+| Raster OutsetFrame | 644 | 388 | 0 |
+
+Across the whole mixed-stroke file, the maximum channel difference per pixel fell at 1,508 pixels and increased at none. Alpha differences of at least 128 fell from 832 to 220 in each engine. Total alpha mismatches fell from 3,679 to 2,171 in Chromium and from 3,657 to 2,149 in WebKit. Centered raster strokes and complex shapes can still differ by up to 244 levels. The other 17 imports and the earlier gradient and pattern row were unchanged.
+
+The 32-layer project retained both edits after a two-tab interruption in Chromium and WebKit. Separate generated rectangle and ellipse cases use no saved preview. They check the original raster pixels, the editable stroke, coverage along all four axes and the result after Save and Load. The new calculation is limited to isolated fading paint with a single three-pixel solid Normal outside stroke at full opacity.
+
 ### Editing and reopening all 31 files
 
 We repeated both save and reload steps in Chromium and WebKit with 17 more files. These were the six complete adjustment stacks, the centered and inside stroke size tests, `stroke-effects.psd`, `double-stroke-effects.psd`, all five nested compositions and the two isolated groups.

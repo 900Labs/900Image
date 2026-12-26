@@ -37,6 +37,13 @@ function solid(width, height, color) {
   return imageData(width, height, () => color);
 }
 
+function readFixturePixels(buffer, options) {
+  initializeCanvas(() => { throw new Error('Expected only pixel data for the PSD fixture'); }, (width, height) => ({
+    width, height, data: new Uint8ClampedArray(width * height * 4),
+  }));
+  return readPsd(buffer, { ...options, useImageData: true });
+}
+
 function fixture() {
   const multiply = {
     name: 'Masked tint', left: 4 * sx, top: 3 * sy, blendMode: 'multiply', opacity: 204 / 255,
@@ -509,10 +516,7 @@ function patternStrokeFixture(stale = false, overlap = false) {
     ],
   });
   linkFixturePattern(buffer);
-  initializeCanvas(() => { throw new Error('Expected only pixel data for the pattern fixture'); }, (width, height) => ({
-    width, height, data: new Uint8ClampedArray(width * height * 4),
-  }));
-  const parsed = readPsd(buffer, { useImageData: true, skipLayerImageData: true });
+  const parsed = readFixturePixels(buffer, { skipLayerImageData: true });
   assert.equal(parsed.imageResources.versionInfo.hasRealMergedData, true);
   assert.equal(parsed.channels, 4);
   assert.deepEqual(parsed.patterns, [tile]);
@@ -528,6 +532,48 @@ function patternStrokeFixture(stale = false, overlap = false) {
     assert.deepEqual([...merged.data.subarray(offset, offset + 4)], sideColor(x, y), 'Serialized stroke witness');
   }
   return buffer;
+}
+
+function fadingRasterStrokeFixture(shape) {
+  const name = `Fading raster ${shape}`;
+  const left = 6, top = 6, width = 13, height = 9, radius = 3;
+  const centerX = 6, centerY = 4;
+  const alphaAt = (x, y) => {
+    if (x < 0 || x >= width || y < 0 || y >= height) return 0;
+    if (shape === 'ellipse' && ((x - centerX) / centerX) ** 2 + ((y - centerY) / centerY) ** 2 > 1) return 0;
+    return 64 + 9 * x + 5 * y;
+  };
+  const paint = imageData(width, height, (x, y) => {
+    const alpha = alphaAt(x, y);
+    return [alpha ? 255 : 0, 0, 0, alpha];
+  });
+  const stroke = { ...outsideStroke, size: { units: 'Pixels', value: radius },
+    fillType: 'color', color: { r: 0, g: 0, b: 255 } };
+  // Leave the composite empty. The importer must derive the outline from
+  // the raster and its style, including on files with no usable preview.
+  const buffer = writePsdBuffer({
+    width: 25, height: 21,
+    imageResources: { versionInfo: { hasRealMergedData: false, writerName: '', readerName: '', fileVersion: 1 } },
+    children: [{ name, left, top, blendMode: 'normal', imageData: paint, effects: { scale: 1, stroke: [stroke] } }],
+  });
+
+  const samples = [];
+  for (const [x, y, dx, dy] of [[0, centerY, -1, 0], [width - 1, centerY, 1, 0],
+    [centerX, 0, 0, -1], [centerX, height - 1, 0, 1]]) {
+    const boundaryAlpha = alphaAt(x, y);
+    for (const [distance, rgba, label] of [
+      [1, [0, 0, 255, 255], 'inner stroke'],
+      [2, [0, 0, 255, 255], 'opaque pixel next to the far edge'],
+      [3, [0, 0, 255, boundaryAlpha], 'far edge copies the boundary alpha'],
+      [4, [0, 0, 0, 0], 'dry pixel beyond the edge'],
+    ]) samples.push([left + x + dx * distance, top + y + dy * distance, rgba, label]);
+  }
+  const parsed = readFixturePixels(buffer, { skipCompositeImageData: true });
+  const [parsedPaint] = parsed.children;
+  assert.equal(parsed.imageResources.versionInfo.hasRealMergedData, false);
+  assert.deepEqual(parsedPaint.effects.stroke, [stroke]);
+  assert.deepEqual(parsedPaint.imageData, paint);
+  return { buffer, name, left, top, paint, samples };
 }
 
 function rasterTextFixture() {
@@ -1279,6 +1325,28 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         assert(premultiplied.every((value, i) => Math.abs(value - [0, 64, 64][i]) <= 1),
           `paired stroke edge premultiplied RGB: ${premultiplied}`);
       });
+      for (const shape of ['rectangle', 'ellipse']) {
+        const { buffer, name, left, top: paintTop, paint, samples } = fadingRasterStrokeFixture(shape);
+        await checkAdvanced(`fading-raster-${shape}`, buffer, [`${name} / Stroke`, name], 1, [
+          ...samples,
+          [12, 10, [138, 0, 117, 255], 'original paint over the stroke', 1],
+          [3, 3, [0, 0, 0, 0], 'diagonal gap outside the stroke'],
+          [22, 18, [0, 0, 0, 0], 'unrelated transparent margin'],
+        ], async project => {
+          const [stroke, source] = project.layers;
+          assert(stroke.visible && !stroke.isAdjustment && !stroke.clipped && !stroke.maskDataUrl);
+          assert.equal(stroke.blendMode, 'normal');
+          assert.equal(stroke.opacity, 1);
+          assert.deepEqual([source.x, source.y, source.width, source.height], [left, paintTop, paint.width, paint.height]);
+          const paintPixels = await decodePng(page, source.dataUrl);
+          assert.deepEqual(paintPixels.pixels, [...paint.data], 'The editable raster preserves all original RGBA');
+          const strokePixels = await decodePng(page, stroke.dataUrl);
+          for (const [x, y, rgba] of samples) {
+            if (rgba[3] === 0) continue;
+            assert.deepEqual(pixelAt(strokePixels, x - stroke.x, y - stroke.y), rgba, 'Editable outside stroke');
+          }
+        });
+      }
       await checkAdvanced('gradient-shape-outset', gradientShapeOutsetFixture(), [
         'Fading vector fill / Stroke', 'Fading vector fill',
       ], 1, [

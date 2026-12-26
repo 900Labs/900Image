@@ -296,6 +296,85 @@ describe('PSD shadow and outside stroke', () => {
     expect(result.at(1, 0)[3]).toBe(0);
   });
 
+  function fadingRaster(): PsdLayer {
+    return {
+      left: 5, top: 5, right: 12, bottom: 12,
+      rawData: { colorMode: 3, bitsPerChannel: 8, large: false, channels: [
+        { id: -1, compression: 0, data: Uint8Array.of(178) },
+      ] },
+      effects: { stroke: [stroke({ size: px(3) })] },
+    };
+  }
+
+  const fadingRasterFrame = bounds(7, 7, 5, 5);
+
+  it('uses the three-pixel fade kernel for isolated varying raster alpha', () => {
+    const source = fadingRaster();
+    const [plan] = planPsdEffects(source, fadingRasterFrame, undefined, { width: 20, height: 20, children: [source] });
+    const alpha = Array.from({ length: 49 }, (_, i) => [178, 186, 212, 188, 144, 122, 91][i % 7]);
+    const result = render(plan, 7, 7, alpha);
+    expect(result.at(5, 2)[3]).toBe(178);
+    expect(result.at(4, 2)[3]).toBe(118);
+    expect(result.at(3, 2)[3]).toBe(13);
+    expect(result.at(2, 4)[3]).toBe(118);
+    expect(result.at(2, 3)[3]).toBe(13);
+    expect(result.at(5, 3)[3]).toBe(255);
+    expect(result.at(6, 6)[3]).toBe(255);
+    expect(plan.workPixels).toBeGreaterThan(plan.fallback!.workPixels);
+    expect(plan.transientBytes).toBe(plan.fallback!.transientBytes);
+    expect(render(plan.fallback!, 7, 7, alpha).at(5, 3)[3]).toBeLessThan(255);
+  });
+
+  it.each([
+    { name: 'binary', alpha: Array<number>(49).fill(255) },
+    { name: 'near-uniform', alpha: Array.from({ length: 49 }, (_, i) => 127 + i % 2) },
+    { name: 'separated paint', alpha: Array.from({ length: 49 }, (_, i) =>
+      i === 5 || i === 12 || i === 13 ? 0 : 1 + 5 * i) },
+    { name: 'gap between rows', alpha: Array.from({ length: 49 }, (_, i) => i >= 42 ? 0 : 3 + 5 * i) },
+    { name: 'two-pixel edge', alpha: Array.from({ length: 49 }, (_, i) =>
+      [40, 150, 255, 255, 255, 200, 60][i % 7]) },
+    { name: 'faint side tip', alpha: Array.from({ length: 49 }, (_, i) =>
+      i === 6 ? 1 : [178, 186, 212, 188, 144, 122, 0][i % 7]) },
+    { name: 'faint top tip', alpha: Array.from({ length: 49 }, (_, i) =>
+      i < 7 ? (i === 3 ? 1 : 0) : 50 + 4 * i) },
+    { name: 'uniform', alpha: Array<number>(49).fill(128) },
+    { name: 'edge-only', alpha: Array.from({ length: 49 }, (_, i) => i % 7 === 0 ? 40 + i : 255) },
+  ])('keeps the previous stroke for $name opacity', ({ alpha }) => {
+    const source = fadingRaster();
+    const [plan] = planPsdEffects(source, fadingRasterFrame, undefined, { width: 20, height: 20, children: [source] });
+    const result = render(plan, 7, 7, alpha);
+    const baseline = render(plan.fallback!, 7, 7, alpha);
+    for (let y = plan.y; y < plan.y + plan.height; y++) {
+      for (let x = plan.x; x < plan.x + plan.width; x++) expect(result.at(x, y)).toEqual(baseline.at(x, y));
+    }
+  });
+
+  it('falls back before scanning an oversized fade or one with ambiguous alpha', () => {
+    const source = fadingRaster();
+    const large = { ...source, right: 1005, bottom: 1005 };
+    const repeated = { ...source, rawData: { ...source.rawData!, channels: [
+      ...source.rawData!.channels, ...source.rawData!.channels,
+    ] } };
+    for (const layer of [large, repeated, { ...source, rawData: undefined }]) {
+      const area = layer === large ? bounds(1000, 1000, 5, 5) : fadingRasterFrame;
+      const [plan] = planPsdEffects(layer, area, undefined, { width: 1024, height: 1024, children: [layer] });
+      expect(plan.suffix).toBe(' / Stroke');
+      expect(plan.fadingRaster).toBeUndefined();
+      expect(plan.fallback).toBeUndefined();
+    }
+  });
+
+  it('keeps the legacy plan with a mask, another stroke width or paint near the outer edge', () => {
+    const source = fadingRaster();
+    const nearby: PsdLayer = { left: 2, top: 5, right: 3, bottom: 6 };
+    const masked = { ...source, mask: { defaultColor: 255 } };
+    const wide = { ...source, effects: { stroke: [stroke({ size: px(4) })] } };
+    for (const [layer, children] of [[source, [source, nearby]], [masked, [masked]], [wide, [wide]]] as const) {
+      const [plan] = planPsdEffects(layer, fadingRasterFrame, undefined, { width: 20, height: 20, children: [...children] });
+      expect(plan.fallback).toBeUndefined();
+    }
+  });
+
   it('centers odd widths with even fractional coverage on both sides of the edge', () => {
     const [plan] = planPsdEffects({
       effects: { stroke: [stroke({ position: 'center', size: px(3), opacity: 0.6, blendMode: 'multiply' })] },

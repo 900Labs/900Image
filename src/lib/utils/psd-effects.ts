@@ -8,6 +8,9 @@ import { planPsdVector, type PsdVectorPlan } from './psd-vector';
 const STRIP_PIXELS = 65_536;
 const MAX_STYLES = 64;
 const MAX_STROKE_WORK_PIXELS = 48_000_000;
+const FADING_STROKE_RADIUS = 3;
+// Ignore small alpha variations from rounding or resampling.
+const MIN_FADE_RANGE = 16;
 export const MAX_LAYER_EFFECT_WORK_PIXELS = LIMITS.maxAdjustmentWorkPixels * 3;
 
 export interface PsdEffectPlan extends Rect {
@@ -16,6 +19,8 @@ export interface PsdEffectPlan extends Rect {
   blendMode: BlendMode;
   /** Less expensive outside stroke if this enhanced style set cannot fit. */
   fallback?: PsdEffectPlan;
+  /** Same stroke canvas as the fallback, with more work for a fading raster. */
+  fadingRaster?: true;
   /** Optional stroke paints are admitted after the original styles. */
   sampledStroke?: { rampBytes: number; gradient?: PsdStrokeGradientPlan; patternFrame?: Rect;
     verify?(reference: PixelData): boolean };
@@ -118,7 +123,7 @@ export function hasDefaultBlendRanges(ranges: PsdLayer['blendingRanges']): boole
 }
 
 export function planPsdEffects(
-  source: PsdLayer, bounds: Rect, globalAngle?: number, documentBounds?: Pick<Psd, 'width' | 'height' | 'patterns'>,
+  source: PsdLayer, bounds: Rect, globalAngle?: number, documentBounds?: Pick<Psd, 'width' | 'height' | 'patterns' | 'children'>,
   layerOpacity = source.opacity ?? 1,
 ): PsdEffectPlan[] {
   const styles = source.effects;
@@ -150,17 +155,18 @@ export function planPsdEffects(
     // a stroke above the base overlaps a visible fill or another style.
     const above = effect.position === 'center' || effect.position === 'inside';
     if (above && layerOpacity < 1 && (fill !== 0 || !onlyStrokes(styles))) continue;
-    const vectorOutset = effect.position === 'outside' && layerOpacity === 1 && fill === 1 &&
+    const plainOutset = effect.position === 'outside' && layerOpacity === 1 && fill === 1 &&
       (effect.opacity ?? 1) === 1 && (effect.blendMode ?? 'normal') === 'normal' &&
       (source.blendMode ?? 'normal') === 'normal' && !source.blendInteriorElements &&
       !source.knockout && hasDefaultBlendRanges(source.blendingRanges);
-    const contour = above || vectorOutset ? planStrokeContour(source, bounds, documentBounds) : undefined;
+    const contour = above || plainOutset ? planStrokeContour(source, bounds, documentBounds) : undefined;
     const clipToBase = effect.position === 'inside' && canClipInside && !contour;
-    const sampler = vectorOutset && contour && scale === 1 && effect.fillType !== 'color'
+    const sampler = plainOutset && contour && scale === 1 && effect.fillType !== 'color'
       ? planStrokeFill(effect, contour, source, documentBounds?.patterns) : undefined;
-    const plan = planStroke(effect, bounds, scale, contour, clipToBase ? 'source' : undefined, sampler);
+    const fadingRaster = plainOutset && !contour && canPlanFadingRasterStroke(source, effect, bounds, scale, documentBounds?.children);
+    const plan = planStroke(effect, bounds, scale, contour, clipToBase ? 'source' : undefined, sampler, fadingRaster);
     if (!plan) continue;
-    if (vectorOutset && contour && !sampler) plan.fallback = planStroke(effect, bounds, scale);
+    if (plainOutset && contour && !sampler) plan.fallback = planStroke(effect, bounds, scale);
     strokePlans.push(plan);
     if (plan.position !== 'inside' && (!widestStroke || plan.radius > widestStroke.radius ||
         (plan.radius === widestStroke.radius && plan.above && !widestStroke.above))) {
@@ -232,6 +238,26 @@ export function isolatedStrokeFrame(
     if (touches(padding) && !distinctBehind?.(layer)) return false;
   }
   return !source.hidden && (source.opacity ?? 1) === 1;
+}
+
+function canPlanFadingRasterStroke(
+  source: PsdLayer, effect: LayerEffectStroke, bounds: Rect, scale: number, siblings?: PsdLayer[],
+): boolean {
+  if (!siblings?.length || !source.effects || !onlyStrokes(source.effects) ||
+      effect.fillType !== 'color' || scale !== 1 || pixels(effect.size, scale) !== FADING_STROKE_RADIUS ||
+      source.mask || source.realMask || source.vectorMask || source.vectorFill || source.vectorStroke ||
+      source.text || source.adjustment || source.placedLayer || source.filterMask || source.filterEffectsMasks?.length ||
+      source.blendClippendElements === false || bounds.width < 5 || bounds.height < 5) return false;
+  const { rawData } = source;
+  if (rawData?.colorMode !== 3 || rawData.bitsPerChannel !== 8) return false;
+  const transparency = rawData.channels.filter(channel => channel.id === -1);
+  if (transparency.length !== 1 || !transparency[0].data?.byteLength) return false;
+
+  const radius = FADING_STROKE_RADIUS;
+  return isolatedStrokeFrame(siblings, source, {
+    x: bounds.x - radius, y: bounds.y - radius,
+    width: bounds.width + 2 * radius, height: bounds.height + 2 * radius,
+  });
 }
 
 function planStrokeContour(
@@ -489,7 +515,7 @@ function planStrokeFill(
 
 function planStroke(
   effect: LayerEffectStroke, source: Rect, scale: number, contour?: PsdVectorPlan, clip?: StrokePlan['clip'],
-  sampler?: StrokeSampler,
+  sampler?: StrokeSampler, fadingRaster = false,
 ): StrokePlan | undefined {
   const { position } = effect;
   if ((position !== 'inside' && position !== 'center' && position !== 'outside') ||
@@ -515,6 +541,10 @@ function planStroke(
   const softWork = diskWork(radius, padding, true) * area;
   const antialias = softWork * passes <= MAX_STROKE_WORK_PIXELS;
   const diskPixels = antialias ? softWork : hardWork;
+  // At most 15 alpha reads for classification (center, four neighbors,
+  // ten endpoints), then one source read and the fixed footprint.
+  const fadeWork = fadingRaster ? (15 + 1 + fadingDisk.length) * area : 0;
+  const admitFade = fadeWork > 0 && fadeWork <= MAX_STROKE_WORK_PIXELS;
   const contourArea = contour ? contour.width * contour.height : 0;
   const rasterOutset = position === 'outside' && contour ? area : 0;
   const plan: StrokePlan = {
@@ -531,7 +561,8 @@ function planStroke(
     opacity: paint?.opacity ?? 1,
     blendMode: paint?.blendMode ?? 'normal',
     transientBytes: strokeAlphaBytes(field) + (centered ? area : 0) + 4 * contourArea + rasterOutset + 2 * STRIP_PIXELS * 4,
-    workPixels: diskPixels * passes + (position === 'outside' ? 2 : 3) * area + 2 * contourArea + rasterOutset + (sampler ? area : 0),
+    workPixels: Math.max(diskPixels * passes, admitFade ? fadeWork : 0) +
+      (position === 'outside' ? 2 : 3) * area + 2 * contourArea + rasterOutset + (sampler ? area : 0),
     spreadWorkPixels: diskPixels + 2 * area,
     draw(ctx, base) {
       const alpha = readStrokeAlpha(base, plan, contour);
@@ -539,7 +570,9 @@ function planStroke(
         drawInsideStroke(ctx, alpha, plan, paint.rgb, !contour && !clip && base.opacity > 0);
         return;
       }
-      const expanded = spreadStroke(alpha, plan);
+      const fade = admitFade && !(base.maskEnabled && base.mask) && base.opacity === 1 &&
+        hasFadingInterior(alpha, field.width, field.height);
+      const expanded = fade ? expandFadingStroke(alpha, field.width, field.height) : spreadStroke(alpha, plan);
       if (centered && paint) {
         // The contour band spans dilated coverage minus eroded coverage.
         const inverse = erodeStroke(alpha, plan);
@@ -562,6 +595,10 @@ function planStroke(
       });
     },
   };
+  if (admitFade) {
+    plan.fadingRaster = true;
+    plan.fallback = planStroke(effect, source, scale);
+  }
   if (sampler && contour) {
     plan.sampledStroke = 'rampBytes' in sampler ? { rampBytes: sampler.rampBytes, gradient: sampler } : {
       rampBytes: 0,
@@ -606,6 +643,83 @@ function spreadStroke(alpha: Uint8Array, plan: StrokePlan): Uint8Array {
 
 function strokeAlphaBytes({ width, height }: Rect): number {
   return 2 * width * height + 5 * width;
+}
+
+// Require one connected span per row. Separated brush marks or a stray
+// low-alpha pixel must not gain an opaque outline from a fade elsewhere.
+// A fully surrounded, varying interior distinguishes a fade from edge AA.
+function hasFadingInterior(alpha: Uint8Array, width: number, height: number): boolean {
+  const pad = FADING_STROKE_RADIUS;
+  let previousLeft = pad, previousRight = width - pad;
+  let low = 255, high = 0;
+  for (let y = pad; y < height - pad; y++) {
+    let left = width, right = -1;
+    for (let x = pad; x < width - pad; x++) {
+      const i = y * width + x;
+      const value = alpha[i];
+      if (!value) continue;
+      if (right < 0) left = x;
+      else if (right !== x - 1) return false;
+      right = x;
+      // A faint one-pixel protrusion can otherwise grow an opaque spur.
+      // Keep smooth tips such as the ends of the ellipse's axes.
+      const horizontal = Math.max(alpha[i - 1], alpha[i + 1]);
+      const vertical = Math.max(alpha[i - width], alpha[i + width]);
+      if ((!horizontal || !vertical) && Math.max(horizontal, vertical) - value >= MIN_FADE_RANGE) return false;
+      if (value === 255) continue;
+      // All occupied rows must be contiguous, so their two endpoints
+      // suffice to prove that a 5 × 5 neighborhood lies inside the paint.
+      let inside = true;
+      for (let dy = -2; dy <= 2; dy++) {
+        if (!alpha[i + dy * width - 2] || !alpha[i + dy * width + 2]) {
+          inside = false;
+          break;
+        }
+      }
+      if (inside) {
+        low = Math.min(low, value);
+        high = Math.max(high, value);
+      }
+    }
+    if (left > previousRight || right < previousLeft) return false;
+    previousLeft = left;
+    previousRight = right;
+  }
+  return high - low >= MIN_FADE_RANGE;
+}
+
+// A three-pixel raster stroke adds coverage with inward distance. Along
+// the outer edge the axial sample keeps its alpha. The first two corner
+// samples of an opaque stroke measure 195 and 90 (see the PSD comparison).
+const fadingDisk = Array.from({ length: 2 * FADING_STROKE_RADIUS + 1 }, (_, row) => {
+  const dy = row - FADING_STROKE_RADIUS;
+  const half = Math.abs(dy) === FADING_STROKE_RADIUS ? FADING_STROKE_RADIUS - 1 : FADING_STROKE_RADIUS;
+  return Array.from({ length: half * 2 + 1 }, (_, column) => {
+    const dx = column - half;
+    const distance = Math.hypot(dx, dy);
+    const offset = distance > FADING_STROKE_RADIUS
+      ? (Math.min(Math.abs(dx), Math.abs(dy)) === 1 ? 195 : 90) - 255
+      : Math.round((FADING_STROKE_RADIUS - distance) * 255);
+    return { dx, dy, offset };
+  });
+}).flat();
+
+function expandFadingStroke(alpha: Uint8Array, width: number, height: number): Uint8Array {
+  const expanded = new Uint8Array(alpha.length);
+  const pad = FADING_STROKE_RADIUS;
+  // The field already has three zero rows/columns of padding on all sides.
+  for (let y = pad; y < height - pad; y++) {
+    for (let x = pad; x < width - pad; x++) {
+      const i = y * width + x;
+      const value = alpha[i];
+      if (!value) continue;
+      for (const { dx, dy, offset } of fadingDisk) {
+        const to = i + dy * width + dx;
+        expanded[to] = Math.max(expanded[to], Math.min(255, value + offset));
+      }
+    }
+  }
+  return expanded;
 }
 
 function readStrokeAlpha(base: Layer, plan: StrokePlan, contour?: PsdVectorPlan) {
