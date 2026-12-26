@@ -58,7 +58,17 @@ jobs:
         env:
           PROJECT_INPUT: release-fixtures/layered-12x10.psd
           PROJECT_EXPECTED: '{"layers":[{},{"hasMask":true,"maskEnabled":true},{"visible":false}]}'
-        run: npm run test:project -- --browser=${{ matrix.browser }} --width=12 --height=10 --layers=3 --recovery
+        run: |
+          extra=()
+          case "${{ matrix.browser }}" in
+            chromium|webkit) extra+=(--fork) ;;
+          esac
+          npm run test:project -- --browser=${{ matrix.browser }} --width=12 --height=10 --layers=3 --recovery "${extra[@]}"
+      - name: Recover after Chromium refuses an over-quota write
+        if: matrix.browser == 'chromium'
+        env:
+          PROJECT_INPUT: release-fixtures/layered-12x10.psd
+        run: npm run test:project -- --browser=chromium --layers=3 --recovery --quota
       - name: Compare worker and fallback pixels after recovery and concurrent autosaves
         if: matrix.browser == 'chromium'
         run: |

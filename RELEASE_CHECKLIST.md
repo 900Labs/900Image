@@ -46,6 +46,8 @@ Repeat the [real-project comparisons and installed RC2 upgrade](docs/release/pro
 
 Repeat the [interrupted edits and Display P3 checks](docs/release/project-compatibility.md#interrupted-editing-and-color-profiles). Verify the earlier edit after rollback and the new mask after retry. Compare converted pixels with the same browser’s reference with and without workers.
 
+Repeat the [two-tab and storage checks](docs/release/project-compatibility.md#two-tabs-and-storage-limits). After a failed save, verify that each tab’s edits reopen from its own copy. Require a real quota refusal and successful retry in Chromium.
+
 Run the [canvas loss and stalled Save tests](docs/release/project-compatibility.md#canvas-loss-and-stalled-save). Check that a rejected switch preserves Undo and Redo and a failed bitmap capture releases late arrivals.
 
 Check a version 3 project with translucent clipping and a separate raster mask. Verify Save, Load, undo, recovery, export and safe rejection in the published RC2 editor. Repeat with Lighter Color and Darker Color alone, including hidden layers. Expect version 3. Remove all clips and switch back to Normal. Confirm the editor chooses version 1 or 2 according to the adjustment settings.
