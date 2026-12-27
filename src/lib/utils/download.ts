@@ -1,4 +1,7 @@
-import { i18n } from './i18n.svelte';
+import { UserFacingError } from './limits';
+
+// Recovery workers also load the project validator. Keep this module free of UI stores.
+export const DOWNLOAD_RETRY_MESSAGE = 'Too many downloads at once. Try again in a moment.';
 
 // Chromium can discard the eleventh download in a one-second burst without
 // reporting an error. Save, Export and individual batch results share a frame.
@@ -25,7 +28,7 @@ function dispatch(file: Blob | string, filename: string): void {
 export function requestDownload(file: Blob | string, filename: string, signal?: AbortSignal): void | Promise<void> {
   signal?.throwIfAborted();
   // Retain at most one waiting file. A later click must not silently replace it.
-  if (waiting) throw new Error(i18n.t('toast.downloadRetry'));
+  if (waiting) throw new UserFacingError(DOWNLOAD_RETRY_MESSAGE);
   const remaining = starts.length === burstSize ? starts[0] + windowMs - performance.now() : 0;
   if (remaining <= 0) return dispatch(file, filename);
 
@@ -35,7 +38,7 @@ export function requestDownload(file: Blob | string, filename: string, signal?: 
       signal?.removeEventListener('abort', cancel);
       waiting = false;
       try {
-        if (navigator.userActivation?.isActive === false) throw new Error(i18n.t('toast.downloadRetry'));
+        if (navigator.userActivation?.isActive === false) throw new UserFacingError(DOWNLOAD_RETRY_MESSAGE);
         dispatch(file, filename);
         resolve();
       } catch (error) {

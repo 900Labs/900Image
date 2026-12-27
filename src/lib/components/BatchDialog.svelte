@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import { createBatchArchive, nameBatchOutputs } from '../utils/batch-archive';
-  import { requestDownload } from '../utils/download';
+  import { DOWNLOAD_RETRY_MESSAGE, requestDownload } from '../utils/download';
   import { i18n } from '../utils/i18n.svelte';
   import { defaultBatchOptions, processImageFile, type BatchOptions, type BatchResult } from '../utils/batch';
   import { supportsCanvasWebP, WEBP_UNAVAILABLE_MESSAGE } from '../utils/canvas-encoder';
@@ -122,7 +122,7 @@
     try {
       await requestDownload(output.blob, output.filename, lifetime.signal);
     } catch {
-      if (!lifetime.signal.aborted) toast.error(i18n.t('toast.downloadRetry'));
+      if (!lifetime.signal.aborted) toast.error(localizeDiagnostic(DOWNLOAD_RETRY_MESSAGE, i18n.locale));
     } finally {
       downloading = false;
     }

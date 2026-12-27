@@ -178,7 +178,6 @@ export const es: Record<string, string> = {
   'toast.imageLoadFailed': 'Error al cargar la imagen',
   'toast.exportComplete': 'Exportación completa',
   'toast.exportFailed': 'Error en la exportación',
-  'toast.downloadRetry': 'Demasiadas descargas a la vez. Vuelve a intentarlo en un momento.',
   'toast.autosaveFailed': 'Falló el guardado automático. Guarda un archivo de proyecto para conservar tu trabajo.',
   'toast.canvasCreateFailed': 'No se pudo crear el lienzo: {detail}',
   'toast.checkFailed': 'No se pudo comprobar el guardado automático',

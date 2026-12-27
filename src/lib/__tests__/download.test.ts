@@ -53,6 +53,28 @@ describe('download bursts', () => {
     expect(click).toHaveBeenCalledTimes(12);
   });
 
+  it('reports the retry in the active language without loading a UI store in the worker import path', async () => {
+    vi.doMock('../utils/i18n.svelte', () => { throw new Error('UI store loaded in download code'); });
+    try {
+      const request = await burst();
+      const { getErrorMessage } = await import('../utils/limits');
+      const { setDiagnosticLocale } = await import('../utils/diagnostics');
+      setDiagnosticLocale('fr');
+      const pending = request(file, 'waiting.png');
+      let message = '';
+      try {
+        request(file, 'extra.png');
+      } catch (error) {
+        message = getErrorMessage(error);
+      }
+      expect(message).toBe('Trop de téléchargements simultanés. Réessayez dans un instant.');
+      vi.advanceTimersByTime(1100);
+      await pending;
+    } finally {
+      vi.doUnmock('../utils/i18n.svelte');
+    }
+  });
+
   it('drops a closed dialog’s pending action and releases its slot', async () => {
     const request = await burst();
     const lifetime = new AbortController();

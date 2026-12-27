@@ -178,7 +178,6 @@ export const ar: Record<string, string> = {
   'toast.imageLoadFailed': 'فشل تحميل الصورة',
   'toast.exportComplete': 'اكتمل التصدير',
   'toast.exportFailed': 'فشل التصدير',
-  'toast.downloadRetry': 'هناك تنزيلات كثيرة في الوقت نفسه. حاول مرة أخرى بعد قليل.',
   'toast.autosaveFailed': 'تعذر الحفظ التلقائي. احفظ المشروع في ملف حتى لا تفقد عملك.',
   'toast.canvasCreateFailed': 'تعذر إنشاء لوحة الرسم: \u2068{detail}\u2069',
   'toast.checkFailed': 'تعذر التحقق من الحفظ التلقائي',

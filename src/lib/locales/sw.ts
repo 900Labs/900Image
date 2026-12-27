@@ -178,7 +178,6 @@ export const sw: Record<string, string> = {
   'toast.imageLoadFailed': 'Imeshindwa kupakia picha',
   'toast.exportComplete': 'Uhamishaji umekamilika',
   'toast.exportFailed': 'Uhamishaji umeshindwa',
-  'toast.downloadRetry': 'Vipakuliwa vingi kwa wakati mmoja. Jaribu tena baada ya muda mfupi.',
   'toast.autosaveFailed': 'Uhifadhi wa kiotomatiki umeshindikana. Hifadhi faili ya mradi ili kulinda kazi yako.',
   'toast.canvasCreateFailed': 'Turubai haikuweza kuundwa: {detail}',
   'toast.checkFailed': 'Hifadhi ya kiotomatiki haikuweza kukaguliwa',

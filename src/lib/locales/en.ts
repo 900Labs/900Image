@@ -191,7 +191,6 @@ export const en: Record<string, string> = {
   'toast.imageLoadFailed': 'Failed to load image',
   'toast.exportComplete': 'Export complete',
   'toast.exportFailed': 'Export failed',
-  'toast.downloadRetry': 'Too many downloads at once. Try again in a moment.',
   'toast.autosaveFailed': 'Autosave failed. Save a project file to avoid losing work.',
   'toast.canvasCreateFailed': 'Could not create canvas: {detail}',
   'toast.checkFailed': 'Could not check autosave',

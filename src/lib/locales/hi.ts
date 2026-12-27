@@ -178,7 +178,6 @@ export const hi: Record<string, string> = {
   'toast.imageLoadFailed': 'छवि लोड करने में विफल',
   'toast.exportComplete': 'एक्सपोर्ट पूरा हुआ',
   'toast.exportFailed': 'एक्सपोर्ट विफल',
-  'toast.downloadRetry': 'एक साथ बहुत सारे डाउनलोड हो रहे हैं। थोड़ी देर बाद फिर कोशिश करें।',
   'toast.autosaveFailed': 'अपने आप सहेजना विफल हुआ। अपना काम सुरक्षित रखने के लिए प्रोजेक्ट फ़ाइल सहेजें।',
   'toast.canvasCreateFailed': 'कैनवास नहीं बन सका: {detail}',
   'toast.checkFailed': 'अपने आप सहेजी गई कॉपी की जाँच नहीं हो सकी',

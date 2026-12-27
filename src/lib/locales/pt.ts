@@ -178,7 +178,6 @@ export const pt: Record<string, string> = {
   'toast.imageLoadFailed': 'Falha ao carregar a imagem',
   'toast.exportComplete': 'Exportação concluída',
   'toast.exportFailed': 'Falha na exportação',
-  'toast.downloadRetry': 'Muitos downloads ao mesmo tempo. Tente novamente em instantes.',
   'toast.autosaveFailed': 'O salvamento automático falhou. Salve um arquivo de projeto para preservar seu trabalho.',
   'toast.canvasCreateFailed': 'Não foi possível criar a tela: {detail}',
   'toast.checkFailed': 'Não foi possível verificar o salvamento automático',

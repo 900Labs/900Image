@@ -178,7 +178,6 @@ export const fr: Record<string, string> = {
   'toast.imageLoadFailed': 'Échec du chargement de l\'image',
   'toast.exportComplete': 'Export terminé',
   'toast.exportFailed': 'Échec de l\'export',
-  'toast.downloadRetry': 'Trop de téléchargements simultanés. Réessayez dans un instant.',
   'toast.autosaveFailed': 'L’enregistrement automatique a échoué. Enregistrez le projet dans un fichier pour conserver votre travail.',
   'toast.canvasCreateFailed': 'Impossible de créer la zone de dessin : {detail}',
   'toast.checkFailed': 'Impossible de vérifier l’enregistrement automatique',
