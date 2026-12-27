@@ -333,22 +333,26 @@ describe('PSD style admission and placement', () => {
     }
   });
 
-  it.each([0, 1])('spends only spare work on a fading stroke with %i visits left', async spare => {
+  it.each([0, 1, 2])('reserves the fill, then raster and compound upgrades with %i visits left', async spare => {
     const card = styled();
     delete card.effects!.dropShadow;
     const [outline] = effects.planPsdEffects(card, { x: 0, y: 0, width: 2, height: 1 });
     const simple = { ...outline, draw: vi.fn() };
     const fade = { ...outline, workPixels: outline.workPixels + 1, draw: vi.fn(),
       fadingRaster: true as const, fallback: simple };
+    const compound = { ...outline, workPixels: outline.workPixels + 1, draw: vi.fn(),
+      compoundContour: true as const, fallback: simple };
     const fill = { ...outline, draw: vi.fn(), sampledStroke: { rampBytes: 16_388 },
-      workPixels: effects.MAX_LAYER_EFFECT_WORK_PIXELS - simple.workPixels - spare };
-    const planner = vi.spyOn(effects, 'planPsdEffects').mockReturnValueOnce([fade]).mockReturnValueOnce([fill]);
+      workPixels: effects.MAX_LAYER_EFFECT_WORK_PIXELS - 2 * simple.workPixels - spare };
+    const planner = vi.spyOn(effects, 'planPsdEffects')
+      .mockReturnValueOnce([compound]).mockReturnValueOnce([fade]).mockReturnValueOnce([fill]);
     try {
-      const { layers } = await load([card, { ...card, name: 'Final' }]);
-      expect(layers.map(l => l.name)).toEqual(['Card / Stroke', 'Card', 'Final / Stroke', 'Final']);
+      const { layers } = await load([card, { ...card, name: 'Fade' }, { ...card, name: 'Final' }]);
+      expect(layers.map(l => l.name)).toEqual(['Card / Stroke', 'Card', 'Fade / Stroke', 'Fade', 'Final / Stroke', 'Final']);
       expect(fill.draw).toHaveBeenCalledOnce();
-      expect(simple.draw).toHaveBeenCalledTimes(1 - spare);
-      expect(fade.draw).toHaveBeenCalledTimes(spare);
+      expect(simple.draw).toHaveBeenCalledTimes(2 - spare);
+      expect(fade.draw).toHaveBeenCalledTimes(spare >= 1 ? 1 : 0);
+      expect(compound.draw).toHaveBeenCalledTimes(spare === 2 ? 1 : 0);
     } finally {
       planner.mockRestore();
     }

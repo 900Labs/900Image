@@ -74,7 +74,7 @@ The editor periodically saves [recovery copies](docs/user-guide.md#recover-a-pro
 
 ## Performance and limits
 
-The editor uses Canvas 2D and loads the PSD parser on demand. In the development build measured on 27 December 2026, the editor script was about 145 kB and the optional PSD parser was about 84 kB, both gzipped.
+The editor uses Canvas 2D and loads the PSD parser on demand. In the development build measured on 27 December 2026, the editor script was about 147 kB and the optional PSD parser was about 84 kB, both gzipped.
 
 | Resource | Limit |
 | --- | --- |

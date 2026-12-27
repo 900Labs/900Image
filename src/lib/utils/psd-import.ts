@@ -306,10 +306,13 @@ async function insertPsdStyles(items: ImportablePsdLayer[], layers: Layer[], wid
     const base = layers[i];
     const behind: Layer[] = [];
     const above: Layer[] = [];
-    for (const effect of item.effects ?? []) {
+    for (let effect of item.effects ?? []) {
       const name = normalizeLayerName(base.name, effect.suffix);
       const paint = createLayer(effect.width, effect.height, name, effect.x, effect.y);
-      effect.draw(paint.ctx, base);
+      if (effect.draw(paint.ctx, base) === false && effect.fallback) {
+        effect = effect.fallback;
+        effect.draw(paint.ctx, base);
+      }
       paint.clipped = !!effect.clipToBase;
       paint.opacity = effect.clipToBase ? effect.opacity : item.layerOpacity * effect.opacity;
       paint.blendMode = effect.blendMode;
@@ -881,8 +884,10 @@ function planStyles(
   psd: Psd, items: ImportablePsdLayer[], bytes: number, runs: DocumentAdjustmentRun[], maskWork: number,
   readComposite?: ReadComposite,
 ) {
-  const fades: { layer: ImportablePsdLayer; effect: PsdEffectPlan }[] = [];
-  const sampled: { layer: ImportablePsdLayer; effect: PsdEffectPlan }[] = [];
+  type OptionalStyle = { layer: ImportablePsdLayer; effect: PsdEffectPlan };
+  const fades: OptionalStyle[] = [];
+  const compounds: OptionalStyle[] = [];
+  const sampled: OptionalStyle[] = [];
   let count = items.length;
   let scratch = 0;
   let work = maskWork;
@@ -969,11 +974,12 @@ function planStyles(
     let effects = eligible ? planPsdEffects(layer.source, layer, psd.imageResources?.globalAngle, psd, layer.layerOpacity)
       : canPairStrokes(layer, items[index - 1]) ? planPsdClippedStrokes(layer.source, layer) : [];
     if (!effects.length) continue;
-    // Reserve the ordinary outline first so the extra work of a fade cannot
+    // Reserve the ordinary outline first so enhanced coverage cannot
     // displace later styles, adjustments or a previously supported fill.
     const [outline] = effects;
-    if (effects.length === 1 && outline.fadingRaster && outline.fallback) {
-      fades.push({ layer, effect: outline });
+    if (effects.length === 1 && (outline.fadingRaster || outline.compoundContour) && outline.fallback) {
+      const upgrades = outline.compoundContour ? compounds : fades;
+      upgrades.push({ layer, effect: outline });
       effects = [outline.fallback];
     }
     // A new fill must not displace a later existing stroke or adjustment.
@@ -1040,11 +1046,14 @@ function planStyles(
       work += effect.workPixels;
     }
   }
-  for (const { layer, effect } of fades) {
+  // Give existing raster refinements priority regardless of layer order.
+  for (const { layer, effect } of [...fades, ...compounds]) {
     const original = layer.effects?.[0];
     if (!original || original !== effect.fallback) continue;
     const extra = effect.workPixels - original.workPixels;
-    if (work + extra <= MAX_LAYER_EFFECT_WORK_PIXELS) {
+    const peak = Math.max(scratch, effect.transientBytes);
+    if (bytes + peak <= LIMITS.maxDecodedDocumentBytes && work + extra <= MAX_LAYER_EFFECT_WORK_PIXELS) {
+      scratch = peak;
       layer.effects = [effect];
       work += extra;
     }

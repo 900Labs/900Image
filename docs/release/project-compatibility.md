@@ -150,11 +150,26 @@ On 27 December 2026 we repeated the [18-file comparison](#translucent-strokes-gr
 | WebKit | 2,149 | 1,789 |
 | Differences of at least 128 levels, each browser | 220 | 111 |
 
-The remaining large differences occur on two complex shapes. Effect OutsetFrame accounts for 60 and Effect InsetFrame copy for 51. The largest alpha difference is still 244.
+At this stage two complex shapes accounted for the remaining large differences. Effect OutsetFrame had 60 and Effect InsetFrame copy had 51. The largest alpha difference was 244.
 
 The refined calculation applies to a single solid three-pixel centered stroke on eligible fading raster paint. A generated rectangle with no saved preview checks 14 positions, including a corner and the stroke above the translucent center. It checks the original paint against the same unstyled rectangle and compares both layers and the composite across Save and Load. Separate tests keep the ordinary stroke when an opacity dip or stripe interrupts a fade.
 
 The 32-layer project retained both versions after interrupted editing in two tabs in Chromium, WebKit, Firefox and installed Chrome. Chromium and WebKit also passed with workers disabled. Chromium retained the previous checkpoint when a new write exceeded its storage quota.
+
+### One-pixel compound strokes
+
+On 27 December 2026 we compared 46 [pinned PSDs](https://github.com/psd-tools/psd-tools/tree/62d8a13ead3b50e20656be9770438fdbe0763ba1/tests/psd_files) on builds `b8a616b0e016` and `ce3479f422eb`. In Chromium, WebKit and Linux Firefox, 45 exports were pixel-identical to the earlier build. Only the two one-pixel strokes on compound shapes changed in `stroke-effects.psd`. All 30 other layers kept their pixels and settings. Save and Load preserved all 32 layers and the rendered result in each browser.
+
+We compared alpha and RGB over white with the saved 8-bit Photoshop composite. A large difference means at least 128 levels in alpha or in an individual color channel. Counts below are per browser.
+
+| Region | Large alpha differences, before → after | Largest alpha error, before → after | Large color differences, before → after | Largest color error, before → after |
+|---|---:|---:|---:|---:|
+| Effect OutsetFrame | 60 → 0 | 244 → 13 | 60 → 0 | 244 → 13 |
+| Effect InsetFrame copy | 51 → 0 | 234 → 70 | 58 → 0 | 239 → 76 |
+
+Across the file, the largest error per pixel decreased at 728 pixels and increased at 48. The largest increase was 33 levels. None of those 48 pixels ended more than 44 levels from the reference. Counting even a one-level difference, alpha mismatches fell from 1,810 to 1,606 in Chromium and Firefox and from 1,789 to 1,584 in WebKit. Four large color differences remain in the separate Raster InsetFrame region.
+
+The importer traces the edge and holes without copying the saved preview. A generated PSD with no merged image checks both stroke positions, diagonal coverage, two holes, document edges and the original paint through Save and Load. Separate tests check curved edges, unsupported shapes, disagreement with stored pixels and fallback when there is too little work or memory available. See the [rendering limits](../architecture.md).
 
 ### Editing and reopening all 31 files
 
