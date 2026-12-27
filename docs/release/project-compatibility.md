@@ -171,6 +171,22 @@ Across the file, the largest error per pixel decreased at 728 pixels and increas
 
 The importer traces the edge and holes without copying the saved preview. A generated PSD with no merged image checks both stroke positions, diagonal coverage, two holes, document edges and the original paint through Save and Load. Separate tests check curved edges, unsupported shapes, disagreement with stored pixels and fallback when there is too little work or memory available. See the [rendering limits](../architecture.md).
 
+### Clipping and color overlays
+
+On 27 December 2026 we compared 54 [pinned PSDs](https://github.com/psd-tools/psd-tools/tree/62d8a13ead3b50e20656be9770438fdbe0763ba1/tests/psd_files) on builds `ce3479f422eb` and `4e7867004b2b`. Only [stroke-composite.psd](https://github.com/psd-tools/psd-tools/blob/62d8a13ead3b50e20656be9770438fdbe0763ba1/tests/psd_files/effects/stroke-composite.psd) changed in Chromium, WebKit, Linux Firefox and installed Chrome 159. Chrome reloaded the cached editor and ran the comparison offline. In each browser the other 53 exports were pixel-identical to the earlier build.
+
+We compared alpha separately and measured the largest RGB channel difference at each pixel over white against the saved Photoshop composite. All 65,536 alpha values matched on both builds. In each browser 6,037 pixels came closer to the reference and none moved further away. Both upper examples matched exactly. The lower examples with masked gradients still differ by up to two levels.
+
+| Browser | Pixels with any RGB difference, before → after | At least 128 levels, before → after | Largest difference, before → after |
+|---|---:|---:|---:|
+| Chromium and Linux Firefox, each | 14,520 → 9,424 | 3,756 → 0 | 255 → 2 |
+| WebKit | 14,416 → 9,612 | 3,756 → 0 | 255 → 2 |
+| Chrome offline | 14,108 → 9,010 | 3,756 → 0 | 255 → 2 |
+
+The original ten layers kept their paint, settings and four masks. Two solid color overlays, four rectangular borders and four inside strokes now appear as separate clipped pixel layers. Save and Load preserved all 20 layers and the rendered result in each browser.
+
+Four generated files without a saved composite check the overlay alone, a two-pixel inset, a later clipped sibling, rectangular borders and a gradient above the clipped paint. The tests also check mask holes and partial opacity. Unsupported combinations or insufficient space can leave out the extra layers. See the [import limits](../architecture.md) and [editing instructions](../user-guide.md#clipping-layers).
+
 ### Editing and reopening all 31 files
 
 We repeated both save and reload steps in Chromium and WebKit with 17 more files. These were the six complete adjustment stacks, the centered and inside stroke size tests, `stroke-effects.psd`, `double-stroke-effects.psd`, all five nested compositions and the two isolated groups.

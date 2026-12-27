@@ -7,6 +7,7 @@ import { drawPsdAdjustmentStack } from './psd-adjustment-stack';
 import { createPsdAdjustmentPlan, planPsdBrightness, type PsdAdjustmentPlan } from './psd-brightness';
 import { planPsdColorAdjustment } from './psd-color-adjustments';
 import { drawPsdGroup } from './psd-group-composite';
+import { applyClippedStyles } from './psd-clipping';
 import { planPsdGroup, type PsdGroupPlan } from './psd-group-plan';
 import { hasDefaultBlendRanges, isolatedStrokeFrame, MAX_LAYER_EFFECT_WORK_PIXELS, planPsdClippedStrokes, planPsdEffects, type PsdEffectPlan } from './psd-effects';
 import { planPsdGradient, type PsdGradientPlan } from './psd-gradient';
@@ -62,7 +63,8 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
   const width = psd.width;
   const height = psd.height;
   validateCanvasSize(width, height, 'PSD canvas');
-  const { items, groupMaskUsage, documentAdjustments, approximate: approximateStructure } = collectPsdLayers(psd, getCompositeImageData);
+  const { items, groupMaskUsage, documentAdjustments, clipBudget, approximate: approximateStructure } =
+    collectPsdLayers(psd, getCompositeImageData);
   let approximate = approximateStructure;
   const layers: Layer[] = [];
   const groupPixels = new Map<PsdRasterMask, PixelData>();
@@ -197,6 +199,7 @@ export async function importPsdFromBuffer(buffer: ArrayBuffer): Promise<PsdImpor
   }
 
   textReference = undefined;
+  if (clipBudget) applyClippedStyles(psd, items, layers, clipBudget);
   const starts = await insertPsdStyles(items, layers, width, height, decodeAdditionalMask);
   for (const { index, adjustments } of documentAdjustments) {
     // Include previous snapshots, but never the next layer or its shadows.
@@ -324,7 +327,7 @@ async function insertPsdStyles(items: ImportablePsdLayer[], layers: Layer[], wid
     if (item.gradient) insertGradient(layers, i, item, item.gradient);
     if (above.length) {
       let end = i + 1;
-      // A paired stroke on a clipped child belongs below later siblings.
+      // The child's effects belong below later siblings and the host's effects.
       if (!item.clipped) while (layers[end]?.clipped) end++;
       layers.splice(end, 0, ...above);
     }
@@ -769,7 +772,7 @@ function collectPsdLayers(psd: Psd, readComposite?: ReadComposite) {
   }
   planTextChecks(psd, result, styles.bytes, lastSkipped);
   return { items: result, approximate: approximate || styles.approximate, groupMaskUsage,
-    documentAdjustments: styles.documentAdjustments };
+    documentAdjustments: styles.documentAdjustments, clipBudget: styles.clipBudget };
 }
 
 // A Normal group with one raster base has a known local backdrop, even
@@ -1058,7 +1061,10 @@ function planStyles(
       work += extra;
     }
   }
-  return { approximate, bytes, documentAdjustments };
+  // The text reference is released before new clipping paints are allocated.
+  // Leave document snapshots alone since their input work is already fixed.
+  const clipBudget = rgb8 && !documentAdjustments.length ? { count, bytes, scratch, work } : undefined;
+  return { approximate, bytes, documentAdjustments, clipBudget };
 }
 
 // Adjacent outlines can touch even when the underlying paint is separate.

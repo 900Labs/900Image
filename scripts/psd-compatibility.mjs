@@ -395,6 +395,102 @@ function clippedDoubleStrokeFixture() {
   ] });
 }
 
+function clippedColorOverlayFixture(inset) {
+  const prefix = inset ? 'With inset' : 'Overlay only';
+  const names = [`${prefix} base`, `${prefix} paint`, `${prefix} later clip`];
+  const child = imageData(9, 8, (x, y) => x === 7 && y === 5 ? [0, 0, 0, 0] : [0, 255, 0, 255]);
+  const effects = { scale: 1, solidFill: [{ enabled: true, blendMode: 'normal', opacity: 1, color: { r: 0, g: 0, b: 255 } }] };
+  if (inset) effects.stroke = [{ enabled: true, position: 'inside', fillType: 'color', blendMode: 'normal',
+    color: { r: 255, g: 255, b: 0 }, opacity: 1, size: { units: 'Pixels', value: 2 } }];
+  const buffer = writePsdBuffer({
+    width: 16, height: 13,
+    imageResources: { versionInfo: { hasRealMergedData: false, writerName: '', readerName: '', fileVersion: 1 } },
+    children: [
+      { name: names[0], left: 2, top: 2, imageData: solid(12, 10, [255, 0, 0]),
+        mask: { left: 4, top: 3, defaultColor: 255, imageData: imageData(8, 8, (x, y) => {
+          const value = x === 2 && y === 2 ? 0 : y === 3 && (x === 0 || x === 3) ? 128 : 255;
+          return [value, value, value];
+        }) },
+      },
+      { name: names[1], left: 4, top: 3, clipping: true, imageData: child, effects },
+      { name: names[2], left: 5, top: 8, clipping: true, imageData: solid(2, 1, [255, 0, 255]) },
+    ],
+  });
+  const parsed = readFixturePixels(buffer, { skipCompositeImageData: true });
+  assert.equal(parsed.imageResources.versionInfo.hasRealMergedData, false);
+  assert.deepEqual(parsed.children[1].imageData, child);
+  assert.deepEqual(parsed.children[1].effects.solidFill, effects.solidFill);
+  assert.deepEqual(parsed.children[1].effects.stroke, effects.stroke);
+  return { buffer, names, child };
+}
+
+function clippedVectorBordersFixture(hostEffects = false) {
+  const rgb = ([r, g, b]) => ({ r, g, b });
+  function rectangle(name, left, top, width, height, paint, border, borderWidth) {
+    return {
+      name, left: left - 1, top: top - 1, opacity: 1, blendMode: 'normal',
+      imageData: imageData(width + 2, height + 2, (x, y) => {
+        const distance = Math.min(x - 1, y - 1, width - x, height - y);
+        return distance < 0 ? [0, 0, 0, 0] : distance < borderWidth ? border : paint;
+      }),
+      vectorMask: { paths: [{ open: false, operation: 'combine', fillRule: 'even-odd', knots: [
+        [left, top], [left + width, top], [left + width, top + height], [left, top + height],
+      ].map(([x, y]) => ({ linked: false, points: [x, y, x, y, x, y] })) }] },
+      vectorFill: { type: 'color', color: rgb(paint) },
+      vectorStroke: {
+        strokeEnabled: true, fillEnabled: true, lineWidth: { units: 'Pixels', value: borderWidth },
+        lineDashOffset: { units: 'Points', value: 0 }, miterLimit: 100, lineCapType: 'butt', lineJoinType: 'miter',
+        lineAlignment: 'inside', scaleLock: false, strokeAdjust: false, lineDashSet: [],
+        opacity: 1, blendMode: 'normal', resolution: 72, content: { type: 'color', color: rgb(border) },
+      },
+    };
+  }
+  const parent = {
+    ...rectangle(hostEffects ? 'Parent with effects' : 'Parent', 2, 5, 17, 16, [180, 180, 180], [255, 0, 0], 3),
+    mask: { left: 8, top: 5, defaultColor: 255, imageData: imageData(10, 10, (x, y) => {
+      const hole = (x === 1 && y === 1) || (hostEffects && ((x === 4 && y === 5) || (x === 9 && y === 6)));
+      const gray = hole ? 0 : x === 8 && y === 6 ? 128 : 255;
+      return [gray, gray, gray];
+    }) },
+  };
+  if (hostEffects) parent.effects = { scale: 1,
+    gradientOverlay: [{ enabled: true, blendMode: 'normal', opacity: 0.5, align: true, type: 'linear', angle: 0, scale: 1,
+      gradient: { name: 'Constant warm color', type: 'solid', smoothness: 1,
+        colorStops: [0, 1].map(location => ({ color: { r: 248, g: 232, b: 208 }, location, midpoint: 0.5 })),
+        opacityStops: [0, 1].map(location => ({ opacity: 1, location, midpoint: 0.5 })),
+      } }],
+    stroke: [{ enabled: true, position: 'inside', fillType: 'color', blendMode: 'normal',
+      color: { r: 0, g: 255, b: 0 }, opacity: 1, size: { units: 'Pixels', value: 2 } }],
+  };
+  const child = {
+    ...rectangle('Child', 8, 2, 16, 16, [128, 128, 255], [0, 0, 255], 4), clipping: true,
+    effects: { scale: 1,
+      solidFill: [{ enabled: true, opacity: 1, blendMode: 'normal', color: { r: 8, g: 24, b: 80 } }],
+      stroke: [{ enabled: true, position: 'inside', fillType: 'color', blendMode: 'normal',
+        color: { r: 255, g: 255, b: 0 }, opacity: 1, size: { units: 'Pixels', value: 2 } }],
+    },
+  };
+  const buffer = writePsdBuffer({
+    width: 32, height: 32, children: [parent, child],
+    imageResources: { versionInfo: { hasRealMergedData: false, writerName: '', readerName: '', fileVersion: 1 } },
+  });
+  const parsed = readFixturePixels(buffer, { skipCompositeImageData: true });
+  assert.equal(parsed.imageResources.versionInfo.hasRealMergedData, false);
+  for (const [actual, expected] of [[parsed.children[0], parent], [parsed.children[1], child]]) {
+    assert.deepEqual(actual.imageData, expected.imageData);
+    assert.deepEqual(actual.vectorMask.paths, expected.vectorMask.paths);
+    assert.deepEqual(actual.vectorFill, expected.vectorFill);
+    assert.deepEqual(actual.vectorStroke, expected.vectorStroke);
+  }
+  if (hostEffects) {
+    assert.deepEqual(parsed.children[0].effects.gradientOverlay, parent.effects.gradientOverlay);
+    assert.deepEqual(parsed.children[0].effects.stroke, parent.effects.stroke);
+  }
+  assert.deepEqual(parsed.children[1].effects.solidFill, child.effects.solidFill);
+  assert.deepEqual(parsed.children[1].effects.stroke, child.effects.stroke);
+  return { buffer, parent, child };
+}
+
 function reducedOpacityStrokePairFixture() {
   return writePsdBuffer({ width: 12, height: 10, children: [
     { name: 'Translucent rectangle', left: 3, top: 2, opacity: 128 / 255,
@@ -1374,6 +1470,118 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         assert([outside, rectangle, inside].every(layer => layer.clipped === true));
         assert.deepEqual(pixelAt(await decodePng(page, base.dataUrl), 0, 0), [180, 30, 30, 255]);
         assert.deepEqual(pixelAt(await decodePng(page, rectangle.dataUrl), 0, 2), [0, 180, 0, 255]);
+      });
+      for (const inset of [false, true]) {
+        const { buffer, names: [baseName, childName, laterName], child } = clippedColorOverlayFixture(inset);
+        const overlayName = childName + ' / Color Overlay';
+        const layerNames = [baseName, childName, overlayName, ...(inset ? [childName + ' / Stroke'] : []), laterName];
+        const overlay = [0, 0, 255, 255];
+        const stroke = [255, 255, 0, 255];
+        const red = [255, 0, 0, 255];
+        const clear = [0, 0, 0, 0];
+        await checkAdvanced(inset ? 'clipped-overlay-with-inset' : 'clipped-color-overlay', buffer, layerNames, 3, [
+          [1, 6, clear, 'outside the offset parent'],
+          [2, 7, red, 'the mask defaults to white outside its own bounds'],
+          [6, 5, clear, 'the parent mask hole clips all the generated paint'],
+          [5, 7, inset ? stroke : overlay, 'the inset covers the second inner pixel'],
+          [6, 7, overlay, 'the third inner pixel keeps the overlay'],
+          [11, 8, red, 'transparent child pixels leave the parent paint visible'],
+          [5, 8, [255, 0, 255, 255], 'the later authored clip is above both effects'],
+        ], async project => {
+          const [base, source, effect] = project.layers;
+          assert(!base.clipped && base.maskEnabled && base.maskDataUrl);
+          assert.deepEqual([base.x, base.y, source.x, source.y], [2, 2, 4, 3]);
+          assert(project.layers.slice(1).every(layer => layer.clipped && layer.visible && layer.opacity === 1 && layer.blendMode === 'normal'));
+          const mask = await decodePng(page, base.maskDataUrl);
+          assert.equal(pixelAt(mask, 4, 3)[3], 0, 'Editable parent mask hole');
+          assert.equal(pixelAt(mask, 5, 4)[3], 128, 'Editable parent mask retains partial alpha');
+          assert.deepEqual((await decodePng(page, source.dataUrl)).pixels, [...child.data], 'Original clipped paint');
+          const effectPaint = await decodePng(page, effect.dataUrl);
+          assert.deepEqual(pixelAt(effectPaint, 7 - effect.x, 6 - effect.y), overlay, 'Editable overlay independent of the parent mask');
+          assert.deepEqual(pixelAt(effectPaint, 11 - effect.x, 8 - effect.y), clear, 'The overlay preserves the child hole');
+          if (inset) {
+            const insetLayer = project.layers[3];
+            const insetPaint = await decodePng(page, insetLayer.dataUrl);
+            assert.deepEqual(pixelAt(insetPaint, 5 - insetLayer.x, 7 - insetLayer.y), stroke, 'Editable two-pixel inset');
+          }
+        }, exported => {
+          checkRasterPixel(pixelAt(exported, 7, 6), [0, 0, 255, 128], 'Overlay preserves the partial parent alpha');
+          checkRasterPixel(pixelAt(exported, 4, 6), [...(inset ? stroke : overlay).slice(0, 3), 128],
+            'The edge paint preserves the partial parent alpha');
+        });
+      }
+      const borders = clippedVectorBordersFixture();
+      const parentRed = [255, 0, 0, 255];
+      const childBlue = [0, 0, 255, 255];
+      const insetYellow = [255, 255, 0, 255];
+      const darkOverlay = [8, 24, 80, 255];
+      const clearBorder = [0, 0, 0, 0];
+      await checkAdvanced('clipped-vector-borders', borders.buffer, [
+        'Parent', 'Child', 'Child / Color Overlay', 'Child / Stroke', 'Parent / Vector Stroke',
+      ], 3, [
+        [1, 12, clearBorder, 'transparent parent padding'],
+        [7, 12, [180, 180, 180, 255], 'transparent child padding leaves the parent paint'],
+        [20, 12, clearBorder, 'the child clips to the parent'],
+        [9, 12, insetYellow, 'the two-pixel inset covers the baked child border'],
+        [10, 12, childBlue, 'the baked child border survives the color overlay'],
+        [11, 12, childBlue, 'all four pixels of the baked child border are retained'],
+        [12, 12, darkOverlay, 'the color overlay covers the child fill'],
+        [16, 12, parentRed, 'the parent vector border covers the child overlay'],
+        [10, 6, parentRed, 'the parent vector border covers the baked child border'],
+        [9, 5, parentRed, 'the parent vector border covers the child inset'],
+        [9, 6, clearBorder, 'the parent mask hole clips all the generated paint'],
+      ], async project => {
+        const [parent, child, overlay, inset, vector] = project.layers;
+        assert(!parent.clipped && parent.maskEnabled && parent.maskDataUrl);
+        assert(project.layers.slice(1).every(layer => layer.clipped && layer.visible && layer.opacity === 1 && layer.blendMode === 'normal'));
+        for (const [layer, source] of [[parent, borders.parent], [child, borders.child]]) {
+          assert.deepEqual([layer.x, layer.y, layer.width, layer.height], [source.left, source.top, source.imageData.width, source.imageData.height]);
+          const actual = await decodePng(page, layer.dataUrl);
+          assert.deepEqual(actual.pixels, [...source.imageData.data], 'Original baked raster paint');
+        }
+        const mask = await decodePng(page, parent.maskDataUrl);
+        assert.equal(pixelAt(mask, 9 - parent.x, 6 - parent.y)[3], 0, 'Editable parent mask hole');
+        const overlayPaint = await decodePng(page, overlay.dataUrl);
+        assert.deepEqual(pixelAt(overlayPaint, 10 - overlay.x, 12 - overlay.y), clearBorder, 'The overlay leaves the blue border unpainted');
+        assert.deepEqual(pixelAt(overlayPaint, 12 - overlay.x, 12 - overlay.y), darkOverlay, 'Editable color overlay');
+        const insetPaint = await decodePng(page, inset.dataUrl);
+        assert.deepEqual(pixelAt(insetPaint, 9 - inset.x, 12 - inset.y), insetYellow, 'Editable inner stroke');
+        const vectorPaint = await decodePng(page, vector.dataUrl);
+        assert.deepEqual(pixelAt(vectorPaint, 9 - vector.x, 5 - vector.y), parentRed, 'Editable parent vector stroke');
+        assert.deepEqual(pixelAt(vectorPaint, 12 - vector.x, 12 - vector.y), clearBorder, 'The vector stroke leaves the parent fill unpainted');
+      }, exported => {
+        checkRasterPixel(pixelAt(exported, 16, 11), [255, 0, 0, 128], 'The top border retains the partial parent mask alpha');
+      });
+      const host = clippedVectorBordersFixture(true);
+      const hostName = host.parent.name;
+      const hostGreen = [0, 255, 0, 255];
+      const gradedChild = [128, 128, 144, 255];
+      await checkAdvanced('clipped-vector-host-effects', host.buffer, [
+        hostName, 'Child', 'Child / Color Overlay', 'Child / Stroke',
+        hostName + ' / Gradient', hostName + ' / Vector Stroke', hostName + ' / Stroke',
+      ], 3, [
+        [10, 5, hostGreen, 'the host inset covers the child and parent vector border'],
+        [13, 6, hostGreen, 'the green inset reaches the second row'],
+        [13, 7, parentRed, 'the third red row stays above the gradient'],
+        [15, 8, gradedChild, 'the gradient recolors the clipped child instead of the host fill'],
+        [9, 6, clearBorder, 'the mask hole survives beneath all the styles'],
+        [12, 10, clearBorder, 'the interior mask hole remains clear'],
+        [12, 12, hostGreen, 'the inset extends two pixels from the clear mask'],
+        [12, 13, gradedChild, 'the inset leaves paint three pixels from the clear mask alone'],
+      ], async project => {
+        const [base, , , , gradient, , inset] = project.layers;
+        assert(!base.clipped && base.maskEnabled && base.maskDataUrl);
+        assert(project.layers.slice(1).every(layer => layer.clipped && layer.visible && layer.blendMode === 'normal'));
+        assert.equal(gradient.opacity, 0.5);
+        assert.equal(inset.opacity, 1);
+        const insetPaint = await decodePng(page, inset.dataUrl);
+        // One across and two up from the hole, the disk reaches 3 - sqrt(5) pixels.
+        checkRasterPixel(pixelAt(insetPaint, 13 - inset.x, 8 - inset.y),
+          [0, 255, 0, Math.round((3 - Math.sqrt(5)) * 256)], 'Antialiased inset at a diagonal');
+        assert.deepEqual(pixelAt(insetPaint, 12 - inset.x, 12 - inset.y), hostGreen, 'Editable masked inset');
+        assert.deepEqual(pixelAt(insetPaint, 12 - inset.x, 13 - inset.y), clearBorder, 'Editable inset stops at two pixels');
+      }, exported => {
+        checkRasterPixel(pixelAt(exported, 16, 11), [0, 255, 0, 128], 'The green inset retains exact partial mask alpha');
       });
       await checkAdvanced('reduced-opacity-stroke-pair', reducedOpacityStrokePairFixture(), [
         'Translucent rectangle / Stroke', 'Translucent rectangle', 'Translucent rectangle / Stroke',

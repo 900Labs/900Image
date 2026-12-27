@@ -1,9 +1,10 @@
 import { writePsd, type BezierPath, type Layer as PsdLayer, type LayerEffectStroke } from 'ag-psd';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { Layer, Rect } from '../types';
 import { planCompoundContour } from '../utils/psd-compound';
 import { planPsdEffects } from '../utils/psd-effects';
 import { importPsdFromBuffer } from '../utils/psd-import';
+import { mockCanvasCopy } from './mock-canvas-copy';
 
 const page = { width: 24, height: 20 };
 const frame = { x: 4, y: 4, width: 12, height: 10 };
@@ -51,28 +52,6 @@ function plan(source: PsdLayer, siblings: PsdLayer[] = [], bounds = frame) {
 function hasCoverage(x: number, y: number) {
   return contours.filter(({ x: left, y: top, width, height }) =>
     x >= left && x < left + width && y >= top && y < top + height).length % 2 === 1;
-}
-
-// The test canvas lacks drawImage and returns a fresh context on each call.
-function mockCanvasCopy() {
-  const getContext = HTMLCanvasElement.prototype.getContext;
-  const contexts = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
-  return vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
-    this: HTMLCanvasElement, type: string, ...args: unknown[]
-  ) {
-    const existing = contexts.get(this);
-    if (existing && type === '2d') return existing;
-    const ctx = Reflect.apply(getContext, this, [type, ...args]) as CanvasRenderingContext2D | null;
-    if (type !== '2d' || !ctx) return ctx;
-    contexts.set(this, ctx);
-    ctx.drawImage = (image: CanvasImageSource, ...args: number[]) => {
-      // Preserve the imported raster when it is copied to its editor layer.
-      if (!(image instanceof HTMLCanvasElement) || args.length !== 2) return;
-      const source = contexts.get(image);
-      if (source) ctx.putImageData(source.getImageData(0, 0, image.width, image.height), args[0], args[1]);
-    };
-    return ctx;
-  });
 }
 
 // The canvas mock stores complete writes and cannot crop a one-pixel read.

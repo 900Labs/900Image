@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the chosen language and shortcut preference across offline reloads when browser storage is available.
 
 ### Fixed
+- Preserve solid color overlays on supported clipped Photoshop layers. Keep rectangular borders visible above the clipped paint and apply the base mask once.
 - Follow the outer edge and holes of supported fading Photoshop shapes with a one-pixel inside or outside stroke. The outline and original paint remain separately editable.
 - Restore the coverage of three-pixel centered strokes on supported fading raster layers in Photoshop files. Hide the stroke to reveal the original paint.
 - Keep the inner part of a three-pixel solid outside stroke opaque on supported fading raster shapes in Photoshop files. The original paint and the outline remain separately editable.

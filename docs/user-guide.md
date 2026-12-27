@@ -20,6 +20,10 @@ Some nested Normal and Screen groups open with one visible layer named **/ Compo
 
 Each copy records the visible result of earlier adjustments at import time. Changing a lower mask or repainting the original does not update the copies above it. Hide the copies from the top down to see the original or work on it. Check colors where hue ranges overlap. Complex nested adjustments and document adjustments over transparency can be missing.
 
+A clipped layer can open with a separate **/ Color Overlay** layer above it. Lower the overlay’s opacity to bring back the original color. On some rectangles, **/ Vector Stroke** keeps the base border visible above the clipped artwork. These are pixel layers. If you repaint or hide the original, edit or hide its effects separately.
+
+This works for a single solid Normal overlay on the first clipped layer when its pixels are either fully opaque or clear. The base can have a mask with soft edges. A mask on the clipped layer, translucent paint or a more complex mix of effects can leave the overlay out. [See the comparison with Photoshop](release/project-compatibility.md#clipping-and-color-overlays).
+
 Look for **/ Shadow** and **/ Stroke** layers. Supported shadows and solid outside strokes appear beneath the original. Inside strokes follow the inner edge. Centered strokes cover both sides of the edge. Both sit above the original. When a clipped shape has a supported pair of solid inside and outside strokes, the two **/ Stroke** layers surround it in the stack. Both stay clipped to the same base.
 
 On a simple paint layer with reduced opacity, the inside stroke can clip to the paint while the outside stroke sits behind it. A solid outline can also follow the edge of a shape where its fill fades to transparent. If the project reaches an import limit, only the outside stroke may fit.
