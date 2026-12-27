@@ -881,6 +881,7 @@ function planStyles(
   psd: Psd, items: ImportablePsdLayer[], bytes: number, runs: DocumentAdjustmentRun[], maskWork: number,
   readComposite?: ReadComposite,
 ) {
+  const fades: { layer: ImportablePsdLayer; effect: PsdEffectPlan }[] = [];
   const sampled: { layer: ImportablePsdLayer; effect: PsdEffectPlan }[] = [];
   let count = items.length;
   let scratch = 0;
@@ -965,9 +966,16 @@ function planStyles(
     // Expanding a shadow outside an inherited group mask would expose
     // otherwise hidden pixels. Keep those cases on the approximation path.
     if (layer.inheritedMasks.length || (eligible && items[index + 1]?.clipped)) continue;
-    const effects = eligible ? planPsdEffects(layer.source, layer, psd.imageResources?.globalAngle, psd, layer.layerOpacity)
+    let effects = eligible ? planPsdEffects(layer.source, layer, psd.imageResources?.globalAngle, psd, layer.layerOpacity)
       : canPairStrokes(layer, items[index - 1]) ? planPsdClippedStrokes(layer.source, layer) : [];
     if (!effects.length) continue;
+    // Reserve the ordinary outline first so the extra work of a fade cannot
+    // displace later styles, adjustments or a previously supported fill.
+    const [outline] = effects;
+    if (effects.length === 1 && outline.fadingRaster && outline.fallback) {
+      fades.push({ layer, effect: outline });
+      effects = [outline.fallback];
+    }
     // A new fill must not displace a later existing stroke or adjustment.
     if (effects.length === 1 && effects[0].sampledStroke) {
       sampled.push({ layer, effect: effects[0] });
@@ -1030,6 +1038,15 @@ function planStyles(
     if (reserve(retained, effect.transientBytes)) {
       layer.effects = [effect];
       work += effect.workPixels;
+    }
+  }
+  for (const { layer, effect } of fades) {
+    const original = layer.effects?.[0];
+    if (!original || original !== effect.fallback) continue;
+    const extra = effect.workPixels - original.workPixels;
+    if (work + extra <= MAX_LAYER_EFFECT_WORK_PIXELS) {
+      layer.effects = [effect];
+      work += extra;
     }
   }
   return { approximate, bytes, documentAdjustments };

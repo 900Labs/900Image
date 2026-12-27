@@ -333,6 +333,27 @@ describe('PSD style admission and placement', () => {
     }
   });
 
+  it.each([0, 1])('spends only spare work on a fading stroke with %i visits left', async spare => {
+    const card = styled();
+    delete card.effects!.dropShadow;
+    const [outline] = effects.planPsdEffects(card, { x: 0, y: 0, width: 2, height: 1 });
+    const simple = { ...outline, draw: vi.fn() };
+    const fade = { ...outline, workPixels: outline.workPixels + 1, draw: vi.fn(),
+      fadingRaster: true as const, fallback: simple };
+    const fill = { ...outline, draw: vi.fn(), sampledStroke: { rampBytes: 16_388 },
+      workPixels: effects.MAX_LAYER_EFFECT_WORK_PIXELS - simple.workPixels - spare };
+    const planner = vi.spyOn(effects, 'planPsdEffects').mockReturnValueOnce([fade]).mockReturnValueOnce([fill]);
+    try {
+      const { layers } = await load([card, { ...card, name: 'Final' }]);
+      expect(layers.map(l => l.name)).toEqual(['Card / Stroke', 'Card', 'Final / Stroke', 'Final']);
+      expect(fill.draw).toHaveBeenCalledOnce();
+      expect(simple.draw).toHaveBeenCalledTimes(1 - spare);
+      expect(fade.draw).toHaveBeenCalledTimes(spare);
+    } finally {
+      planner.mockRestore();
+    }
+  });
+
   it('charges the cumulative rendering work across independent bases', async () => {
     // Keep the fixture tiny while simulating two costly, individually valid shadows.
     const plan = effects.planPsdEffects(styled(), { x: 0, y: 0, width: 2, height: 1 })[0];
