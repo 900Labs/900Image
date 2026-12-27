@@ -116,7 +116,11 @@ Large masked projects can still exhaust browser memory during Restore, Save, Und
 
 ### Export and print
 
-Choose **Export** to create PNG, JPEG, or WebP output. Flatten to include the visible composite, including masks and adjustments. Active-layer export uses the layer's raw pixels and its own aspect ratio when resizing. Choose **Print** for paper size, orientation, fit, and margins. Allow the print popup if the browser blocks it. Batch processing accepts multiple images for resize, format conversion, and adjustments.
+Choose **Export** to create PNG, JPEG, or WebP output. Flatten to include the visible composite, including masks and adjustments. Active-layer export uses the layer's raw pixels and its own aspect ratio when resizing. Choose **Print** for paper size, orientation, fit, and margins. Allow the print popup if the browser blocks it.
+
+In **Batch Processing**, select up to 50 images, choose the output settings and click **Process**. When more than one conversion succeeds, **Download All (ZIP)** saves the finished images together. Extract the ZIP to use them, or choose **Download** on a result row to save one image directly. Duplicate names get a number so both images survive extraction. A single successful result downloads as an image. Failed conversions stay listed and are left out of the ZIP.
+
+Changing the file selection clears the previous results. Download them first. If the editor cannot prepare the ZIP, you can still download the successful images individually. After several rapid downloads the next one may pause briefly. Check your browser’s downloads before closing the editor.
 
 WebP export depends on the browser's canvas encoder. When the browser cannot produce a valid WebP, the format is disabled with a message. PNG and JPEG remain available when their encoders work.
 

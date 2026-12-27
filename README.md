@@ -43,7 +43,7 @@ Let the production app finish loading so the service worker can cache it. If you
 1. Choose **Open** or drag an image onto the canvas. Keep the original PSD if you import layered artwork.
 2. Crop or resize the image. Add a layer for text or brushwork. To hide part of a pixel layer, select it, choose **Add layer mask**, turn on **Paint mask** and choose **Hide**.
 3. Choose **Save** to download an editable JSON project. Use **Load** to reopen that file later.
-4. Choose **Export** for PNG, JPEG or WebP where supported. Use **Batch** to resize or convert several images, or **Print** to preview a page.
+4. Choose **Export** for PNG, JPEG or WebP where supported. Use **Batch** to resize or convert several images, or **Print** to preview a page. The development build saves multiple batch results in [one ZIP](docs/user-guide.md#export-and-print).
 
 ## Features
 
@@ -74,7 +74,7 @@ The editor periodically saves [recovery copies](docs/user-guide.md#recover-a-pro
 
 ## Performance and limits
 
-The editor uses Canvas 2D and loads the PSD parser on demand. In the development build measured on 14 December 2026, the editor script was about 133 kB and the optional PSD parser was about 84 kB, both gzipped.
+The editor uses Canvas 2D and loads the PSD parser on demand. In the development build measured on 27 December 2026, the editor script was about 145 kB and the optional PSD parser was about 84 kB, both gzipped.
 
 | Resource | Limit |
 | --- | --- |

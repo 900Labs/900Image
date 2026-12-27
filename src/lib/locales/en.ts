@@ -238,6 +238,7 @@ export const en: Record<string, string> = {
   'batch.chooseFiles': 'Click to select files or drag and drop them here',
   'batch.complete': 'Batch processing complete',
   'batch.downloadAll': 'Download All',
+  'batch.archiveFailed': 'Could not create the ZIP. Download the images individually.',
   'batch.failed': 'Files that failed during batch processing: {count}.',
   'batch.fileFailed': 'Processing failed',
   'batch.fileLimit': 'The batch limit is {count} files. Extra files were skipped.',

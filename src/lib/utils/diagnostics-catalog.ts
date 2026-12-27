@@ -8,6 +8,9 @@ export const fallbackDiagnostic: DiagnosticRow = [
 ];
 
 export const diagnosticMessages: readonly DiagnosticRow[] = [
+  ['Too many downloads at once. Try again in a moment.',
+    'Demasiadas descargas a la vez. Vuelve a intentarlo en un momento.', 'Trop de téléchargements simultanés. Réessayez dans un instant.', 'Muitos downloads ao mesmo tempo. Tente novamente em instantes.',
+    'هناك تنزيلات كثيرة في الوقت نفسه. حاول مرة أخرى بعد قليل.', 'एक साथ बहुत सारे डाउनलोड हो रहे हैं। थोड़ी देर बाद फिर कोशिश करें।', 'Vipakuliwa vingi kwa wakati mmoja. Jaribu tena baada ya muda mfupi.'],
   ['Unexpected error',
     'Error inesperado', 'Erreur inattendue', 'Erro inesperado',
     'خطأ غير متوقع', 'अनपेक्षित त्रुटि', 'Hitilafu isiyotarajiwa'],

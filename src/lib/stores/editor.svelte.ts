@@ -1985,14 +1985,14 @@ class EditorStore {
     const saved = job && await job;
     let format: number;
     if (saved) {
-      downloadProjectBlob(saved.blob);
+      await downloadProjectBlob(saved.blob);
       format = saved.version;
     } else {
       // A failed worker may have yielded to edits. Never silently recapture
       // newer pixels (or a different document) for the original Save click.
       if (job) this.assertUnchanged(version);
       const project = await exportProject(this.layers, this.width, this.height, activeLayerId);
-      downloadProject(project);
+      await downloadProject(project);
       format = project.version;
     }
     if (version === this.changeVersion && document === this.documentVersion) this.isDirty = false;
