@@ -1,11 +1,11 @@
-import type { Layer } from 'ag-psd';
+import type { BezierPath, Layer } from 'ag-psd';
 import type { Point, Rect } from '../types';
 
 const MAX_KNOTS = 256;
 const PSD_PATH_FRACTION = 2 ** 24;
 const PSD_PATH_RANGE = 128;
 
-interface Knot {
+export interface Knot {
   incoming: Point;
   anchor: Point;
   outgoing: Point;
@@ -42,18 +42,9 @@ export function planPsdVector(
       path.knots.length < 2 || path.knots.length > MAX_KNOTS) return;
   const fillRule = path.fillRule === 'even-odd' ? 'evenodd' : 'nonzero';
 
-  const points: Point[] = [];
-  const knots: Knot[] = [];
-  for (const knot of path.knots) {
-    if (knot.points.length !== 6) return;
-    const incoming = readPoint(knot.points[0], knot.points[1], width, height);
-    const anchor = readPoint(knot.points[2], knot.points[3], width, height);
-    const outgoing = readPoint(knot.points[4], knot.points[5], width, height);
-    if (!incoming || !anchor || !outgoing) return;
-    points.push(incoming, anchor, outgoing);
-    knots.push({ incoming, anchor, outgoing });
-  }
-  if (isCollinear(points)) return;
+  const parsed = readVectorPath(path, width, height);
+  if (!parsed) return;
+  const { knots, points } = parsed;
 
   // A cubic segment stays inside the bounds of its control points. Keep the
   // conservative bounds inside the document to cap memory for off-canvas paths.
@@ -89,6 +80,21 @@ export function planPsdVector(
       ctx.restore();
     },
   };
+}
+
+export function readVectorPath(path: BezierPath, width: number, height: number) {
+  const points: Point[] = [];
+  const knots: Knot[] = [];
+  for (const knot of path.knots) {
+    if (knot.points.length !== 6) return;
+    const incoming = readPoint(knot.points[0], knot.points[1], width, height);
+    const anchor = readPoint(knot.points[2], knot.points[3], width, height);
+    const outgoing = readPoint(knot.points[4], knot.points[5], width, height);
+    if (!incoming || !anchor || !outgoing) return;
+    points.push(incoming, anchor, outgoing);
+    knots.push({ incoming, anchor, outgoing });
+  }
+  if (!isCollinear(points)) return { knots, points };
 }
 
 // Only straight, pixel-aligned sides can be checked against a pattern tile.

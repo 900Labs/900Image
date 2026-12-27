@@ -3,6 +3,7 @@ import { BLEND_MODES, type BlendMode, type Layer, type Rect } from '../types';
 import { LIMITS } from './limits';
 import { planStrokeGradient, type PsdStrokeGradientPlan } from './psd-gradient';
 import { matchesStrokePattern, planStrokePattern, type PsdStrokePatternPlan } from './psd-pattern';
+import { COMPOUND_WORK, planCompoundContour } from './psd-compound';
 import { planPsdVector, type PsdVectorPlan } from './psd-vector';
 
 const STRIP_PIXELS = 65_536;
@@ -21,6 +22,8 @@ export interface PsdEffectPlan extends Rect {
   fallback?: PsdEffectPlan;
   /** Same stroke canvas as the fallback, with more work for a fading raster. */
   fadingRaster?: true;
+  /** Thin compound vector outline checked against its separately imported paint. */
+  compoundContour?: true;
   /** Optional stroke paints are admitted after the original styles. */
   sampledStroke?: { rampBytes: number; gradient?: PsdStrokeGradientPlan; patternFrame?: Rect;
     verify?(reference: PixelData): boolean };
@@ -33,7 +36,8 @@ export interface PsdEffectPlan extends Rect {
   workPixels: number;
   /** Upper bound on raster alpha over this document-space region, before effect opacity. */
   maxAlphaIn?(rect: Rect): number;
-  draw(ctx: CanvasRenderingContext2D, base: Layer): void;
+  /** Return false before writing when the original outline is needed. */
+  draw(ctx: CanvasRenderingContext2D, base: Layer): void | false;
 }
 
 interface StrokePlan extends PsdEffectPlan {
@@ -166,9 +170,11 @@ export function planPsdEffects(
       ? planStrokeFill(effect, contour, source, documentBounds?.patterns) : undefined;
     const fadingRaster = plainStroke && (effect.position === 'outside' || effect.position === 'center') &&
       !contour && canPlanFadingRasterStroke(source, effect, bounds, scale, documentBounds?.children);
-    const plan = planStroke(effect, bounds, scale, contour, clipToBase ? 'source' : undefined, sampler, fadingRaster);
-    if (!plan) continue;
-    if (plainOutset && contour && !sampler) plan.fallback = planStroke(effect, bounds, scale);
+    const ordinary = planStroke(effect, bounds, scale, contour, clipToBase ? 'source' : undefined, sampler, fadingRaster);
+    if (!ordinary) continue;
+    if (plainOutset && contour && !sampler) ordinary.fallback = planStroke(effect, bounds, scale);
+    const plan = plainStroke && !contour && scale === 1 && effect.size?.value === 1 && effect.fillType === 'color'
+      ? planCompoundStroke(source, bounds, ordinary, effect, documentBounds) ?? ordinary : ordinary;
     strokePlans.push(plan);
     if (plan.position !== 'inside' && (!widestStroke || plan.radius > widestStroke.radius ||
         (plan.radius === widestStroke.radius && plan.above && !widestStroke.above))) {
@@ -283,6 +289,105 @@ function planStrokeContour(
     contour.x - bounds.x, contour.y - bounds.y, bounds.x + bounds.width - right, bounds.y + bounds.height - bottom,
   ];
   if (pads.every(padding => padding >= 0 && padding <= 1)) return contour;
+}
+
+function planCompoundStroke(
+  source: PsdLayer, bounds: Rect, fallback: StrokePlan, effect: LayerEffectStroke,
+  doc: Pick<Psd, 'width' | 'height' | 'children'> | undefined,
+): StrokePlan | undefined {
+  const { field, position } = fallback;
+  const raw = source.rawData;
+  const fill = source.vectorFill;
+  if (position === 'center' || !doc?.children?.length || !source.effects || !onlyStrokes(source.effects) ||
+      source.mask || source.realMask || !source.vectorMask || source.vectorMask.paths.length < 2 ||
+      fill?.type !== 'solid' || fill.style !== 'linear' || fill.opacityStops.length < 2 || fill.opacityStops.length > 64 ||
+      source.text || source.adjustment || source.placedLayer || source.filterMask || source.filterEffectsMasks?.length ||
+      source.blendClippendElements === false || raw?.colorMode !== 3 || raw.bitsPerChannel !== 8) return;
+  const stops = fill.opacityStops.map(stop => stop.opacity);
+  const low = Math.min(...stops), high = Math.max(...stops);
+  if (!(0 <= low && low < high && high <= 1)) return;
+  const transparency = raw.channels.filter(channel => channel.id === -1);
+  if (transparency.length !== 1 || !transparency[0].data?.byteLength) return;
+  const contour = planCompoundContour(source, bounds, field, doc.width, doc.height);
+  const rgb = readRgb(effect.color);
+  if (!contour || !rgb) return;
+  const pad = position === 'outside' ? 1 : 0;
+  if (!isolatedStrokeFrame(doc.children, source, {
+    x: contour.x - pad, y: contour.y - pad, width: contour.width + 2 * pad, height: contour.height + 2 * pad,
+  })) return;
+  const area = field.width * field.height;
+  const workPixels = fallback.workPixels + 20 * area + COMPOUND_WORK;
+  if (workPixels > MAX_STROKE_WORK_PIXELS) return;
+  return {
+    ...fallback, fallback, compoundContour: true, clipToBase: undefined, clip: undefined,
+    // One extra alpha plane plus bounded scanline, edge and subdivision storage.
+    workPixels, transientBytes: fallback.transientBytes + area + 128 * 1024,
+    draw(ctx, base) {
+      if (base.opacity !== 1 || (base.maskEnabled && base.mask)) return false;
+      const shape = contour.coverage();
+      if (!shape) return false;
+      const raster = readStrokeAlpha(base, fallback);
+      let fades = false;
+      for (let i = 0; i < area; i++) {
+        // Check the gradient range both ways, allowing two levels for rounding
+        // and dithering. A zero-opacity stop must not admit an unpainted island.
+        const alpha = raster[i], coverage = shape[i];
+        if (alpha > coverage * high + 2 || alpha < coverage * low - 2) return false;
+        if (!alpha && coverage && (coverage >= MIN_FADE_RANGE || !hasEdgeSupport(raster, field.width, i))) return false;
+        fades ||= alpha > 0 && alpha + MIN_FADE_RANGE <= coverage;
+      }
+      if (!fades) return false;
+      const inside = position === 'inside';
+      const inset = inside ? fallback.padding : 0;
+      writeEffect(ctx, fallback.width, fallback.height, rgb, (x, y) => {
+        const px = x + inset;
+        const py = y + inset;
+        const index = py * field.width + px;
+        const alpha = raster[index];
+        const coverage = shape[index];
+        const spread = spreadThinContour(shape, field.width, field.height, px, py, inside);
+        // The complement of the spread gives the eroded contour. Its
+        // difference from the original contour is the editable inset band.
+        if (inside) {
+          if (!coverage) return 0;
+          const band = spread + coverage - 255;
+          // The original paint and stroke share subpixel coverage in the PSD.
+          // An independent Normal layer cannot match both alpha and color
+          // there. Balance excess alpha against the loss of stroke coverage.
+          const a = Math.min(coverage, alpha) / 255;
+          const c = coverage / 255;
+          return band * (1 - (1 - c) * a / (c * (2 - a)));
+        }
+        // The exterior band and paint occupy disjoint parts of the pixel.
+        // Compensate for blending the standalone stroke behind the paint.
+        return alpha === 255 ? 0 : (spread - coverage) * 255 / (255 - alpha);
+      });
+    },
+  };
+}
+
+// Only interior pixels of the padded field can have vector coverage. A
+// diagonal neighbor alone might belong to a separate painted component.
+function hasEdgeSupport(raster: Uint8Array, width: number, i: number): boolean {
+  return !!(raster[i - 1] || raster[i + 1]) && !!(raster[i - width] || raster[i + width]);
+}
+
+const THIN_DIAGONAL_COST = 255 - fixedPointStrokeCoverage(2 - Math.SQRT2);
+function spreadThinContour(alpha: Uint8Array, width: number, height: number, x: number, y: number, inside: boolean): number {
+  // The center has a full pixel of reach. An empty sample contributes
+  // nothing, even when the remaining reach is positive.
+  const center = alpha[y * width + x];
+  if (inside ? center < 255 : center > 0) return 255;
+  let spread = 0;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const sample = samplePixel(alpha, width, height, x + dx, y + dy, 0);
+      const value = (inside ? 255 - sample : sample) - (dx && dy ? THIN_DIAGONAL_COST : 0);
+      spread = Math.max(spread, value);
+      if (spread === 255) return 255;
+    }
+  }
+  return spread;
 }
 
 function isUnboundedMaskedFill(

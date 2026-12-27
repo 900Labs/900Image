@@ -438,6 +438,51 @@ function gradientShapeOutsetFixture() {
   ] });
 }
 
+function compoundStrokeFixture() {
+  const inside = (x, y, [left, top, right, bottom]) => x >= left && x < right && y >= top && y < bottom;
+  function source(name, position, left, color) {
+    const rim = [left, 2, left + 14, 14];
+    const holes = [[left + 2, 5, left + 6, 10], [left + 8, 5, left + 12, 10]];
+    return {
+      name, left: left - 1, top: 1,
+      imageData: imageData(16, 14, (dx, dy) => {
+        const x = left + dx - 1, y = dy + 1;
+        return inside(x, y, rim) && !holes.some(hole => inside(x, y, hole))
+          ? [255, 0, 0, 104 + 4 * (x - left)] : [0, 0, 0, 0];
+      }),
+      vectorMask: { paths: [rim, ...holes].map(([x, y, right, bottom], i) => ({
+        open: false, ...(i === 0 ? { operation: 'combine' } : {}), fillRule: 'even-odd',
+        // All three subpaths wind the same way. Only even-odd cuts the holes.
+        knots: [[x, y], [right, y], [right, bottom], [x, bottom]]
+          .map(([kx, ky]) => ({ linked: false, points: [kx, ky, kx, ky, kx, ky] })),
+      })) },
+      vectorFill: {
+        type: 'solid', style: 'linear', name: 'Fading red', align: true, angle: 0, scale: 1,
+        colorStops: [0, 1].map(location => ({ color: { r: 255, g: 0, b: 0 }, location, midpoint: 0.5 })),
+        opacityStops: [104, 156].map((alpha, location) => ({ opacity: alpha / 255, location, midpoint: 0.5 })),
+      },
+      effects: { scale: 1, stroke: [{ ...outsideStroke, position, fillType: 'color', color }] },
+    };
+  }
+  const children = [
+    source('Fading compound outside', 'outside', 0, { r: 0, g: 255, b: 0 }),
+    source('Fading compound inside', 'inside', 18, { r: 0, g: 0, b: 255 }),
+  ];
+  const buffer = writePsdBuffer({
+    width: 32, height: 16, children,
+    imageResources: { versionInfo: { hasRealMergedData: false, writerName: '', readerName: '', fileVersion: 1 } },
+  });
+  const parsed = readFixturePixels(buffer, { skipCompositeImageData: true });
+  assert.equal(parsed.imageResources.versionInfo.hasRealMergedData, false);
+  for (const [i, layer] of parsed.children.entries()) {
+    assert.deepEqual(layer.vectorMask.paths, children[i].vectorMask.paths);
+    assert.equal(layer.vectorFill.style, 'linear');
+    assert.deepEqual(layer.effects.stroke, children[i].effects.stroke);
+    assert.deepEqual(layer.imageData, children[i].imageData);
+  }
+  return { buffer, children };
+}
+
 function gradientStrokeFixture() {
   const gradient = {
     name: 'Opaque RGB ramp', type: 'solid', style: 'linear', smoothness: 1,
@@ -1406,6 +1451,56 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         assert(!outside.clipped && !base.clipped);
         const paint = await decodePng(page, base.dataUrl);
         assert.deepEqual(pixelAt(paint, 2, 2), [255, 0, 0, 128]);
+      });
+      const compound = compoundStrokeFixture();
+      const greenStroke = [0, 255, 0, 255];
+      const blueStroke = [0, 0, 255, 255];
+      const clear = [0, 0, 0, 0];
+      await checkAdvanced('compound-vector-strokes', compound.buffer, [
+        'Fading compound outside / Stroke', 'Fading compound outside',
+        'Fading compound inside', 'Fading compound inside / Stroke',
+      ], 1, [
+        [0, 1, greenStroke, 'outside stroke reaches the document edge'],
+        [14, 7, greenStroke, 'outside stroke is opaque beyond translucent paint'],
+        [15, 7, clear, 'only one pixel of outside stroke'],
+        [2, 7, greenStroke, 'outside stroke follows the first hole'],
+        [8, 7, greenStroke, 'outside stroke follows the second hole'],
+        [3, 7, clear, 'first hole stays open'],
+        [9, 7, clear, 'second hole stays open'],
+        [18, 8, blueStroke, 'inside stroke is opaque over translucent paint'],
+        [31, 8, blueStroke, 'inside stroke reaches the opposite document edge'],
+        [19, 7, blueStroke, 'inside stroke borders the first hole'],
+        [25, 7, blueStroke, 'inside stroke borders the second hole'],
+        [20, 7, clear, 'inside stroke stays out of the first hole'],
+        [26, 7, clear, 'inside stroke stays out of the second hole'],
+      ], async project => {
+        const [outside, outerPaint, innerPaint, inset] = project.layers;
+        for (const layer of project.layers) {
+          assert(layer.visible && !layer.clipped && !layer.isAdjustment && !layer.maskDataUrl);
+          assert.equal(layer.blendMode, 'normal');
+          assert.equal(layer.opacity, 1);
+        }
+        for (const [i, layer] of [outerPaint, innerPaint].entries()) {
+          const expected = compound.children[i];
+          assert.deepEqual([layer.x, layer.y, layer.width, layer.height],
+            [expected.left, expected.top, expected.imageData.width, expected.imageData.height]);
+          const actual = await decodePng(page, layer.dataUrl);
+          for (let at = 0; at < expected.imageData.data.length; at += 4) {
+            checkRasterPixel(actual.pixels.slice(at, at + 4), [...expected.imageData.data.subarray(at, at + 4)], 'Original compound paint');
+          }
+        }
+        const outerStroke = await decodePng(page, outside.dataUrl);
+        checkRasterPixel(pixelAt(outerStroke, 14 - outside.x, 1 - outside.y), [0, 255, 0, 150], 'Diagonal corner coverage');
+        assert.deepEqual(pixelAt(outerStroke, -1 - outside.x, 3 - outside.y), greenStroke, 'Editable stroke beyond x=0');
+        assert.deepEqual(pixelAt(outerStroke, 2 - outside.x, 7 - outside.y), greenStroke, 'Editable outset along the hole');
+        assert.deepEqual(pixelAt(outerStroke, 6 - outside.x, 7 - outside.y), clear, 'Outset leaves the interior alone');
+        const innerStroke = await decodePng(page, inset.dataUrl);
+        assert.deepEqual(pixelAt(innerStroke, 19 - inset.x, 7 - inset.y), blueStroke, 'Editable inset along the hole');
+        assert.deepEqual(pixelAt(innerStroke, 20 - inset.x, 7 - inset.y), clear, 'Inset preserves the hole');
+      }, exported => {
+        checkRasterPixel(pixelAt(exported, 0, 7), [255, 0, 0, 104], 'Original paint at the document edge');
+        checkRasterPixel(pixelAt(exported, 6, 7), [255, 0, 0, 128], 'Original paint between the outlined holes');
+        checkRasterPixel(pixelAt(exported, 24, 11), [255, 0, 0, 128], 'Original paint away from the inset');
       });
       // The expanded contour runs from x=3 to x=9. With two stops, classic
       // cubic interpolation between repeated endpoints is t/2 + 3t²/2 − t³.
