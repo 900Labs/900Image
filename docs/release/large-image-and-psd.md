@@ -75,6 +75,14 @@ With both profiling and memory counters enabled, the sampler requests a reading 
 
 For phase measurements, add `--memory` to the chooser test or a single-mode JPEG run in a dedicated Linux container with cgroup v2. Start a fresh container for each run. Prepare dependencies and the build first, disable external networking, and set the memory and memory-plus-swap limits equal. Record the final kernel peak and out-of-memory counters even if the script fails. A rise in the kernel kill counter fails a sampled run even if the downloads match. Without the required counters the script reports memory as unavailable and still tests the image.
 
+## Rapid downloads and batch results
+
+On 27 December 2026, the split Chromium PSD test issued 11 download requests in about 931 ms during the advanced cases. The eleventh click closed the Export dialog without starting a download. Changing the suggested filename or keeping the PNG URL alive for another 1.5 seconds did not help. An independent page alternating PNG and JSON downloads reproduced the missed start on click 11. Spacing those requests allowed all 144 files to complete. These measurements explain the local reproduction. The older hosted timeouts did not record the same events.
+
+We repeated the extended sequence twice with the [shared download handling](../architecture.md) and the pending centered-stroke change together. Chromium and Playwright both counted 25 starts in the first profile and 129 in the second in each run. The PSD test still requires the download event within 20 seconds, checks the completed PNG and compares pixels after reopening the project. It does not retry missing downloads.
+
+Before the change, Chromium started only ten downloads after successfully converting 50 PNGs. The browser smoke test now submits 51 generated images and checks that the 50 admitted files arrive in one ZIP. It checks every name, PNG signature and checksum, decodes representative colors and compares one separately downloaded PNG with its archive entry. Run `npm run fixtures:release` after building, then `npm run test:browser -- chromium firefox webkit`.
+
 ## What the tests establish
 
 - **JPEG editing.** A repeatable 4000 × 4000 image combines gradients and fine texture. Sharpen must return a completed 64,000,000-byte worker buffer. A second run disables workers. Both must change the image and produce identical decoded PNG pixels. Undo must restore the original pixels. Reopening the downloaded project and restoring the IndexedDB copy must each return the filtered pixels. The test advances the page clock by 31 seconds and waits for a committed record before reloading.

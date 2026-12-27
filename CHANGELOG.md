@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Restore the coverage of three-pixel centered strokes on supported fading raster layers in Photoshop files. Hide the stroke to reveal the original paint.
 - Keep the inner part of a three-pixel solid outside stroke opaque on supported fading raster shapes in Photoshop files. The original paint and the outline remain separately editable.
+- Keep rapid project saves and PNG exports from overrunning the browser’s download limit. Download multiple batch results as one ZIP or save an individual image from its row.
 - Release temporary image data between batches of older recovery copies. When a background worker cannot start, save eligible large projects one layer or mask at a time. For a single masked layer, finish the mask first and release temporary PNG data in batches.
 - Reduce memory use when restoring several large masked projects and undoing the last switch. Supported browsers scan older copies and decode eligible projects in separate workers.
 - Prepare eligible large project downloads in a short-lived worker. Prevent another Save, Undo or Redo from starting during encoding and keep later edits marked as unsaved.

@@ -1,3 +1,4 @@
+import { requestDownload } from './download';
 import type { AdjustmentValues, AdjustmentVersion, BlendMode, Layer } from '../types';
 import { BLEND_MODES } from '../types';
 import { createLayer, normalizeLayerName, releaseLayerCanvases, updateThumbnail } from '../canvas/layer';
@@ -234,26 +235,18 @@ export async function importProject(project: ProjectFile | BitmapRecovery) {
   };
 }
 
-export function downloadProject(project: ProjectFile): void {
+export function downloadProject(project: ProjectFile): void | Promise<void> {
   // Each embedded character needs at least one byte, even before JSON overhead.
   const chars = project.layers.reduce((n, layer) => n + layer.dataUrl.length + (layer.maskDataUrl?.length ?? 0), 0);
   if (chars > LIMITS.maxProjectFileBytes) throw new UserFacingError('Project file is too large.');
-  downloadProjectBlob(projectBlob(project));
+  return downloadProjectBlob(projectBlob(project));
 }
 
-export function downloadProjectBlob(blob: Blob): void {
+export function downloadProjectBlob(blob: Blob): void | Promise<void> {
   if (blob.size > LIMITS.maxProjectFileBytes) {
     throw new UserFacingError('Project file is too large.');
   }
-  const url = URL.createObjectURL(blob);
-  try {
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `900image-project-${Date.now()}.json`;
-    a.click();
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  return requestDownload(blob, `900image-project-${Date.now()}.json`);
 }
 
 export async function loadProjectFile(file: File): Promise<ProjectFile> {

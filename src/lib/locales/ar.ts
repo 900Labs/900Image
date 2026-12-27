@@ -224,6 +224,7 @@ export const ar: Record<string, string> = {
   'batch.chooseFiles': 'انقر لاختيار الملفات أو اسحبها وأفلتها هنا',
   'batch.complete': 'اكتملت معالجة الدفعة',
   'batch.downloadAll': 'تنزيل الكل',
+  'batch.archiveFailed': 'تعذّر إنشاء ملف ZIP. نزّل كل صورة على حدة.',
   'batch.failed': 'عدد الملفات التي تعذرت معالجتها في الدفعة: {count}.',
   'batch.fileFailed': 'تعذرت المعالجة',
   'batch.fileLimit': 'الحد الأقصى للدفعة هو {count} ملفًا. تم تخطي الملفات الزائدة.',

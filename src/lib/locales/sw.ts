@@ -224,6 +224,7 @@ export const sw: Record<string, string> = {
   'batch.chooseFiles': 'Bofya ili uchague faili au ziburuze hadi hapa',
   'batch.complete': 'Uchakataji wa kundi umekamilika',
   'batch.downloadAll': 'Pakua zote',
+  'batch.archiveFailed': 'Imeshindikana kuunda faili la ZIP. Pakua picha moja moja.',
   'batch.failed': 'Idadi ya faili ambazo hazikuchakatwa: {count}.',
   'batch.fileFailed': 'Uchakataji umeshindikana',
   'batch.fileLimit': 'Kundi linaweza kuwa na hadi faili {count}. Faili za ziada zimerukwa.',

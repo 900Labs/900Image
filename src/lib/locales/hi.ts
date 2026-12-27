@@ -224,6 +224,7 @@ export const hi: Record<string, string> = {
   'batch.chooseFiles': 'फ़ाइलें चुनने के लिए क्लिक करें या उन्हें यहाँ खींचकर छोड़ें',
   'batch.complete': 'बैच प्रोसेसिंग पूरी हुई',
   'batch.downloadAll': 'सभी डाउनलोड करें',
+  'batch.archiveFailed': 'ZIP फ़ाइल नहीं बन सकी। हर इमेज को अलग से डाउनलोड करें।',
   'batch.failed': 'बैच में विफल फ़ाइलों की संख्या: {count}।',
   'batch.fileFailed': 'प्रोसेसिंग विफल',
   'batch.fileLimit': 'एक बैच में अधिकतम {count} फ़ाइलें हो सकती हैं। अतिरिक्त फ़ाइलें छोड़ दी गईं।',

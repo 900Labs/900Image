@@ -224,6 +224,7 @@ export const es: Record<string, string> = {
   'batch.chooseFiles': 'Haz clic para seleccionar archivos o arrástralos aquí',
   'batch.complete': 'Procesamiento por lotes completado',
   'batch.downloadAll': 'Descargar todo',
+  'batch.archiveFailed': 'No se pudo crear el ZIP. Descarga las imágenes por separado.',
   'batch.failed': 'Archivos con errores en el lote: {count}.',
   'batch.fileFailed': 'Error de procesamiento',
   'batch.fileLimit': 'El límite por lote es de {count} archivos. Se omitieron los archivos adicionales.',
