@@ -1490,7 +1490,7 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
           }
         }
         const outerStroke = await decodePng(page, outside.dataUrl);
-        assert.deepEqual(pixelAt(outerStroke, 14 - outside.x, 1 - outside.y), [0, 255, 0, 150], 'Diagonal corner coverage');
+        checkRasterPixel(pixelAt(outerStroke, 14 - outside.x, 1 - outside.y), [0, 255, 0, 150], 'Diagonal corner coverage');
         assert.deepEqual(pixelAt(outerStroke, -1 - outside.x, 3 - outside.y), greenStroke, 'Editable stroke beyond x=0');
         assert.deepEqual(pixelAt(outerStroke, 2 - outside.x, 7 - outside.y), greenStroke, 'Editable outset along the hole');
         assert.deepEqual(pixelAt(outerStroke, 6 - outside.x, 7 - outside.y), clear, 'Outset leaves the interior alone');
