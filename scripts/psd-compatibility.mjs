@@ -546,9 +546,9 @@ function checkRasterPixel(actual, expected, label) {
   }
 }
 
-function fadingRasterStrokeFixture(shape) {
-  const name = `Fading raster ${shape}`;
-  const left = 6, top = 6, width = 13, height = 9, radius = 3;
+function fadingRasterStrokeFixture(shape, position = 'outside') {
+  const name = `${position === 'center' ? 'Centered fading' : 'Fading'} raster ${shape}`;
+  const left = 6, top = 6, width = 13, height = 9, strokeSize = 3;
   const centerX = 6, centerY = 4;
   const alphaAt = (x, y) => {
     if (x < 0 || x >= width || y < 0 || y >= height) return 0;
@@ -559,7 +559,7 @@ function fadingRasterStrokeFixture(shape) {
     const alpha = alphaAt(x, y);
     return [alpha ? 255 : 0, 0, 0, alpha];
   });
-  const stroke = { ...outsideStroke, size: { units: 'Pixels', value: radius },
+  const stroke = { ...outsideStroke, position, size: { units: 'Pixels', value: strokeSize },
     fillType: 'color', color: { r: 0, g: 0, b: 255 } };
   // Leave the composite empty. The importer must derive the outline from
   // the raster and its style, including on files with no usable preview.
@@ -573,12 +573,26 @@ function fadingRasterStrokeFixture(shape) {
   for (const [x, y, dx, dy] of [[0, centerY, -1, 0], [width - 1, centerY, 1, 0],
     [centerX, 0, 0, -1], [centerX, height - 1, 0, 1]]) {
     const boundaryAlpha = alphaAt(x, y);
+    if (position === 'center') {
+      // On these straight edges a half-pixel adds 128 at distance one
+      // and leaves the excess over 127 at distance two.
+      for (const [distance, alpha] of [[1, Math.min(255, boundaryAlpha + 128)], [2, Math.max(0, boundaryAlpha - 127)], [3, 0]]) {
+        const px = x + dx * distance, py = y + dy * distance;
+        samples.push([left + px, top + py, [0, 0, alpha ? 255 : 0, alpha], `centered stroke at axial distance ${distance}`]);
+      }
+      continue;
+    }
     for (const [distance, rgba, label] of [
       [1, [0, 0, 255, 255], 'inner stroke'],
       [2, [0, 0, 255, 255], 'opaque pixel next to the far edge'],
       [3, [0, 0, 255, boundaryAlpha], 'far edge copies the boundary alpha'],
       [4, [0, 0, 0, 0], 'dry pixel beyond the edge'],
     ]) samples.push([left + x + dx * distance, top + y + dy * distance, rgba, label]);
+  }
+  if (position === 'center') {
+    samples.push([left + centerX, top + centerY, [0, 0, 255, 255], 'opaque stroke above the translucent center']);
+    // The corner has alpha 212 and the (2,1) fringe covers 68 of 255 levels.
+    samples.push([left + width + 1, top + height, [0, 0, 255, 25], 'centered stroke at the diagonal fringe']);
   }
   const parsed = readFixturePixels(buffer, { skipCompositeImageData: true });
   const [parsedPaint] = parsed.children;
@@ -1348,12 +1362,7 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
         for (let i = 0; i < paint.data.length; i += 4) {
           checkRasterPixel(control.pixels.slice(i, i + 4), [...paint.data.subarray(i, i + 4)], 'Plain raster');
         }
-        await checkAdvanced(`fading-raster-${shape}`, buffer, [`${name} / Stroke`, name], 1, [
-          [12, 10, [138, 0, 117, 255], 'original paint over the stroke', 1],
-          [3, 3, [0, 0, 0, 0], 'diagonal gap outside the stroke'],
-          [22, 18, [0, 0, 0, 0], 'unrelated transparent margin'],
-        ], async project => {
-          const [stroke, source] = project.layers;
+        const checkLayers = async (stroke, source, strokeSamples) => {
           assert(stroke.visible && !stroke.isAdjustment && !stroke.clipped && !stroke.maskDataUrl);
           assert.equal(stroke.blendMode, 'normal');
           assert.equal(stroke.opacity, 1);
@@ -1361,14 +1370,28 @@ async function verify(name, serverUrl, layered, excessiveDepth) {
           const paintPixels = await decodePng(page, source.dataUrl);
           assert.deepEqual(paintPixels, control, 'The stroke leaves the original raster unchanged');
           const strokePixels = await decodePng(page, stroke.dataUrl);
-          for (const [x, y, rgba] of samples) {
+          for (const [x, y, rgba, label] of strokeSamples) {
             if (rgba[3] === 0) continue;
-            checkRasterPixel(pixelAt(strokePixels, x - stroke.x, y - stroke.y), rgba, 'Editable outside stroke');
+            checkRasterPixel(pixelAt(strokePixels, x - stroke.x, y - stroke.y), rgba, 'Editable ' + label);
           }
-        }, exported => {
+        };
+        const dryMargin = [22, 18, [0, 0, 0, 0], 'unrelated transparent margin'];
+        await checkAdvanced(`fading-raster-${shape}`, buffer, [`${name} / Stroke`, name], 1, [
+          [12, 10, [138, 0, 117, 255], 'original paint over the stroke', 1],
+          [3, 3, [0, 0, 0, 0], 'diagonal gap outside the stroke'],
+          dryMargin,
+        ], project => checkLayers(project.layers[0], project.layers[1], samples), exported => {
           assert.equal(pixelAt(exported, 12, 10)[3], 255, 'Center remains opaque');
           for (const [x, y, rgba, label] of samples) checkRasterPixel(pixelAt(exported, x, y), rgba, label);
         });
+        if (shape === 'rectangle') {
+          const centered = fadingRasterStrokeFixture(shape, 'center');
+          await checkAdvanced('fading-raster-centered', centered.buffer, [centered.name, `${centered.name} / Stroke`], 1, [
+            dryMargin,
+          ], project => checkLayers(project.layers[1], project.layers[0], centered.samples), exported => {
+            for (const [x, y, rgba, label] of centered.samples) checkRasterPixel(pixelAt(exported, x, y), rgba, label);
+          });
+        }
       }
       await checkAdvanced('gradient-shape-outset', gradientShapeOutsetFixture(), [
         'Fading vector fill / Stroke', 'Fading vector fill',

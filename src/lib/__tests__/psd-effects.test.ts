@@ -325,6 +325,66 @@ describe('PSD shadow and outside stroke', () => {
     expect(render(plan.fallback!, 7, 7, alpha).at(5, 3)[3]).toBeLessThan(255);
   });
 
+  it('uses the additive half-width and complement for a three-pixel centered fade', () => {
+    const source = fadingRaster();
+    source.effects = { stroke: [stroke({ position: 'center', size: px(3) })] };
+    const [plan] = planPsdEffects(source, fadingRasterFrame, undefined, { width: 20, height: 20, children: [source] });
+    const alpha = Array.from({ length: 49 }, (_, i) => [212, 206, 190, 170, 145, 124, 91][i % 7]);
+    const result = render(plan, 7, 7, alpha);
+    expect(plan).toMatchObject({ x: 3, y: 3, width: 11, height: 11, above: true, fadingRaster: true });
+    expect(plan.fallback).toMatchObject({ x: 3, y: 3, width: 11, height: 11, above: true });
+    expect(result.at(5, 3)[3]).toBe(85);
+    expect(result.at(4, 3)[3]).toBe(25);
+    expect(result.at(3, 4)[3]).toBe(25);
+    expect(result.at(3, 3)[3]).toBe(0);
+    expect(result.at(8, 8)).toEqual([25, 125, 225, 255]);
+    expect(plan.workPixels).toBeGreaterThan(plan.fallback!.workPixels);
+    expect(plan.transientBytes).toBe(plan.fallback!.transientBytes);
+    expect(render(plan.fallback!, 7, 7, alpha).at(8, 8)[3]).toBeLessThan(255);
+    const plateau = Array.from({ length: 49 }, (_, i) => [255, 255, 255, 145, 124, 91, 62][i % 7]);
+    expect(render(plan, 7, 7, plateau).at(7, 8)[3]).toBe(238);
+  });
+
+  it.each(['horizontal', 'vertical'])('leaves a %s fade with a distant opacity dip on the ordinary path', axis => {
+    const source = { ...fadingRaster(), right: 20, bottom: 20 };
+    source.effects = { stroke: [stroke({ position: 'center', size: px(3) })] };
+    const [plan] = planPsdEffects(source, bounds(15, 15, 5, 5), undefined, { width: 25, height: 25, children: [source] });
+    const alpha = Array.from({ length: 225 }, (_, i) => {
+      const offset = axis === 'horizontal' ? i % 15 : Math.floor(i / 15);
+      return Math.min(255, 80 + 30 * offset);
+    });
+    expect(render(plan, 15, 15, alpha).at(8, 8)[3]).toBe(255);
+    // A one-level dip must not acquire an opaque spot or a halo.
+    alpha[10 * 15 + 10] = 254;
+    const result = render(plan, 15, 15, alpha);
+    const baseline = render(plan.fallback!, 15, 15, alpha);
+    expect(result.at(15, 15)[3]).toBe(1);
+    expect(result.at(8, 8)).toEqual(baseline.at(8, 8));
+    // A stripe reverses direction on only one axis.
+    for (let i = 0; i < 15; i++) alpha[axis === 'horizontal' ? i * 15 + 10 : 10 * 15 + i] = 254;
+    expect(render(plan, 15, 15, alpha).at(15, 15)[3]).toBe(1);
+  });
+
+  it('retains the binary three-pixel centered stroke even with explicit raster alpha', () => {
+    const source = fadingRaster();
+    source.effects = { stroke: [stroke({ position: 'center', size: px(3) })] };
+    const [plan] = planPsdEffects(source, fadingRasterFrame, undefined, { width: 20, height: 20, children: [source] });
+    const alpha = Array<number>(49).fill(255);
+    const result = render(plan, 7, 7, alpha);
+    const baseline = render(plan.fallback!, 7, 7, alpha);
+    for (let y = plan.y; y < plan.y + plan.height; y++) {
+      for (let x = plan.x; x < plan.x + plan.width; x++) expect(result.at(x, y)).toEqual(baseline.at(x, y));
+    }
+  });
+
+  it.each([1, 2, 5, 7])('keeps the previous centered kernel at width %i', size => {
+    const source = fadingRaster();
+    source.effects = { stroke: [stroke({ position: 'center', size: px(size) })] };
+    const [plan] = planPsdEffects(source, fadingRasterFrame, undefined, { width: 20, height: 20, children: [source] });
+    expect(plan.fadingRaster).toBeUndefined();
+    expect(plan.fallback).toBeUndefined();
+  });
+
   it.each([
     { name: 'binary', alpha: Array<number>(49).fill(255) },
     { name: 'near-uniform', alpha: Array.from({ length: 49 }, (_, i) => 127 + i % 2) },
