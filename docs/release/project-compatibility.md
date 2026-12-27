@@ -140,6 +140,22 @@ An offline Linux Firefox repeat of all 18 files also found 1,508 improved pixels
 
 The new calculation is limited to isolated fading paint with a single three-pixel solid Normal outside stroke at full opacity. Separate generated rectangle and ellipse cases use no saved preview. They compare the editable paint with an unstyled copy in the same browser and verify the stroke along all four axes. Firefox can read a translucent red value of 255 back as 254. The analytic edge checks require exact alpha and allow one premultiplied color level at partial opacity. The unstyled comparison and the Save and Load checks require exact decoded pixels.
 
+### Centered raster strokes
+
+On 27 December 2026 we repeated the [18-file comparison](#translucent-strokes-group-opacity-and-overlapping-hue-ranges) in Chromium, WebKit and Firefox with builds `cfaa3227d053` and `1b14c64afc2f`. We compared alpha and RGB over white against the saved image. The 21 × 26 pixel region around Raster CenterFrame in `stroke-effects.psd` matched at all 546 pixels in each browser. Of these, 364 had differed before. No other pixel in the file changed. The other 17 exports were unchanged in each browser, including the solid centered strokes at widths of 1, 2, 3, 5 and 7 pixels.
+
+| Alpha differences in the full mixed-stroke file | Before | After |
+|---|---:|---:|
+| Chromium and Firefox, each | 2,171 | 1,810 |
+| WebKit | 2,149 | 1,789 |
+| Differences of at least 128 levels, each browser | 220 | 111 |
+
+The remaining large differences occur on two complex shapes. Effect OutsetFrame accounts for 60 and Effect InsetFrame copy for 51. The largest alpha difference is still 244.
+
+The refined calculation applies to a single solid three-pixel centered stroke on eligible fading raster paint. A generated rectangle with no saved preview checks 14 positions, including a corner and the stroke above the translucent center. It checks the original paint against the same unstyled rectangle and compares both layers and the composite across Save and Load. Separate tests keep the ordinary stroke when an opacity dip or stripe interrupts a fade.
+
+The 32-layer project retained both versions after interrupted editing in two tabs in Chromium, WebKit, Firefox and installed Chrome. Chromium and WebKit also passed with workers disabled. Chromium retained the previous checkpoint when a new write exceeded its storage quota.
+
 ### Editing and reopening all 31 files
 
 We repeated both save and reload steps in Chromium and WebKit with 17 more files. These were the six complete adjustment stacks, the centered and inside stroke size tests, `stroke-effects.psd`, `double-stroke-effects.psd`, all five nested compositions and the two isolated groups.

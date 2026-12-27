@@ -24,7 +24,9 @@ Look for **/ Shadow** and **/ Stroke** layers. Supported shadows and solid outsi
 
 On a simple paint layer with reduced opacity, the inside stroke can clip to the paint while the outside stroke sits behind it. A solid outline can also follow the edge of a shape where its fill fades to transparent. If the project reaches an import limit, only the outside stroke may fit.
 
-On an isolated raster rectangle or ellipse with a fading fill, a three-pixel solid outside stroke can now keep its opaque band and translucent outer edge. This applies to a single Normal stroke at full opacity. Hide the **/ Stroke** layer to inspect the original paint. Check the result against the source when the layer has a mask, touches other artwork or uses a different stroke width.
+On an isolated raster rectangle or ellipse with a fading fill, a three-pixel solid outside stroke can keep its opaque band and translucent outer edge. A three-pixel centered stroke can cover the fading paint as well as the edge. Hide **/ Stroke** to see the original paint.
+
+These refinements apply to a single solid Normal stroke at full opacity. For centered strokes, the fade must run in a consistent direction along each axis. Compare the result with the original if the layer has a mask, touches other artwork, contains texture or uses a different stroke width.
 
 Some fading vector shapes also keep a horizontal or vertical gradient outline. A rectangle with a linked pattern can keep its outline when the PSD contains the tile and a matching saved preview. If the editor cannot verify the pattern, it leaves that outline out. You can paint on the imported **/ Stroke** layer or hide it to see the original shape. The gradient stops and pattern settings are no longer live. Check translucent edges and mixed styles, especially when group opacity is reduced. Parts of a stroke can be missing. Move or hide each layer separately. Text also stays rasterized. Check lettering, soft shadows and corners against the original.
 
