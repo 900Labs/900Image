@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
+  import { createBatchArchive, nameBatchOutputs } from '../utils/batch-archive';
+  import { requestDownload } from '../utils/download';
   import { i18n } from '../utils/i18n.svelte';
   import { defaultBatchOptions, processImageFile, type BatchOptions, type BatchResult } from '../utils/batch';
   import { supportsCanvasWebP, WEBP_UNAVAILABLE_MESSAGE } from '../utils/canvas-encoder';
@@ -24,6 +26,12 @@
   let processing = $state(false);
   let results = $state<BatchResult[]>([]);
   let progress = $state(0);
+  let archive = $state<Blob>();
+  let downloading = $state(false);
+  const lifetime = new AbortController();
+  let resultList = $state<HTMLDivElement>();
+  const outputs = $derived(results.filter(result => result.success));
+  onDestroy(() => lifetime.abort());
   const fileAccept = [...SUPPORTED_IMAGE_MIME_TYPES, ...SUPPORTED_IMAGE_EXTENSIONS].join(',');
   const supportsWebP = supportsCanvasWebP();
 
@@ -42,11 +50,13 @@
   }
 
   async function processAll(trigger: HTMLButtonElement) {
-    if (files.length === 0 || processing) return;
+    if (files.length === 0 || processing || downloading) return;
+    const batchFiles = [...files];
     const batchOptions = { ...options };
     const focusProgress = document.activeElement === trigger;
     processing = true;
     results = [];
+    archive = undefined;
     progress = 0;
     if (focusProgress) {
       await tick();
@@ -56,8 +66,10 @@
     }
 
     let retainedOutputBytes = 0;
-    for (let i = 0; i < files.length; i++) {
-      let result = await processImageFile(files[i], batchOptions);
+    for (let i = 0; i < batchFiles.length; i++) {
+      if (lifetime.signal.aborted) return;
+      let result = await processImageFile(batchFiles[i], batchOptions);
+      if (lifetime.signal.aborted) return;
       if (result.success && retainedOutputBytes + result.blob.size > LIMITS.maxBatchOutputBytes) {
         result = {
           filename: result.filename,
@@ -71,43 +83,63 @@
       }
       if (result.success) retainedOutputBytes += result.blob.size;
       results = [...results, result];
-      progress = Math.round(((i + 1) / files.length) * 100);
+      progress = Math.round(((i + 1) / batchFiles.length) * 100);
+    }
+    // Finish the archive before the click so the browser receives one
+    // ordinary user-initiated download, even for the full batch.
+    if (outputs.length > 1) {
+      try {
+        results = nameBatchOutputs(results);
+        archive = await createBatchArchive(outputs, lifetime.signal);
+      } catch {
+        // Keep individual downloads available when the archive cannot be built.
+      }
+      if (lifetime.signal.aborted) return;
     }
     const focusResult = document.activeElement === progressStatus;
     processing = false;
     const failed = results.filter((result) => !result.success).length;
     if (failed > 0) {
       toast.error(i18n.t('batch.failed', { count: failed }));
-    } else {
+    } else if (outputs.length === 1 || archive) {
       toast.success(i18n.t('batch.complete'));
     }
     if (focusResult) {
       await tick();
       if (!trigger.isConnected || document.activeElement !== document.body) return;
-      const outputAction = downloadButton?.disabled === false ? downloadButton : undefined;
+      const outputAction = downloadButton?.disabled === false
+        ? downloadButton : resultList?.querySelector('button');
       const next = outputAction ?? (trigger.disabled ? filePicker : trigger);
       next.focus();
     }
   }
 
-  function downloadAll() {
-    for (const result of results) {
-      if (!result.success) continue;
-      const url = URL.createObjectURL(result.blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = result.filename;
-      a.click();
-      URL.revokeObjectURL(url);
+  async function download(result?: BatchResult) {
+    if (processing || downloading) return;
+    const output = result ?? (archive ? { blob: archive, filename: '900Image.zip' } : outputs[0]);
+    if (!output) return;
+    downloading = true;
+    try {
+      await requestDownload(output.blob, output.filename, lifetime.signal);
+    } catch {
+      if (!lifetime.signal.aborted) toast.error(i18n.t('toast.downloadRetry'));
+    } finally {
+      downloading = false;
     }
   }
 
   function removeFile(index: number, trigger: HTMLButtonElement) {
+    if (processing || downloading) return;
+    archive = undefined;
+    results = [];
     if (document.activeElement === trigger && index === files.length - 1) filePicker.focus();
     files = files.filter((_, i) => i !== index);
   }
 
   function setFiles(nextFiles: File[]) {
+    if (processing || downloading) return;
+    archive = undefined;
+    results = [];
     const supportedFiles = nextFiles.filter(isSupportedImageFile);
     const skippedUnsupported = nextFiles.length - supportedFiles.length;
     if (skippedUnsupported > 0) {
@@ -145,10 +177,11 @@
     <div class="space-y-4">
       <div>
         <span class="text-xs font-semibold uppercase tracking-wide text-gray-500 block mb-2">{i18n.t('batch.files', { count: files.length })}</span>
-        <input bind:this={fileInput} id="batch-file-input" type="file" accept={fileAccept} multiple class="hidden" onchange={handleFileSelect} />
+        <input bind:this={fileInput} id="batch-file-input" type="file" disabled={processing || downloading} accept={fileAccept} multiple class="hidden" onchange={handleFileSelect} />
         <button
           bind:this={filePicker}
           type="button"
+          disabled={processing || downloading}
           data-dialog-focus
           class="w-full border-2 border-dashed border-surface-lighter rounded-lg p-4 text-center text-sm text-gray-500 hover:text-gray-300"
           onclick={() => fileInput.click()}
@@ -162,7 +195,7 @@
             {#each files as file, i}
               <div class="flex items-center justify-between text-xs text-gray-400 px-2 py-1 rounded hover:bg-surface-lighter">
                 <span class="truncate"><bdi>{file.name}</bdi></span>
-                <button class="text-gray-500 hover:text-red-400 ml-2" onclick={(event) => removeFile(i, event.currentTarget)} aria-label={i18n.t('batch.removeFile', { name: file.name })}>✕</button>
+                <button class="text-gray-500 hover:text-red-400 ml-2" disabled={processing || downloading} onclick={(event) => removeFile(i, event.currentTarget)} aria-label={i18n.t('batch.removeFile', { name: file.name })}>✕</button>
               </div>
             {/each}
           </div>
@@ -263,16 +296,20 @@
 
       {#if results.length > 0}
         <div class="border-t border-surface-lighter pt-4">
-          <div class="flex items-center justify-between mb-2">
-            <span class="text-xs font-semibold uppercase tracking-wide text-gray-500">{i18n.t('batch.results', { success: results.filter(r => r.success).length, total: results.length })}</span>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <span class="text-xs font-semibold uppercase tracking-wide text-gray-500">{i18n.t('batch.results', { success: outputs.length, total: results.length })}</span>
             <button
               bind:this={downloadButton}
               class="px-3 py-1 rounded text-xs bg-accent text-surface-dark hover:bg-accent-hover"
-              onclick={downloadAll}
-              disabled={results.filter(r => r.success).length === 0}
-            >{i18n.t('batch.downloadAll')}</button>
+              onclick={() => download()}
+              disabled={processing || (!archive && outputs.length !== 1)}
+              aria-disabled={downloading}
+            >{i18n.t('batch.downloadAll')}{outputs.length > 1 ? ' (ZIP)' : ''}</button>
           </div>
-          <div class="space-y-1 max-h-32 overflow-y-auto">
+          {#if !processing && outputs.length > 1 && !archive}
+            <p role="alert" class="mb-2 text-sm text-red-400">{i18n.t('batch.archiveFailed')}</p>
+          {/if}
+          <div bind:this={resultList} class="space-y-1 max-h-32 overflow-y-auto">
             {#each results as result}
               <div class="flex items-center justify-between text-xs px-2 py-1 rounded {result.success ? 'text-gray-400' : 'text-red-400'}">
                 <div class="min-w-0">
@@ -281,7 +318,16 @@
                     <p class="break-words">{result.error}</p>
                   {/if}
                 </div>
-                <span aria-hidden="true">{result.success ? '✓' : '✕'}</span>
+                {#if result.success && !processing && outputs.length > 1}
+                  <button
+                    class="ms-2 shrink-0 rounded px-2 py-1 text-accent hover:bg-surface-lighter"
+                    aria-label={i18n.t('export.download') + ' ' + result.filename}
+                    aria-disabled={downloading}
+                    onclick={() => download(result)}
+                  >{i18n.t('export.download')}</button>
+                {:else}
+                  <span aria-hidden="true">{result.success ? '✓' : '✕'}</span>
+                {/if}
                 <span class="sr-only">{i18n.t(result.success ? 'batch.succeeded' : 'batch.fileFailed')}</span>
               </div>
             {/each}
@@ -293,7 +339,7 @@
         <button
           class="flex-1 px-4 py-2 rounded bg-accent text-surface-dark hover:bg-accent-hover disabled:opacity-30 text-sm font-medium"
           onclick={(event) => processAll(event.currentTarget)}
-          disabled={files.length === 0 || processing}
+          disabled={files.length === 0 || processing || downloading}
         >
           {i18n.t(processing ? 'batch.processing' : 'batch.process')}
         </button>

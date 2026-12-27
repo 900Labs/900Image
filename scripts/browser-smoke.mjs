@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { crc32 } from 'node:zlib';
 import { chromium, firefox, webkit } from 'playwright';
 import { preview } from 'vite';
 
@@ -33,7 +34,86 @@ async function checkReleaseAssets(page) {
   }
 }
 
-async function checkLimits({ page, pick, top, button, dialog, project, save }) {
+function readStoredZip(bytes) {
+  // The batch exporter writes a ZIP32 archive with STORE entries and no comment.
+  const end = bytes.length - 22;
+  assert(end >= 0 && bytes.readUInt32LE(end) === 0x06054b50, 'Batch ZIP has no end record');
+  const count = bytes.readUInt16LE(end + 10);
+  const start = bytes.readUInt32LE(end + 16);
+  assert(start + bytes.readUInt32LE(end + 12) === end, 'Batch ZIP has an invalid central directory');
+  const entries = new Map();
+  let at = start;
+  for (let i = 0; i < count; i++) {
+    assert(at + 46 <= end && bytes.readUInt32LE(at) === 0x02014b50, 'Invalid batch ZIP directory entry');
+    const size = bytes.readUInt32LE(at + 20);
+    assert(bytes.readUInt16LE(at + 10) === 0 && size === bytes.readUInt32LE(at + 24), 'Expected a stored batch image');
+    const nameStart = at + 46;
+    const nameEnd = nameStart + bytes.readUInt16LE(at + 28);
+    const next = nameEnd + bytes.readUInt16LE(at + 30) + bytes.readUInt16LE(at + 32);
+    assert(next <= end, 'Truncated batch ZIP directory');
+    const local = bytes.readUInt32LE(at + 42);
+    assert(local + 30 <= start && bytes.readUInt32LE(local) === 0x04034b50, 'Invalid batch ZIP local header');
+    const localNameEnd = local + 30 + bytes.readUInt16LE(local + 26);
+    const dataStart = localNameEnd + bytes.readUInt16LE(local + 28);
+    assert(dataStart + size <= start && bytes.readUInt16LE(local + 8) === 0, 'Invalid stored batch image');
+    assert(bytes.subarray(local + 30, localNameEnd).equals(bytes.subarray(nameStart, nameEnd)), 'Batch ZIP member names disagree');
+    const filename = bytes.toString('utf8', nameStart, nameEnd);
+    assert(!entries.has(filename), 'Duplicate batch ZIP member');
+    const data = bytes.subarray(dataStart, dataStart + size);
+    assert(crc32(data) === bytes.readUInt32LE(at + 16), 'Invalid batch ZIP member checksum');
+    entries.set(filename, data);
+    at = next;
+  }
+  assert.equal(at, end, 'Batch ZIP directory entry count must match');
+  return entries;
+}
+
+async function checkBatchDownloads(page, dialog, button, download) {
+  await dialog.getByRole('combobox', { name: 'Format', exact: true }).selectOption('png');
+  await button('Process', dialog).click();
+  await page.getByRole('alert').filter({ hasText: 'Batch processing complete' }).waitFor();
+  await dialog.getByText('Results (50/50)', { exact: true }).waitFor();
+
+  const downloads = [];
+  const recordDownload = file => downloads.push(file.suggestedFilename());
+  page.on('download', recordDownload);
+  try {
+    const archive = await download(button('Download All (ZIP)', dialog));
+    assert(downloads.length === 1 && downloads[0].endsWith('.zip'), 'Download All must produce one ZIP');
+    const entries = readStoredZip(archive);
+    assert.equal(entries.size, 50, 'Batch ZIP must include all accepted images');
+    const signature = Buffer.from('89504e470d0a1a0a', 'hex');
+    for (let i = 0; i < 50; i++) {
+      assert(entries.get(`${i}.png`)?.subarray(0, 8).equals(signature), 'Expected a named PNG in the batch ZIP');
+    }
+    const samples = ['0.png', '25.png', '49.png'].map(filename => entries.get(filename).toString('base64'));
+    const valid = await page.evaluate(async images => {
+      for (const [index, encoded] of images.entries()) {
+        const color = [[0, 0, 0, 255], [125, 0, 0, 255], [245, 0, 0, 255]][index];
+        const image = new Image();
+        image.src = 'data:image/png;base64,' + encoded;
+        await image.decode();
+        if (image.width !== 2 || image.height !== 2) return false;
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 2;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(image, 0, 0);
+        const pixels = ctx.getImageData(0, 0, 2, 2).data;
+        if (!pixels.every((value, i) => value === color[i % 4])) return false;
+      }
+      return true;
+    }, samples);
+    assert(valid, 'Representative batch PNGs must preserve dimensions and the color for each filename');
+
+    const single = await download(button('Download 0.png', dialog));
+    assert(downloads.length === 2 && downloads[1] === '0.png', 'The row action must download one PNG');
+    assert(single.equals(entries.get('0.png')), 'The row PNG must match its ZIP member');
+  } finally {
+    page.off('download', recordDownload);
+  }
+}
+
+async function checkLimits({ page, pick, top, button, dialog, project, save, download }) {
   // Sparse files exercise the real File.size checks without putting 230 MiB into memory.
   const directory = await mkdtemp(join(tmpdir(), '900image-limits-'));
   try {
@@ -66,11 +146,21 @@ async function checkLimits({ page, pick, top, button, dialog, project, save }) {
   assert.deepEqual(unexpectedDownloads, []);
 
   await top('Batch Processing').click();
-  const buffer = await readFile(fixture('red-2x2.png'));
-  await dialog.locator('#batch-file-input').setInputFiles(Array.from({ length: 51 }, (_, i) =>
-    ({ name: i + '.png', mimeType: 'image/png', buffer })));
+  const inputs = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 2;
+    const ctx = canvas.getContext('2d');
+    return Array.from({ length: 51 }, (_, i) => {
+      ctx.fillStyle = `rgb(${i * 5}, 0, 0)`;
+      ctx.fillRect(0, 0, 2, 2);
+      return canvas.toDataURL('image/png').split(',')[1];
+    });
+  });
+  await dialog.locator('#batch-file-input').setInputFiles(inputs.map((data, i) =>
+    ({ name: i + '.png', mimeType: 'image/png', buffer: Buffer.from(data, 'base64') })));
   await page.getByText(/The batch limit is 50 files/).waitFor();
   assert.equal(await dialog.getByRole('button', { name: /^Remove / }).count(), 50);
+  await checkBatchDownloads(page, dialog, button, download);
   await button('Close', dialog).last().click();
 
   const after = await save();
@@ -227,7 +317,7 @@ async function verify(name) {
     assert.equal(repaired.layers[1].name.length, 120);
     assert.equal(repaired.layers[1].maskEnabled, true);
     assert.equal(repaired.layers[1].opacity, psd.layers[1].opacity);
-    await checkLimits({ page, pick, top, button, dialog, project: repaired, save });
+    await checkLimits({ page, pick, top, button, dialog, project: repaired, save, download });
     assert.deepEqual(await page.evaluate(() => window.blockedResources), []);
     console.log(name, 'manifest, CSP, file, project, export and batch limits passed');
     await top('New').click();

@@ -254,6 +254,26 @@ describe('image export', () => {
     });
   });
 
+  it('cancels a waiting export without closing a replacement dialog', async () => {
+    editor.newCanvas(2, 2);
+    vi.spyOn(imageExport, 'exportImage').mockResolvedValue(new Blob(['image']));
+    const close = vi.fn();
+    const download = vi.spyOn(imageExport, 'downloadBlob').mockImplementation((_blob, _name, signal) =>
+      new Promise<void>((_resolve, reject) => {
+        signal!.addEventListener('abort', () => reject(signal!.reason), { once: true });
+      }));
+    const first = render(ExportDialog, { onclose: close });
+    await fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    const signal = download.mock.calls[0][2]!;
+    expect(signal.aborted).toBe(false);
+    first.unmount();
+    render(ExportDialog, { onclose: close });
+    await waitFor(() => expect(signal.aborted).toBe(true));
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Export' })).toBeEnabled();
+  });
+
   it('names the download using the format selected when encoding started', async () => {
     let finishEncoding: BlobCallback | undefined;
     vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => {
@@ -267,6 +287,6 @@ describe('image export', () => {
 
     const blob = new Blob([bytesToArrayBuffer(png.bytes)], { type: png.mimeType });
     finishEncoding!(blob);
-    await waitFor(() => expect(download).toHaveBeenCalledWith(blob, 'export.png'));
+    await waitFor(() => expect(download).toHaveBeenCalledWith(blob, 'export.png', expect.any(AbortSignal)));
   });
 });

@@ -1,3 +1,4 @@
+import { requestDownload } from './download';
 import type { Layer } from '../types';
 import { flattenToCanvas } from '../canvas/renderer';
 import { UserFacingError, validateCanvasSize } from './limits';
@@ -74,20 +75,12 @@ export async function exportImage(
   }
 }
 
-export function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.download = filename;
-  link.href = url;
-  link.click();
-  URL.revokeObjectURL(url);
+export function downloadBlob(blob: Blob, filename: string, signal?: AbortSignal): void | Promise<void> {
+  return requestDownload(blob, filename, signal);
 }
 
-export function downloadDataUrl(dataUrl: string, filename: string): void {
-  const link = document.createElement('a');
-  link.download = filename;
-  link.href = dataUrl;
-  link.click();
+export function downloadDataUrl(dataUrl: string, filename: string): void | Promise<void> {
+  return requestDownload(dataUrl, filename);
 }
 
 export function getExtension(format: ExportFormat): string {

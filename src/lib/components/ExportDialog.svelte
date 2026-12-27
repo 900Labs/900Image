@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { i18n } from '../utils/i18n.svelte';
   import { editor } from '../stores/editor.svelte';
   import { supportsCanvasWebP, WEBP_UNAVAILABLE_MESSAGE } from '../utils/canvas-encoder';
@@ -46,6 +47,8 @@
     format = f;
   }
 
+  const lifetime = new AbortController();
+  onDestroy(() => lifetime.abort());
   let exporting = $state(false);
 
   async function doExport() {
@@ -67,10 +70,12 @@
           resizeHeight: resizeEnabled ? resizeHeight : null,
         },
       );
-      downloadBlob(blob, `${exportFilename}.${getExtension(exportFormat)}`);
+      await downloadBlob(blob, `${exportFilename}.${getExtension(exportFormat)}`, lifetime.signal);
+      if (lifetime.signal.aborted) return;
       toast.success(i18n.t('toast.exportComplete'));
       onclose?.();
     } catch (error) {
+      if (lifetime.signal.aborted) return;
       toast.error(i18n.t('toast.exportFailedDetail', { detail: getErrorMessage(error) }));
     } finally {
       exporting = false;

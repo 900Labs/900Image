@@ -149,6 +149,20 @@ describe('document dirty state', () => {
     expect(editor.isDirty).toBe(false);
   });
 
+  it('keeps the document dirty until a paced download succeeds', async () => {
+    editor.addBlankLayer();
+    let fail!: (error: Error) => void;
+    vi.mocked(project.downloadProject).mockReturnValueOnce(new Promise<void>((_, reject) => { fail = reject; }));
+    const saving = editor.saveProject();
+    await Promise.resolve();
+    expect(editor.isDirty).toBe(true);
+    fail(new Error('Download refused'));
+    await expect(saving).rejects.toThrow('Download refused');
+    expect(editor.isDirty).toBe(true);
+    await editor.saveProject();
+    expect(editor.isDirty).toBe(false);
+  });
+
   it('keeps later edits dirty while a save is in flight', async () => {
     editor.addBlankLayer();
     let resolve!: (value: Awaited<ReturnType<typeof project.exportProject>>) => void;
