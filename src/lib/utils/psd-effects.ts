@@ -1,10 +1,10 @@
-import type { Color, Layer as PsdLayer, LayerEffectShadow, LayerEffectStroke, PixelData, Psd, UnitsValue } from 'ag-psd';
+import type { Color, Layer as PsdLayer, LayerEffectShadow, LayerEffectSolidFill, LayerEffectStroke, PixelData, Psd, UnitsValue } from 'ag-psd';
 import { BLEND_MODES, type BlendMode, type Layer, type Rect } from '../types';
 import { LIMITS } from './limits';
 import { planStrokeGradient, type PsdStrokeGradientPlan } from './psd-gradient';
 import { matchesStrokePattern, planStrokePattern, type PsdStrokePatternPlan } from './psd-pattern';
 import { COMPOUND_WORK, planCompoundContour } from './psd-compound';
-import { planPsdVector, type PsdVectorPlan } from './psd-vector';
+import { planPsdVector, readVectorPath, type PsdVectorPlan } from './psd-vector';
 
 const STRIP_PIXELS = 65_536;
 const MAX_STYLES = 64;
@@ -15,10 +15,10 @@ const MIN_FADE_RANGE = 16;
 export const MAX_LAYER_EFFECT_WORK_PIXELS = LIMITS.maxAdjustmentWorkPixels * 3;
 
 export interface PsdEffectPlan extends Rect {
-  suffix: ' / Shadow' | ' / Stroke';
+  suffix: ' / Shadow' | ' / Stroke' | ' / Color Overlay' | ' / Vector Stroke';
   opacity: number;
   blendMode: BlendMode;
-  /** Less expensive outside stroke if this enhanced style set cannot fit. */
+  /** Less expensive stroke if this enhanced style set cannot fit. */
   fallback?: PsdEffectPlan;
   /** Same stroke canvas as the fallback, with more work for a fading raster. */
   fadingRaster?: true;
@@ -36,6 +36,8 @@ export interface PsdEffectPlan extends Rect {
   workPixels: number;
   /** Upper bound on raster alpha over this document-space region, before effect opacity. */
   maxAlphaIn?(rect: Rect): number;
+  /** Verify the expected stored paint before admitting the effect. */
+  validate?(base: Layer): boolean;
   /** Return false before writing when the original outline is needed. */
   draw(ctx: CanvasRenderingContext2D, base: Layer): void | false;
 }
@@ -64,7 +66,7 @@ function pixels(units: UnitsValue | undefined, scale: number): number {
   return value <= LIMITS.maxCanvasDimension ? value : NaN;
 }
 
-function readPaint(effect: LayerEffectShadow | LayerEffectStroke, fallbackMode: 'normal' | 'multiply') {
+function readPaint(effect: LayerEffectShadow | LayerEffectSolidFill | LayerEffectStroke, fallbackMode: 'normal' | 'multiply') {
   const { color, opacity = 1 } = effect;
   const mode = effect.blendMode?.replaceAll(' ', '-') ?? fallbackMode;
   if (!Number.isFinite(opacity) || opacity <= 0 || opacity > 1 || !(BLEND_MODES as readonly string[]).includes(mode)) return;
@@ -76,6 +78,169 @@ function readRgb(color: Color | undefined): [number, number, number] | undefined
   if (!color || !('r' in color) || 'a' in color) return;
   const { r, g, b } = color;
   if ([r, g, b].every(value => Number.isFinite(value) && value >= 0 && value <= 255)) return [r, g, b];
+}
+
+function containsPixel(rect: Rect, x: number, y: number): boolean {
+  return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+}
+
+function planBakedVectorBorder(source: PsdLayer, bounds: Rect, docWidth: number, docHeight: number) {
+  const { vectorStroke: stroke, vectorFill: fill, vectorMask: mask } = source;
+  if (!isValidBounds(bounds) || !Number.isSafeInteger(docWidth) || !Number.isSafeInteger(docHeight) ||
+      docWidth < 1 || docWidth > LIMITS.maxCanvasDimension || docHeight < 1 || docHeight > LIMITS.maxCanvasDimension ||
+      stroke?.strokeEnabled !== true || stroke.fillEnabled === false ||
+      stroke.lineAlignment !== 'inside' || (stroke.lineJoinType ?? 'miter') !== 'miter' ||
+      (stroke.lineCapType ?? 'butt') !== 'butt' || stroke.lineDashSet?.length ||
+      (stroke.lineDashOffset?.value ?? 0) !== 0 || stroke.strokeAdjust || stroke.scaleLock ||
+      !Number.isFinite(stroke.miterLimit ?? 4) || (stroke.miterLimit ?? 4) < Math.SQRT2 ||
+      (stroke.opacity ?? 1) !== 1 || (stroke.blendMode ?? 'normal') !== 'normal' ||
+      (stroke.resolution ?? 72) !== 72 || (source.effects?.scale ?? 1) !== 1 ||
+      (source.opacity ?? 1) !== 1 || (source.fillOpacity ?? 1) !== 1 || (source.blendMode ?? 'normal') !== 'normal' ||
+      source.layerMaskAsGlobalMask || source.knockout || source.blendInteriorElements || source.adjustment ||
+      source.text || source.placedLayer || source.filterMask || source.filterEffectsMasks?.length || source.children?.length ||
+      source.blendClippendElements === false || source.transparencyShapesLayer === false ||
+      !hasDefaultBlendRanges(source.blendingRanges) ||
+      fill?.type !== 'color' || stroke.content?.type !== 'color' ||
+      !mask || mask.disable || mask.invert || mask.fillStartsWithAllPixels || mask.paths.length !== 1) return;
+  const size = pixels(stroke.lineWidth, 1);
+  const rgb = readRgb(stroke.content.color);
+  const fillRgb = readRgb(fill.color);
+  if (!Number.isInteger(size) || size < 1 || !rgb || !fillRgb) return;
+
+  const [path] = mask.paths;
+  if (path.open || (path.operation !== undefined && path.operation !== 'combine') || path.knots.length !== 4) return;
+  const parsed = readVectorPath(path, docWidth, docHeight);
+  if (!parsed) return;
+  const { knots } = parsed;
+  const left = Math.min(...knots.map(knot => knot.anchor.x));
+  const top = Math.min(...knots.map(knot => knot.anchor.y));
+  const right = Math.max(...knots.map(knot => knot.anchor.x));
+  const bottom = Math.max(...knots.map(knot => knot.anchor.y));
+  if (![left, top, right, bottom].every(Number.isInteger) ||
+      left < bounds.x || top < bounds.y || right > bounds.x + bounds.width || bottom > bounds.y + bounds.height ||
+      right - left <= 2 * size || bottom - top <= 2 * size) return;
+  const corners = new Set<number>();
+  for (const [i, { incoming, anchor, outgoing }] of knots.entries()) {
+    const { x, y } = anchor;
+    const next = knots[(i + 1) % 4].anchor;
+    if ((x !== left && x !== right) || (y !== top && y !== bottom) ||
+        incoming.x !== x || incoming.y !== y || outgoing.x !== x || outgoing.y !== y ||
+        (x !== next.x && y !== next.y)) return;
+    corners.add((x === left ? 0 : 1) + (y === top ? 0 : 2));
+  }
+  if (corners.size !== 4) return;
+
+  // Keep the authored rectangle in raster-local coordinates. The stored paint
+  // can extend beyond the document, where it is still checked in full.
+  const { width, height } = bounds;
+  const outer = { x: left - bounds.x, y: top - bounds.y, width: right - left, height: bottom - top };
+  const inner = { x: outer.x + size, y: outer.y + size, width: outer.width - 2 * size, height: outer.height - 2 * size };
+  const borderColor: [number, number, number] = [Math.round(rgb[0]), Math.round(rgb[1]), Math.round(rgb[2])];
+  const fillColor = fillRgb.map(Math.round);
+  return {
+    outer, inner, borderColor,
+    validate(base: Layer): boolean {
+      if (base.x !== bounds.x || base.y !== bounds.y || base.width !== width || base.height !== height) return false;
+      const stripHeight = Math.floor(STRIP_PIXELS / width);
+      for (let top = 0; top < height; top += stripHeight) {
+        const rows = Math.min(stripHeight, height - top);
+        const { data } = base.ctx.getImageData(0, top, width, rows);
+        let at = 0;
+        for (let y = top; y < top + rows; y++) {
+          for (let x = 0; x < width; x++, at += 4) {
+            if (!containsPixel(outer, x, y)) {
+              if (data[at + 3] !== 0) return false;
+              continue;
+            }
+            const color = containsPixel(inner, x, y) ? fillColor : borderColor;
+            if (data[at + 3] !== 255 || data[at] !== color[0] || data[at + 1] !== color[1] ||
+                data[at + 2] !== color[2]) return false;
+          }
+        }
+      }
+      return true;
+    },
+  };
+}
+
+export function planPsdVectorBorder(
+  source: PsdLayer, bounds: Rect, docWidth: number, docHeight: number,
+): PsdEffectPlan | undefined {
+  const border = planBakedVectorBorder(source, bounds, docWidth, docHeight);
+  if (!border) return;
+  const { width, height } = bounds;
+  const area = width * height;
+  return {
+    x: bounds.x, y: bounds.y, width, height,
+    suffix: ' / Vector Stroke',
+    above: true,
+    clipToBase: true,
+    blendMode: 'normal',
+    opacity: 1,
+    transientBytes: Math.min(area, STRIP_PIXELS) * 4,
+    workPixels: 2 * area,
+    validate: border.validate,
+    draw(ctx) {
+      writeEffect(ctx, width, height, border.borderColor, (x, y) =>
+        containsPixel(border.outer, x, y) && !containsPixel(border.inner, x, y) ? 255 : 0);
+    },
+  };
+}
+
+// The importer verifies the direct clipping base and binary raster alpha.
+// The overlay and stroke then share the source's clipping run as editable paint.
+export function planPsdClippedColor(source: PsdLayer, bounds: Rect, docWidth: number, docHeight: number): PsdEffectPlan[] {
+  const styles = source.effects;
+  if (!source.clipping || source.hidden || !styles || !isValidBounds(bounds) ||
+      source.mask || source.realMask || source.layerMaskAsGlobalMask || source.adjustment ||
+      source.text || source.placedLayer || source.filterMask || source.filterEffectsMasks?.length ||
+      source.children?.length || source.transparencyShapesLayer === false ||
+      source.blendClippendElements === false || source.blendInteriorElements || source.knockout ||
+      (source.opacity ?? 1) !== 1 || (source.fillOpacity ?? 1) !== 1 || (source.blendMode ?? 'normal') !== 'normal' ||
+      !hasDefaultBlendRanges(source.blendingRanges)) return [];
+
+  const { solidFill, stroke = [], scale = 1, disabled, ...otherStyles } = styles;
+  if (disabled || scale !== 1 || !solidFill || solidFill.length + stroke.length > MAX_STYLES ||
+      Object.values(otherStyles).some(style =>
+        Array.isArray(style) ? style.some(mayPaintStyle) : mayPaintStyle(style))) return [];
+  const overlays = solidFill.filter(mayPaintStyle);
+  const strokes = stroke.filter(mayPaintStyle);
+  if (overlays.length !== 1 || overlays[0].enabled !== true || strokes.length > 1) return [];
+  const paint = readPaint(overlays[0], 'normal');
+  if (!paint || paint.blendMode !== 'normal') return [];
+
+  const border = source.vectorStroke?.strokeEnabled ? planBakedVectorBorder(source, bounds, docWidth, docHeight) : undefined;
+  if (source.vectorStroke?.strokeEnabled && !border) return [];
+  const { width, height } = bounds;
+  const area = width * height;
+  const overlay: PsdEffectPlan = {
+    x: bounds.x, y: bounds.y, width, height,
+    suffix: ' / Color Overlay',
+    above: true,
+    clipToBase: true,
+    blendMode: 'normal',
+    opacity: paint.opacity,
+    transientBytes: border ? Math.min(area, STRIP_PIXELS) * 4 : area + 2 * Math.min(area, STRIP_PIXELS) * 4,
+    // Both paths validate and write; an ordinary overlay also reads raw alpha.
+    workPixels: (border ? 2 : 3) * area,
+    validate: border?.validate,
+    draw(ctx, base) {
+      if (border) {
+        writeEffect(ctx, width, height, paint.rgb, (x, y) => containsPixel(border.inner, x, y) ? 255 : 0);
+        return;
+      }
+      const alpha = new Uint8Array(area);
+      readAlpha({ ctx: base.ctx, width, height }, alpha, width, height, 0, 0);
+      writeEffect(ctx, width, height, paint.rgb, (_x, _y, index) => alpha[index]);
+    },
+  };
+  const [inside] = strokes;
+  if (!inside) return [overlay];
+  if (inside.enabled !== true || inside.position !== 'inside' || (inside.opacity ?? 1) !== 1 ||
+      (inside.blendMode ?? 'normal') !== 'normal' || !Number.isInteger(inside.size?.value)) return [];
+  const inset = planStroke(inside, bounds, 1, undefined, 'shared');
+  if (!inset || overlay.workPixels + inset.workPixels > MAX_LAYER_EFFECT_WORK_PIXELS) return [];
+  return [overlay, inset];
 }
 
 // The importer verifies that the admitted source still has its original
@@ -834,6 +999,73 @@ function makeFadingDisk(radius: number, fringeCoverage: (dx: number, dy: number,
 // fixed-point edge coverage as the clipped stroke pair.
 const fadingDisk = makeFadingDisk(FADING_STROKE_SIZE, (dx, dy) => Math.min(Math.abs(dx), Math.abs(dy)) === 1 ? 195 : 90);
 const fadingCenteredDisk = makeFadingDisk(FADING_STROKE_SIZE / 2, (_dx, _dy, reach) => fixedPointStrokeCoverage(reach));
+const maskedInsetDisk = makeFadingDisk(2, (_dx, _dy, reach) => fixedPointStrokeCoverage(reach));
+
+// Only a narrow antialiased edge can justify expanding partial mask samples.
+// Soft fades or a small opacity dip in otherwise solid paint use the ordinary inset.
+function hasCrispMaskEdge(alpha: Uint8Array, width: number, height: number) {
+  let partial = false;
+  for (let y = 2; y < height - 2; y++) {
+    for (let x = 2; x < width - 2; x++) {
+      const i = y * width + x;
+      if (alpha[i] === 0 || alpha[i] === 255) continue;
+      partial = true;
+      let clear = false, opaque = false;
+      let low = 255, high = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const value = alpha[i + dy * width + dx];
+          clear ||= value === 0;
+          opaque ||= value === 255;
+          if (!dx || !dy) {
+            low = Math.min(low, value);
+            high = Math.max(high, value);
+          }
+        }
+      }
+      // A diagonal hole alone can sit beside a one-level dip in solid paint.
+      if (!clear || !opaque || low >= alpha[i] || high <= alpha[i] || high - low < 128) return false;
+    }
+  }
+  return partial;
+}
+
+// Called only for a host with a verified baked border. Erode its masked
+// coverage, then normalize the inset for the renderer's source-atop pass.
+export function planPsdClippedInset(effect: LayerEffectStroke, bounds: Rect): PsdEffectPlan | undefined {
+  if (effect.enabled !== true || effect.position !== 'inside' || effect.fillType !== 'color' ||
+      (effect.blendMode ?? 'normal') !== 'normal' || (effect.opacity ?? 1) !== 1 ||
+      !Number.isInteger(effect.size?.value)) return;
+  const plan = planStroke(effect, bounds, 1, undefined, 'source');
+  if (!plan || plan.radius !== 2) return plan;
+  const { width, height } = plan.field;
+  const workPixels = plan.workPixels + (10 + maskedInsetDisk.length) * width * height;
+  if (workPixels > MAX_STROKE_WORK_PIXELS) return plan;
+  const rgb = readRgb(effect.color)!;
+  return {
+    ...plan, workPixels, fallback: plan,
+    draw(ctx, base) {
+      const alpha = readStrokeAlpha(base, plan);
+      if (!base.maskEnabled || !base.mask || !hasCrispMaskEdge(alpha, width, height)) {
+        drawInsideStroke(ctx, alpha, plan, rgb, false);
+        return;
+      }
+      writeEffect(ctx, plan.width, plan.height, rgb, (x, y) => {
+        const i = (y + 2) * width + x + 2;
+        const coverage = alpha[i];
+        if (!coverage) return 0;
+        let inverse = 0;
+        for (const { dx, dy, offset } of maskedInsetDisk) {
+          const value = alpha[i + dy * width + dx];
+          if (value === 255) continue;
+          inverse = Math.max(inverse, 255 - value + offset);
+          if (inverse >= 255) return 255;
+        }
+        return (coverage + inverse - 255) * 255 / coverage;
+      });
+    },
+  };
+}
 
 function fixedPointStrokeCoverage(reach: number): number {
   return Math.min(255, Math.round(reach * 256));

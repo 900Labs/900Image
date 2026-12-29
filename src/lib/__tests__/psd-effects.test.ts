@@ -2,7 +2,7 @@ import type { Layer as PsdLayer, LayerEffectShadow, LayerEffectStroke } from 'ag
 import { describe, expect, it, vi } from 'vitest';
 import type { Layer, Rect } from '../types';
 import { LIMITS } from '../utils/limits';
-import { planPsdClippedStrokes, planPsdEffects, type PsdEffectPlan } from '../utils/psd-effects';
+import { planPsdClippedInset, planPsdClippedStrokes, planPsdEffects, type PsdEffectPlan } from '../utils/psd-effects';
 
 const px = (value: number) => ({ units: 'Pixels' as const, value });
 
@@ -95,6 +95,42 @@ function render(
 }
 
 describe('PSD shadow and outside stroke', () => {
+  it('uses fixed-point mask coverage at a crisp two-pixel inset', () => {
+    const inset = stroke({ position: 'inside', size: px(2) });
+    const plan = planPsdClippedInset(inset, bounds(12, 12))!;
+    const paint = Array(144).fill(255);
+    const mask = paint.slice();
+    mask[5 * 12 + 4] = 0;
+    mask[5 * 12 + 5] = 32;
+    const band = render(plan, 12, 12, paint, mask);
+    expect(band.at(4, 5)[3]).toBe(0);
+    expect(band.at(5, 5)[3]).toBe(255);
+    expect(band.at(6, 6)[3]).toBe(255);
+    // At distance sqrt(5), 223 levels of inverse coverage lose 59.
+    expect(band.at(7, 6)[3]).toBe(164);
+    expect(band.at(8, 6)[3]).toBe(0);
+  });
+
+  it('keeps the ordinary inset for a slight dip or a soft mask', () => {
+    const inset = stroke({ position: 'inside', size: px(2) });
+    const rect = bounds(12, 12);
+    const plan = planPsdClippedInset(inset, rect)!;
+    const [ordinary] = planPsdEffects({ effects: { stroke: [inset] } }, rect);
+    const paint = Array(144).fill(255);
+    const dip = paint.slice();
+    dip[65] = 254;
+    const diagonal = dip.slice();
+    diagonal[52] = 0;
+    for (const mask of [dip, diagonal, paint.map((_, i) => Math.min(255, (i % 12) * 32))]) {
+      const actual = render(plan, 12, 12, paint, mask);
+      const expected = render(ordinary, 12, 12, paint, mask);
+      for (let i = 0; i < 144; i++) {
+        const x = i % 12, y = Math.floor(i / 12);
+        expect(actual.at(x, y)).toEqual(expected.at(x, y));
+      }
+    }
+  });
+
   it('places a clipped double stroke around the baked raster at its stored pixel width', () => {
     const source = clippedStrokePair();
     const frame = bounds(5, 5, 3, 2);
