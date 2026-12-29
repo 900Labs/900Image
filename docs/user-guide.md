@@ -1,6 +1,6 @@
 # 900Image User Guide
 
-This guide covers the development build. If you downloaded the prerelease, use the [RC2 user guide](https://github.com/900Labs/900Image/blob/v0.9.0-rc.2/docs/user-guide.md).
+This guide covers v0.9.0-rc.3. For the previous release, see the [RC2 user guide](https://github.com/900Labs/900Image/blob/v0.9.0-rc.2/docs/user-guide.md).
 
 900Image edits images in your browser. Image processing stays on your device. There is no account or image upload service. Once the app has loaded and its service worker has cached the app shell, it can open offline.
 
@@ -82,8 +82,8 @@ Keep a copy of the original project before updating. The editor chooses the file
 
 | What the project contains | Saved version | Compatibility |
 | --- | --- | --- |
-| Live clipping, Lighter Color or Darker Color, even on a hidden layer | 3 | Requires an editor with the features used in the project. RC2 cannot open it. |
-| None of the above, and a live layer uses corrected Highlights, Shadows or Vibrance at a nonzero value | 2 | Opens in RC2. RC1 cannot open it. |
+| Live clipping, Lighter Color or Darker Color, even on a hidden layer | 3 | Opens in RC3. RC1 and RC2 cannot open it. |
+| None of the above, and a live layer uses corrected Highlights, Shadows or Vibrance at a nonzero value | 2 | Opens in RC2 and RC3. RC1 cannot open it. |
 | Neither of the above | 1 | Uses the original format. |
 
 Export a flattened PNG to share the visible result with someone using an older editor. Project files retain the full pixels of hidden and clipped layers, including areas outside their visible boundaries.
@@ -120,7 +120,7 @@ If **Load** or **Restore** says the browser lost access to a layer or mask, the 
 
 If the editor says it could not restore a step, check the current project and save it before trying **Undo** or **Redo** again. Close unused tabs first. The history controls remain available after a failed attempt.
 
-Large masked projects can still exhaust browser memory during Restore, Save, Undo or Redo. Check that the download finished before switching again. Keep the recovery copy until you have opened and checked a downloaded project. **Discard** removes that copy.
+Large masked projects can still exhaust browser memory during Restore, Save, Undo or Redo. On a low-memory device, save a separate copy before switching projects and close unused tabs. In [limited-memory tests](release/0.9.0-rc.3-validation-matrix.md#large-projects), Undo could close the tab even after Save succeeded. Check that the download finished before switching again. Keep the recovery copy until you have opened and checked a downloaded project. **Discard** removes that copy.
 
 ### Export and print
 
@@ -188,4 +188,4 @@ Before going offline, open 900Image online and let it finish loading. If your br
 
 You can open local files, edit, export images and download an editable project while offline. Use the same browser profile and site to find recovery copies. Keep a downloaded project file before clearing site data or switching browsers.
 
-The PWA updates its cached app automatically, but an already-open page can continue running its previous version. Reload or reopen the app after a deployment to use the latest version. Browser and device support still varies, particularly for PSD file picking, downloads, canvas memory, WebP encoding, and mobile touch behavior. The [RC2 validation matrix](release/0.9.0-rc.2-validation-matrix.md) lists the browsers tested and the device checks still needed.
+The PWA updates its cached app automatically, but an already-open page can continue running its previous version. Reload or reopen the app after a deployment to use the latest version. Browser and device support still varies, particularly for PSD file picking, downloads, canvas memory, WebP encoding, and mobile touch behavior. The [RC3 validation matrix](release/0.9.0-rc.3-validation-matrix.md) lists the browsers tested and the device checks still needed.

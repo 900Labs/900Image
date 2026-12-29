@@ -2,6 +2,16 @@
 
 900Image builds to static files. It has no application server, database, account system, or runtime image upload endpoint. Serve the production build over HTTPS from a static host that serves `index.html` for the application route and returns the generated JavaScript, CSS, icons, manifest, and service worker with their correct content types.
 
+## Use a release archive
+
+Download the distribution ZIP and the matching SHA-256 file from the [RC3 release](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.3). Save both files together. For example, on macOS, check the archive before extracting it into an empty directory.
+
+```sh
+shasum -a 256 -c 900image-v0.9.0-rc.3-dist.zip.sha256
+```
+
+Continue only if the result is `OK`. Serve the contents of `dist/` at the site root. Keep the previous build and a copy of each original project before updating. RC2 cannot open projects saved with [version 3 features](user-guide.md#sharing-with-an-older-editor).
+
 ## Build and preview
 
 Use a supported Node.js release from the `engines` field in `package.json`.
@@ -30,9 +40,9 @@ The editor processes image data locally. Its production code may fetch same-orig
 
 Recovery copies live in IndexedDB under the deployed site origin. The editor checks each open project for changes about every 30 seconds and when leaving the page. A changed host, port or scheme creates a separate storage area. Ask users to download project JSON files before changing origins or browser profiles. The editor reports failed writes, including storage quota failures. Users can discard individual copies through **Recover projects**. Clearing site data also deletes recovery data.
 
-Run `npm run test:upgrade -- chromium` after installing the Playwright browser to check interrupted installation, retry and cold offline recovery. The default run uses two marked builds of the current code. For RC2, [build the published RC1 source separately](release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade) and supply its output via `UPGRADE_PREVIOUS_DIST`. Both tests use a local server. Also test the upgrade from the deployed version on a staging origin.
+Run `npm run test:upgrade -- chromium` after installing the Playwright browser to check interrupted installation, retry and cold offline recovery. The default run uses two marked builds of the current code. To check the RC1 to RC3 upgrade, [build the published RC1 source separately](release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade) and supply its output via `UPGRADE_PREVIOUS_DIST`. Both tests use a local server. Also test the upgrade from the deployed version on a staging origin.
 
-Run `npm run fixtures:release` and `npm run test:installed -- chromium` after the production build to verify a fresh standalone installation. Install the full browser with `npx playwright install chromium`. The test uses a disposable profile, stops the preview server, opens the installed app twice across browser restarts and removes the installation. For a real previous build, add `--installed` after the browser name in the upgrade command. See the [standalone test results](release/0.9.0-rc.2-validation-matrix.md#installed-offline-app-on-12-december).
+Run `npm run fixtures:release` and `npm run test:installed -- chromium` after the production build to verify a fresh standalone installation. Install the full browser with `npx playwright install chromium`. The test uses a disposable profile, stops the preview server, opens the installed app twice across browser restarts and removes the installation. For a real previous build, add `--installed` after the browser name in the upgrade command. See the [standalone test results](release/0.9.0-rc.3-validation-matrix.md#offline-installation-and-upgrades).
 
 For the [shipped RC2 upgrade](release/project-compatibility.md#upgrade-from-the-shipped-rc2-app), give `UPGRADE_PREVIOUS_DIST` the absolute path to the verified RC2 distribution and run `npm run test:upgrade -- chromium --rc2`. This uses a separate installed profile and checks a version 2 project. Repeat on a staging origin that retains its scheme, host and port across versions.
 
@@ -48,4 +58,4 @@ WebP export uses the browser's canvas encoder. The export and batch interfaces d
 
 ## Release checks
 
-Before promoting a build, run the local checks above and consult the [RC2 validation matrix](release/0.9.0-rc.2-validation-matrix.md) for browser and device coverage. Confirm the deployed HTML preserves CSP, the root path serves assets and the manifest, supported imports and exports work, and offline reload succeeds after an online visit. Validate the current build on its target browsers and physical mobile devices before describing those surfaces as supported.
+Before promoting a build, run the local checks above and consult the [RC3 validation matrix](release/0.9.0-rc.3-validation-matrix.md) for browser and device coverage. Confirm the deployed HTML preserves CSP, the root path serves assets and the manifest, supported imports and exports work, and offline reload succeeds after an online visit. Validate the current build on its target browsers and physical mobile devices before describing those surfaces as supported.

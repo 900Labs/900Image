@@ -1,6 +1,6 @@
 # Release Checklist
 
-Use this checklist before tagging a release. [RC2 validation](docs/release/0.9.0-rc.2-validation-matrix.md) tracks current evidence. Stable promotion remains blocked.
+Use this checklist before tagging a release. [RC3 validation](docs/release/0.9.0-rc.3-validation-matrix.md) tracks current evidence. Stable promotion remains blocked pending physical iOS Safari and Android Chrome testing and the remaining manual checks.
 
 ## Required Local Checks
 
@@ -42,7 +42,7 @@ Use `npm run test:browser -- msedge` with an installed Microsoft Edge. Use `chro
 
 Repeat the [desktop and language checks](docs/release/desktop-accessibility-languages.md) for the candidate. Record native picker results, actual screen-reader use and independent language review separately from automation.
 
-Repeat the [real-project comparisons and installed RC2 upgrade](docs/release/project-compatibility.md). Record import fidelity separately from save and reload results. Check that the old build still opens offline after an interrupted update and that the retry preserves the recovery copies.
+Repeat the [real-project comparisons](docs/release/project-compatibility.md) and [upgrade from the installed RC2 app](docs/release/project-compatibility.md#upgrade-from-the-shipped-rc2-app). Record import fidelity separately from save and reload results. Check that the old build still opens offline after an interrupted update and that the retry preserves the recovery copies.
 
 Repeat the [interrupted edits and Display P3 checks](docs/release/project-compatibility.md#interrupted-editing-and-color-profiles). Verify the earlier edit after rollback and the new mask after retry. Compare converted pixels with the same browser’s reference with and without workers.
 
@@ -72,7 +72,7 @@ Run `npm run test:chooser -- --full --history --memory` separately. Repeat with 
 
 To investigate a Save peak, repeat `npm run test:chooser -- --full --memory --profile-save` with and without `--existing`. Record missing or dropped samples and keep those results separate from the [ordinary Save measurements](docs/release/large-image-and-psd.md#save-memory-on-25-december-2026). For a PSD export timeout, keep the fixture and stage from the first failure and repeat `npm run test:psd -- --single-session chromium` to check the continuous sequence.
 
-For RC2, also run the [upgrade from the published RC1 source](docs/release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade) in a browser tab and an installed window. Check that offline recovery and reopening preserve the original adjustment pixels before opting into version 2.
+For RC3, also run the [upgrade from the published RC1 source](docs/release/0.9.0-rc.2-validation-matrix.md#reproduce-the-rc1-upgrade) in a browser tab and an installed window. Check that offline recovery and reopening preserve the original adjustment pixels before opting into version 2.
 
 When sharing dependency metadata with the npm registry is appropriate, run both `npm audit --omit=dev` and `npm audit`. Record outstanding findings, including development tools. Review the compatibility of any proposed fixes.
 
@@ -100,6 +100,12 @@ Workbox 7.4.1 requests an older version of `glob` for selecting files to cache. 
 - Verify the production deployment serves the documented CSP header, or at minimum preserves the CSP meta tag from `index.html`.
 - Smoke test current Chrome, Firefox, Safari, and Edge.
 - Smoke test iOS Safari and Android Chrome with touch drawing and pinch zoom.
+
+## Distribution checks
+
+- Confirm the tag points to the reviewed commit. Package the production `dist/` directory and include its SHA-256 checksum as a separate download.
+- Check the extracted ZIP on a local server. Confirm the editor launches offline, opens a project and saves a copy that can be reopened.
+- Compare the published ZIP and checksum with the tested files. Mark RC3 as a prerelease and link the [validation record](docs/release/0.9.0-rc.3-validation-matrix.md) in the release notes.
 
 ## Release Criteria
 
