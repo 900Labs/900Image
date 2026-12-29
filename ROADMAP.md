@@ -1,6 +1,13 @@
 # 900Image roadmap
 
-[v0.9.0-rc.2](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.2) is a prerelease. Stable promotion remains blocked pending the [remaining validation](docs/release/0.9.0-rc.2-validation-matrix.md#checks-still-required).
+[v0.9.0-rc.3](https://github.com/900Labs/900Image/releases/tag/v0.9.0-rc.3) is a prerelease. Stable promotion remains blocked pending [further validation](docs/release/0.9.0-rc.3-validation-matrix.md), including physical iOS and Android testing.
+
+## Changes in RC3
+
+- Clip layers to a shared base and use Lighter Color or Darker Color. These features require [project version 3](docs/user-guide.md#sharing-with-an-older-editor), which RC2 cannot open.
+- Import more Photoshop shapes, masks, adjustments, gradients, color overlays and strokes as editable pixel layers. [Compare the result](docs/release/project-compatibility.md) with the original before editing.
+- Keep both versions when two tabs edit the same recovery copy. Reduce memory use when opening, saving and switching large projects.
+- Save multiple batch results as one ZIP and control layer order, zoom and panning with the keyboard.
 
 ## Changes in RC2
 
@@ -18,9 +25,9 @@
 
 1. Keep the [two-tab and storage checks](docs/release/project-compatibility.md#two-tabs-and-storage-limits) running alongside [interrupted editing and color profile checks](docs/release/project-compatibility.md#interrupted-editing-and-color-profiles). The [large-project optimization cycle](docs/release/large-image-and-psd.md#saving-a-masked-project-before-undo-without-workers) is complete. Retain the 16 MP tests for regressions. Browsers without workers can still reach the memory limit. Revisit tuning when a new failure or device measurement identifies where to focus.
 2. Track the intermittent Chromium PNG timeout in both the [continuous and split PSD checks](docs/release/large-image-and-psd.md#run-the-checks). Improve [PSD compatibility](docs/release/project-compatibility.md#still-open) for mixed strokes on translucent edges, combined child and group masks, and document adjustments over transparency. Reduce remaining color differences in mixed hue ranges. Obtain a real export for the placeholder composite.
-3. Repeat the [installed RC2 upgrade](docs/release/project-compatibility.md#upgrade-from-the-shipped-rc2-app) at the deployment origin using native shortcuts and a network disconnect. Run the [large-image checks](docs/release/large-image-and-psd.md) on older hardware and the [desktop checks](docs/release/desktop-accessibility-languages.md) with the native Firefox picker and physical printers. Keep iOS Safari and Android Chrome open until devices are available.
+3. Repeat the [upgrade from the installed RC2 app](docs/release/project-compatibility.md#upgrade-from-the-shipped-rc2-app) at the deployment origin using native shortcuts and a network disconnect. Run the [large-image checks](docs/release/large-image-and-psd.md) on older hardware and the [desktop checks](docs/release/desktop-accessibility-languages.md) with the native Firefox picker and physical printers. Keep iOS Safari and Android Chrome open until devices are available.
 4. Follow up the automated seven-language, focus and keyboard checks with independent native-speaker review, real pen testing and screen-reader sessions. Triage failures before proposing a stable release.
-5. Collect RC2 feedback and repeat [dependency checks](RELEASE_CHECKLIST.md#required-local-checks) when offline build tools change. Apply the [release checklist](RELEASE_CHECKLIST.md) and record a separate decision before any stable promotion.
+5. Collect RC3 feedback and repeat [dependency checks](RELEASE_CHECKLIST.md#required-local-checks) when offline build tools change. Apply the [release checklist](RELEASE_CHECKLIST.md) and record a separate decision before any stable promotion.
 
 ## Planning history
 
@@ -351,7 +358,7 @@ The following phases preserve the original scope and design ideas. Some details 
 - [x] Record constrained rejection measurements for PNG, JPEG and WebP across three engines
 - [ ] Verify older-device performance on realistic documents
 - [ ] Review accessibility with assistive technology and verify translations with native speakers
-- [x] Document [architecture](docs/architecture.md) and measure [library coverage](docs/release/0.9.0-rc.2-validation-matrix.md) against the 80% target
+- [x] Document [architecture](docs/architecture.md) and measure [library coverage](docs/release/0.9.0-rc.3-validation-matrix.md) against the 80% target
 - [x] Raise library branch coverage above 80% with export and PSD import tests
 - [x] Clear the four RC2 build dependency findings and verify the generated offline files against RC2
 - [ ] Review project settings before the stable release

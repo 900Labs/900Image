@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0-rc.3] - 2026-12-29
+
+This prerelease adds live clipping, improves Photoshop import and protects recovery copies after interrupted saves. **RC2 cannot open version 3 projects.** Keep a copy of the original before using clipping, Lighter Color or Darker Color. See the [RC3 validation matrix](docs/release/0.9.0-rc.3-validation-matrix.md) for known limits and remaining checks.
+
 ### Added
 - Import supported stacks of Brightness/Contrast, Curves, Hue/Saturation with Colorize, Invert and Exposure from 8-bit RGB PSDs as pixel layers with editable masks. Preserve the order of supported adjustments inside pass-through groups and above opaque artwork.
 - Preserve supported nested Normal and Screen groups with a visible composite above the original hidden raster layers. This includes adjustments inside masked Pass Through subgroups.
@@ -66,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prevent a shape preview from entering Undo or Redo history or overwriting another layer when the selection changes during a drag.
 
 ### Security
+- Update the development dependencies `parse5` to 8.1.1 and `semver` to 6.3.2. Both npm audits passed and the production ZIP remained byte-identical.
 - Updated the offline build tools to use `glob` 14.0.9 and `minimatch` 11.0.12. This clears the four moderate npm audit findings recorded for RC2. That dependency update alone left the generated editor and service worker unchanged.
 
 ## [0.9.0-rc.2] - 2026-12-12
